@@ -72,6 +72,24 @@ restored catalog plus the newest of every hour for 21 days. A positive control
 
 ## Recorded drills
 
+### 2026-11-28 (run `weather-media-restore-drill-proof-1`), PASS
+
+The first run of the scheduled drill: a Job created from the CronJob.
+
+| Field | Value |
+|---|---|
+| Date | 2026-11-28, catalog restore started 15:23:49Z, copy started 15:24:57Z, page rendered 15:32:03Z, Job complete 15:32:38Z |
+| Revision | `1bc4cf6837ff4cb5bc7df9bcda28ebf83d5c45c7` (`main`, #342) |
+| Digests | api and driver `weather-app@sha256:78c17c15…`; web `weather-web@sha256:9b0a7820…`; catalog `postgresql:16.16-system-trixie@sha256:d7289505…`; Garage `garage-runtime-deadline@sha256:f54c84df…` |
+| Source tier | B2 (`object-custody-vallery` for objects; the custody copy of `weather-pg-archive`, base `20261128T073424`, replayed to 2026-11-28T07:36:41Z, for the catalog) |
+| Day | 2026-11-21 (seven days back, picked by the run): 588 available catalog rows (19259 rows on other days scoped out) |
+| Positive pass | `weather-media` 516 of 516 copied (4.28 GB); `weather-originals` 72 of 72 copied (116 MB). Missing from custody: 0. SHA-256 mismatches: 0 |
+| Negative test | One still deleted from the drill Garage. Reconcile: `weather-media` 516 checked, 515 present, 1 missing marked `unavailable` (exactly the deleted still); `weather-originals` 72 present. Rows marked `unavailable` in the day: 1, expected 1 |
+| Probes | day page 200 (198739 bytes, with media links and the unavailable state); restored still 200; deleted still 404; original ID 404 |
+| RTO (measured) | 426 s from the driver's start to the rendered day page (copy 385 s for 4.40 GB); 494 s counted from the start of the catalog restore |
+| RPO (achieved) | 30161 s (8.4 h). The newest catalog object, from 2026-11-28T07:02:16Z, is in custody, with no newer catalog object missing; 532 older candidates checked, 0 403s on expected-present keys. The catalog itself recovers to 07:36:41Z, the end of the base backup in custody |
+| Cleanup | Nothing outside the pod: `kubectl get pods,pvc,secret,configmap -l weather.vallery.net/restore-drill` in `weather` shows only the finished pod, which the Job's one-hour TTL removes |
+
 ### 2026-11-17 (operation `20261117k`), PASS
 
 | Field | Value |
