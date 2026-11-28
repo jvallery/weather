@@ -208,6 +208,7 @@ print the manifest with `scripts/restore-drill.sh plan`).
 | Run | Source tier | RTO | RPO | Rows |
 |---|---|---|---|---|
 | 2026-11-20, storage owner's custody drill 2 (manual) | B2 | 1135 s to healthy, 548 WAL segments replayed | last restored transaction 5 min 46 s before healthy | equal to the standby |
+| 2026-11-28, `weather-pg-restore-drill-proof-1` (first scheduled-template run, a Job from the CronJob) | B2 | 122 s to healthy | 8965 s (last restored transaction 07:36:41 UTC, the end of the base backup copied to B2; the custody copy's WAL then ran daily) | equal: station 1, `obs_st` 1439, `rapid_wind` 28754 in the day before the restored point |
 
 Before weather#33 the drill was a sentinel PITR drill run from the operator Mac. Measured
 on 2026-10-24 (`pitr20261024a`, the then-current B2 store): **RTO 74 s** (restore start to
