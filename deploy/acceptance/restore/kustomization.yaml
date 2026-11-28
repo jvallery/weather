@@ -1,0 +1,21 @@
+# weather#77: the media restore drill (CronJob, NetworkPolicy and its scripts), rendered by
+# deploy/k8s through restore-drill/kustomization.yaml. Only the files listed here are rendered;
+# drill.yaml and role-logins.yaml in this directory are not.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- media-drill.yaml
+configMapGenerator:
+- name: weather-media-restore-drill
+  files:
+  - media-drill/keys.sh
+  - media-drill/catalog-init.sh
+  - media-drill/catalog.sh
+  - media-drill/garage.sh
+  - media-drill/driver.py
+  options:
+    labels:
+      app.kubernetes.io/part-of: weather
+      app.kubernetes.io/component: restore-drill
+      agent-fleet.vallery.net/owner: jvallery
+      agent-fleet.vallery.net/project: weather

@@ -5,6 +5,8 @@ resources:
 - rbac.yaml
 - network-policy.yaml
 - cronjob.yaml
+# weather#77: the media restore drill.
+- ../../acceptance/restore
 configMapGenerator:
 - name: weather-pg-restore-drill
   files:

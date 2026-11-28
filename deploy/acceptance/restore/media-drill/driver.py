@@ -1,12 +1,22 @@
 # SPDX-License-Identifier: MIT
-"""weather#77 media drill driver (runs in the production weather-app image, in the drill pod).
+"""weather#77 media drill driver (the main container of the CronJob weather-media-restore-drill).
 
-Copies one complete local day of weather-media and weather-originals objects from B2 custody
-(object-custody-vallery/object-custody/<bucket>/<key>, reader weather-custody-restore-reader
-referenced in place) into the pod's own Garage, verifies every SHA-256 against the catalog
-copy, withholds one object, runs `weather reconcile-objects` for both buckets and checks that
-exactly the withheld or custody-missing objects were marked unavailable. Prints metadata only
-(counts, bytes, keys are content hashes, timings) and never a credential.
+Runs in the production weather-app image, in the drill pod, after catalog-init has restored the
+catalog copy from custody and picked the drill day (/work/drill-day). One run:
+
+1. Positive pass: copies every catalog object of the day for weather-media and weather-originals
+   from B2 custody (object-custody-vallery/object-custody/<bucket>/<key>, reader
+   weather-custody-restore-reader referenced in place) into the pod's own Garage and verifies
+   every SHA-256 and size against the catalog copy.
+2. Negative test: deletes one restored still from the drill Garage, runs
+   `weather reconcile-objects` for both buckets and requires the rows marked unavailable to be
+   exactly that still (plus any object custody lacks, which already fails the drill).
+3. Measures the achieved media RPO (the newest catalog object custody holds) and probes the
+   restored api and web over the pod's loopback: the day page renders with media, the restored
+   still is served, the deleted still and an original are not.
+
+Prints metadata only (counts, bytes, content-hash keys, timings) and never a credential. Exits 0
+only on a pass, so the Job and the CronJob's last success record the verdict.
 """
 
 import asyncio
@@ -17,25 +27,135 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
-from sqlalchemy import text
-from weather.db.connection import create_database_engine, wait_for_database
-from weather.publish.objects import ObjectStore, StoreError
-
 WORK = Path("/work")
-DAY = os.environ["DRILL_DAY"]
-DAY_DATE = datetime.date.fromisoformat(DAY)  # asyncpg binds a date, not a string
 B2 = "https://s3.us-west-000.backblazeb2.com"
 INDAY = "(created_at AT TIME ZONE 'America/Denver')::date = CAST(:day AS date)"
+BUCKETS = ("weather-media", "weather-originals")
+API = "http://127.0.0.1:8000"
+WEB = "http://localhost:3000"
 
 
 def log(**fields):
     print(json.dumps(fields, sort_keys=True), flush=True)
 
 
-async def fetch(custody: ObjectStore, key: str, size: int, target: Path) -> str | None:
+def probes_ok(p: dict) -> bool:
+    """The restored site serves the day: media links, the unavailable state of the deleted
+    still, the restored still; the deleted still and an original are not served."""
+    return (
+        p.get("day_page_status") == 200
+        and bool(p.get("day_page_has_media"))
+        and bool(p.get("day_page_mentions_unavailable"))
+        and p.get("media_restored_still_status") == 200
+        and p.get("media_deleted_status") == 404
+        and p.get("media_original_status") == 404
+    )
+
+
+def verdict(
+    tally: dict,
+    mismatches: list,
+    custody_missing: list,
+    deleted,
+    exact: bool,
+    reconcile: dict,
+    rpo_ok: bool,
+    probes: dict,
+) -> bool:
+    """Pass only when the positive pass copied every object of both buckets, the negative test
+    marked exactly the deleted still, the RPO read is clean and the restored site serves."""
+    return (
+        set(tally) == set(BUCKETS)
+        and all(t["catalog_rows"] > 0 and t["copied"] == t["catalog_rows"] for t in tally.values())
+        and not mismatches
+        and not custody_missing
+        and deleted is not None
+        and exact
+        and all(v["rc"] == 0 for v in reconcile.values())
+        and rpo_ok
+        and probes_ok(probes)
+    )
+
+
+def rpo_read(
+    candidates: list, states: list, start: float, control_ok: bool, control_failure=None
+) -> tuple:
+    """Achieved RPO from HEADs of the candidates (newest first) in custody.
+
+    The custody reader holds readFiles without listFiles, so B2 answers a HEAD for a key it does
+    not hold with 403, not 404. A 403 counts as absent ONLY for keys newer than the newest key
+    custody does hold (expected not yet copied). A 403 on an expected-present key, a failed
+    positive control, or no present key at all fails the read: a permission regression must
+    never read as clean.
+    """
+    failures = []
+    if not control_ok:
+        failures.append(control_failure or "positive control key not visible in custody")
+    newest = states.index("present") if "present" in states else None
+    if newest is None:
+        failures.append("no RPO candidate present in custody; 403s cannot be classified")
+        return None, failures
+    late_403 = [
+        candidates[i]["object_key"] for i in range(newest + 1, len(states)) if states[i] == "403"
+    ]
+    if late_403:
+        failures.append(
+            f"403 on {len(late_403)} expected-present key(s): " + ", ".join(late_403[:5])
+        )
+    c = candidates[newest]
+    rpo = {
+        "newest_present_created_epoch": c["created_epoch"],
+        "achieved_rpo_seconds": round(start - c["created_epoch"]),
+        "newer_catalog_objects_not_yet_in_custody": newest,
+        "newer_absent_by_status": {
+            k: states[:newest].count(k) for k in ("403", "404") if states[:newest].count(k)
+        },
+        "older_candidates_checked": len(states) - newest - 1,
+        "positive_control_present": control_ok,
+    }
+    return rpo, failures
+
+
+def get(url: str) -> tuple[int, bytes]:
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+    except OSError:
+        return 0, b""
+
+
+def probe(day: str, ids: dict, deadline: float) -> tuple[dict, float]:
+    """Wait for the restored web to render the day page, then probe the three media ids."""
+    status, body = 0, b""
+    while time.time() < deadline:
+        status, body = get(f"{WEB}/day/{day}")
+        if status == 200:
+            break
+        time.sleep(5)
+    rendered = time.time()
+    page = body.decode(errors="replace")
+    result = {
+        "day_page_status": status,
+        "day_page_bytes": len(body),
+        "day_page_has_media": "/media/" in page,
+        "day_page_mentions_unavailable": "unavailable" in page.lower(),
+    }
+    for label, asset in ids.items():
+        if asset:
+            result[f"media_{label}_status"] = get(f"{API}/media/{asset}")[0]
+    return result, rendered
+
+
+async def fetch(custody, key: str, size: int, target: Path) -> str | None:
     """Stream one custody object to `target`; return its SHA-256, or None when custody lacks it."""
+    from weather.publish.objects import StoreError
+
     digest = hashlib.sha256()
     try:
         span = await custody.open_span(key, 0, size - 1, size)
@@ -54,7 +174,15 @@ async def fetch(custody: ObjectStore, key: str, size: int, target: Path) -> str 
 
 
 async def main() -> int:
+    from sqlalchemy import text
+    from weather.db.connection import create_database_engine, wait_for_database
+    from weather.publish.objects import ObjectStore, StoreError
+
     start = time.time()
+    run = os.environ.get("JOB_NAME", "")
+    day = (WORK / "drill-day").read_text().strip()
+    day_date = datetime.date.fromisoformat(day)  # asyncpg binds a date, not a string
+    catalog = json.loads((WORK / "catalog.json").read_text())
     while not Path("/gdata/ready").exists():
         await asyncio.sleep(2)
     os.environ["DATABASE_CREDENTIAL_DIRECTORY"] = "/keys/db-weather_worker"
@@ -66,7 +194,7 @@ async def main() -> int:
                 text(f"""SELECT id, bucket, class, object_key, sha256, bytes, content_type
                          FROM weather.media_asset WHERE state='available' AND {INDAY}
                          ORDER BY bucket, class, bytes, id"""),
-                {"day": DAY_DATE},
+                {"day": day_date},
             )
         ).all()
     custody = ObjectStore(
@@ -79,11 +207,13 @@ async def main() -> int:
     os.environ.update(
         GARAGE_ENDPOINT="http://127.0.0.1:3900", GARAGE_CREDENTIAL_DIRECTORY="/keys/garage"
     )
-    drill = {b: ObjectStore.from_environment(b) for b in ("weather-media", "weather-originals")}
-    stills = [r for r in rows if r.bucket == "weather-media" and r[2] == "still"]
-    withheld = stills[0] if stills else None
+    drill = {b: ObjectStore.from_environment(b) for b in BUCKETS}
+
+    # 1. Positive pass: every object of the day.
     tally: dict[str, dict[str, int]] = {}
-    mismatches, custody_missing = [], []
+    mismatches: list[str] = []
+    custody_missing: list[str] = []
+    lost: set[str] = set()  # ids of rows not restored
     copy_start = time.time()
     tmp = WORK / "object.tmp"
     for row in rows:
@@ -93,25 +223,23 @@ async def main() -> int:
                 "catalog_rows": 0,
                 "copied": 0,
                 "bytes": 0,
-                "withheld": 0,
                 "custody_missing": 0,
                 "sha256_mismatch": 0,
             },
         )
         t["catalog_rows"] += 1
-        if withheld is not None and row.id == withheld.id:
-            t["withheld"] += 1
-            continue
         got = await fetch(
             custody, f"object-custody/{row.bucket}/{row.object_key}", int(row.bytes), tmp
         )
         if got is None:
             t["custody_missing"] += 1
             custody_missing.append(str(row.id))
+            lost.add(str(row.id))
             continue
         if got != row.sha256 or tmp.stat().st_size != int(row.bytes):
             t["sha256_mismatch"] += 1
             mismatches.append(row.object_key)
+            lost.add(str(row.id))
             continue
         await drill[row.bucket].put(
             row.object_key,
@@ -126,19 +254,30 @@ async def main() -> int:
     copy_end = time.time()
     log(
         event="weather_drill_copy",
-        day=DAY,
+        run=run,
+        day=day,
         buckets=tally,
-        mismatches=mismatches,
-        withheld=withheld.object_key if withheld else None,
+        sha256_mismatches=len(mismatches),
+        mismatched_keys=mismatches[:20],
+        custody_missing=len(custody_missing),
         copy_seconds=round(copy_end - copy_start),
     )
 
+    # 2. Negative test: delete the smallest restored still, then reconcile.
+    stills = [
+        r for r in rows if r.bucket == "weather-media" and r[2] == "still" and str(r.id) not in lost
+    ]
+    deleted = stills[0] if stills else None
+    if deleted is not None:
+        await drill["weather-media"].delete(deleted.object_key)
+        if await drill["weather-media"].head(deleted.object_key) is not None:
+            deleted = None
+    log(event="weather_drill_delete", run=run, deleted=deleted.object_key if deleted else None)
     reconcile = {}
-    env = {**os.environ}
-    for bucket in ("weather-media", "weather-originals"):
+    for bucket in BUCKETS:
         result = subprocess.run(
             ["weather", "reconcile-objects", "--bucket", bucket, "--rate", "200"],
-            env=env,
+            env={**os.environ},
             capture_output=True,
             text=True,
             timeout=1800,
@@ -156,24 +295,24 @@ async def main() -> int:
                     text(
                         f"SELECT id FROM weather.media_asset WHERE state='unavailable' AND {INDAY}"
                     ),
-                    {"day": DAY_DATE},
+                    {"day": day_date},
                 )
             ).all()
         }
-    expected = set(custody_missing) | ({str(withheld.id)} if withheld else set())
+    expected = set(custody_missing) | ({str(deleted.id)} if deleted else set())
     exact = marked == expected
+    log(
+        event="weather_drill_reconcile",
+        run=run,
+        reconcile=reconcile,
+        marked_unavailable=len(marked),
+        marked_unavailable_exactly_deleted=exact and deleted is not None and not custody_missing,
+    )
 
-    # Achieved RPO: newest production asset (read by the orchestrator) present in custody.
-    # The custody reader holds readFiles without listFiles, so B2 answers a HEAD for a
-    # key it does not hold with 403, not 404. A 403 counts as absent ONLY for keys
-    # newer than the newest key custody does hold (expected not yet copied). A 403 on
-    # an expected-present key (at or older than that point), a 403 on the positive
-    # control, or no present key at all is a hard RPO failure: a permission regression
-    # must never read as clean.
-    candidates = json.loads(Path("/drill/rpo-candidates.json").read_text())
-    rpo_failures: list[str] = []
-    control = next((r for r in rows if str(r.id) not in custody_missing), None)
-    control_ok = False
+    # 3. Achieved RPO against the catalog candidates catalog-init listed.
+    candidates = json.loads((WORK / "rpo-candidates.json").read_text())
+    control = next((r for r in rows if str(r.id) not in lost), None)
+    control_ok, control_failure = False, None
     if control is not None:
         try:
             control_ok = (
@@ -181,9 +320,7 @@ async def main() -> int:
                 is not None
             )
         except StoreError as err:
-            rpo_failures.append(f"positive control HEAD failed ({err.status})")
-    if not control_ok and not rpo_failures:
-        rpo_failures.append("positive control key not visible in custody")
+            control_failure = f"positive control HEAD failed ({err.status})"
     states: list[str] = []
     for c in candidates:
         try:
@@ -193,56 +330,40 @@ async def main() -> int:
             if err.status != 403:
                 raise
             states.append("403")
-    newest = states.index("present") if "present" in states else None
-    rpo = None
-    if newest is None:
-        rpo_failures.append("no RPO candidate present in custody; 403s cannot be classified")
-    else:
-        expected_present_403 = [
-            candidates[i]["object_key"] for i in range(newest + 1, len(states))
-            if states[i] == "403"
-        ]
-        if expected_present_403:
-            rpo_failures.append(
-                f"403 on {len(expected_present_403)} expected-present key(s): "
-                + ", ".join(expected_present_403[:5])
-            )
-        c = candidates[newest]
-        rpo = {
-            "newest_present_created_epoch": c["created_epoch"],
-            "achieved_rpo_seconds": round(start - c["created_epoch"]),
-            "newer_production_objects_not_yet_in_custody": newest,
-            "newer_absent_by_status": {
-                k: states[:newest].count(k) for k in ("403", "404") if states[:newest].count(k)
-            },
-            "older_candidates_checked": len(states) - newest - 1,
-            "positive_control_present": control_ok,
-        }
+    rpo, rpo_failures = rpo_read(candidates, states, start, control_ok, control_failure)
     rpo_ok = not rpo_failures
     await custody.aclose()
     for store in drill.values():
         await store.aclose()
     await engine.dispose()
-    ok = (
-        exact
-        and not mismatches
-        and not custody_missing
-        and withheld is not None
-        and all(v["rc"] == 0 for v in reconcile.values())
-        and all(t["copied"] > 0 for t in tally.values())
-        and rpo_ok
-    )
+
+    # 4. The restored site.
+    ids = {
+        "restored_still": next((str(r.id) for r in stills[1:]), None),
+        "deleted": str(deleted.id) if deleted else None,
+        "original": next((str(r.id) for r in rows if r.bucket == "weather-originals"), None),
+    }
+    probes, rendered = probe(day, ids, time.time() + 600)
+    ok = verdict(tally, mismatches, custody_missing, deleted, exact, reconcile, rpo_ok, probes)
     receipt = {
         "event": "weather_media_drill_receipt",
         "result": "pass" if ok else "fail",
+        "run": run,
         "source_tier": "b2",
-        "day": DAY,
+        "day": day,
+        "catalog": catalog,
         "start_epoch": round(start),
         "copy_start_epoch": round(copy_start),
         "copy_end_epoch": round(copy_end),
+        "rendered_epoch": round(rendered),
+        # From the driver's start (catalog copy ready) to the first rendered day page.
+        "rto_seconds": round(rendered - start),
+        # The same, counted from the start of the catalog restore.
+        "rto_with_catalog_seconds": round(rendered - catalog["start_epoch"]),
         "buckets": tally,
         "sha256_mismatches": len(mismatches),
-        "withheld": withheld.object_key if withheld else None,
+        "custody_missing": len(custody_missing),
+        "deleted": deleted.object_key if deleted else None,
         "reconcile": reconcile,
         "marked_unavailable_exactly_expected": exact,
         "marked_unavailable": len(marked),
@@ -250,22 +371,11 @@ async def main() -> int:
         "rpo": rpo,
         "rpo_ok": rpo_ok,
         "rpo_failures": rpo_failures,
-        # Asset ids (UUIDs) for the orchestrator's port-forward probes.
-        "probe_ids": {
-            "withheld": str(withheld.id) if withheld else None,
-            "restored_still": next((str(r.id) for r in stills[1:]), None),
-            "original": next((str(r.id) for r in rows if r.bucket == "weather-originals"), None),
-        },
+        "probes": probes,
     }
-    (WORK / "receipt.json").write_text(json.dumps(receipt, sort_keys=True))
     log(**receipt)
-    (WORK / "driver-done").write_text("pass" if ok else "fail")
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    code = asyncio.run(main())
-    # Stay up for the orchestrator's port-forward checks; the pod deadline bounds this.
-    while not Path("/work/probes-done").exists():
-        time.sleep(5)
-    sys.exit(code)
+    sys.exit(asyncio.run(main()))

@@ -11,7 +11,7 @@ tracks the isolated offsite-only database restore.
 |---|---|---|---|
 | `weather-media` objects (video, poster, keogram, still, sidecar) | Garage bucket `weather-media` | B2 `object-custody-vallery`, prefix `object-custody/weather-media/` | Secret `weather-custody-restore-reader` (storage-infra; readFiles only, no listFiles) |
 | `weather-originals` hourly originals | Garage bucket `weather-originals` | B2 `object-custody-vallery`, prefix `object-custody/weather-originals/` | same |
-| Catalog rows used in the recorded media drill (`weather.media_asset`) | CNPG `weather-pg` | Historical B2 `s3://weather-db-vallery/cnpg` (Barman base + WAL) | Secret `weather-pg-backup-b2-reader` |
+| Catalog rows (`weather.media_asset`) | CNPG `weather-pg` | B2 `object-custody-vallery`, prefix `object-custody/weather-pg-archive/` (the custody copy of the Barman archive, base + WAL; the weather-pg drill's source) | Secret `weather-custody-restore-reader` |
 
 The custody reader is used where it already lives, in namespace `weather`. It is
 never copied. Because it cannot list, B2 answers a HEAD for a key it does not
@@ -20,47 +20,54 @@ than the newest key custody does hold. Any other 403 fails the drill.
 
 ## Drill procedure
 
-`scripts/media_restore_drill.py` runs the whole drill as one disposable Job
-(`deploy/acceptance/restore/media-drill.yaml`, scripts in
-`deploy/acceptance/restore/media-drill/`) with one attempt, a three-hour deadline
-and a one-hour TTL, behind a deny-by-default NetworkPolicy. Egress is DNS plus
-443 to non-RFC1918 addresses only. The pod has
-no Service account token, no Service and no route. It writes nothing to
-production databases, PVCs or buckets.
+The drill is the weekly CronJob `weather-media-restore-drill` (Wednesdays 11:40 UTC,
+the day after the weather-pg drill, so one drill runs at a time). Its manifest is
+`deploy/acceptance/restore/media-drill.yaml` and its scripts are in
+`deploy/acceptance/restore/media-drill/`; `deploy/k8s` renders both, so Argo CD keeps
+them. Each run is one Job with one attempt, a three-hour deadline and a one-hour TTL.
+Every drill resource (catalog copy, Garage, keys) lives in the pod's own volumes and
+goes with it. The standing NetworkPolicy `weather-media-restore-drill` selects only
+drill pods: no ingress, egress DNS plus 443 to non-RFC1918 addresses only. The pod has
+no Service account token, no Service and no route. It writes nothing to production
+databases, PVCs or buckets.
 
-1. `catalog-init` restores the newest `weather-pg` B2 base into a pod-local
-   Postgres and replays WAL. It then scopes every `media_asset` row outside the
-   drill day to `unavailable`.
-2. `garage` starts an isolated pod-local Garage, the drill target, with the
-   production bucket names and fresh drill-only keys.
-3. `driver` copies every catalog object of the day from B2 custody into the drill
-   Garage and checks each object's SHA-256 against its catalog row. It withholds
-   the smallest still, runs `weather reconcile-objects` for both buckets, and
-   requires the set of rows marked `unavailable` to equal the withheld object
-   plus any objects missing from custody. It then measures RPO (below).
-4. `api` and `web` run at the production digests. `web` uses its in-cluster
-   fixture mode (`WEATHER_CI_IN_CLUSTER=1`), which admits Host `localhost` and
-   upstream `http://localhost:8000` in place of `weather.vallery.net` and
-   `http://api`. Rendering is unchanged.
-5. Over `kubectl port-forward`, the orchestrator fetches the day page, the
-   restored still (expects 200), the withheld still (expects 404) and an
-   original's ID (expects 404, so originals stay private after restore).
-6. `--cleanup` deletes each object by UID and confirms that nothing with the
-   drill label remains.
+1. `catalog-init` picks the drill day: seven days before today in America/Denver
+   (`DRILL_LAG_DAYS`), so the day is complete in custody. It restores the newest
+   `weather-pg` base from the custody copy of the archive into a pod-local Postgres,
+   replays WAL and promotes. It lists the RPO candidates, then scopes every
+   `media_asset` row outside the drill day to `unavailable`.
+2. `garage` (a sidecar) starts an isolated pod-local Garage, the drill target, with the
+   production bucket names and fresh drill-only keys. `catalog`, `api` and `web` are
+   sidecars too, so the Job ends with the driver.
+3. `driver`, the positive pass: copies every catalog object of the day from B2 custody
+   into the drill Garage and checks each object's SHA-256 and size against its row.
+4. `driver`, the negative test: deletes the smallest restored still from the drill
+   Garage, runs `weather reconcile-objects` for both buckets, and requires the set of
+   rows marked `unavailable` to be exactly that still.
+5. `api` and `web` run at the production digests. `web` uses its in-cluster fixture
+   mode (`WEATHER_CI_IN_CLUSTER=1`), which admits Host `localhost` and upstream
+   `http://localhost:8000` in place of `weather.vallery.net` and `http://api`.
+   Rendering is unchanged. Over the pod's loopback the driver fetches the day page
+   (expects media links and the unavailable state), the restored still (expects 200),
+   the deleted still (expects 404) and an original's ID (expects 404, so originals stay
+   private after restore).
+6. The driver prints one `weather_media_drill_receipt` line and exits 0 only on a
+   pass, so a failed drill fails the Job and the generic `KubeCronJobSuccessStale`
+   alert fires when no run has passed for two intervals.
+
+The run id is the Job's name. One run now, which waits and prints the receipt:
 
 ```sh
-python3 scripts/media_restore_drill.py --operation <id> --day <YYYY-MM-DD> --evidence <file> --plan
-python3 scripts/media_restore_drill.py --operation <id> --day <YYYY-MM-DD> --evidence <file> --run
-python3 scripts/media_restore_drill.py --operation <id> --evidence <file> --cleanup
+python3 scripts/media_restore_drill.py run <id>   # Job weather-media-restore-drill-<id>
 ```
 
-Run one drill at a time. A drill reserves about 36 GiB of ephemeral
-storage and takes about 15 minutes in total.
+A drill reserves about 36 GiB of ephemeral storage and takes about 15 minutes.
 
-**RTO** runs from the start of the copy to the first rendered day page.
-**RPO** compares two things: the newest production media row in custody, and the
-newest of 541 production rows. Those rows are the newest 40 plus the newest of
-every hour for 21 days, read from a `weather-pg` replica. A positive control
+**RTO** (`rto_seconds`) runs from the driver's start (catalog copy ready) to the
+first rendered day page; `rto_with_catalog_seconds` counts from the start of the
+catalog restore. **RPO** is the drill start minus the creation time of the newest
+catalog object that custody holds. The candidates are the newest 40 rows of the
+restored catalog plus the newest of every hour for 21 days. A positive control
 (HEAD on a key just copied) must succeed.
 
 ## Recorded drills

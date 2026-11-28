@@ -1,58 +1,87 @@
 # SPDX-License-Identifier: MIT
-"""weather#77 media drill manifest invariants; no cluster is contacted."""
+"""weather#77 media drill manifest invariants and verdict; no cluster is contacted."""
 
 import importlib.util
-import json
+import re
+import sys
 import unittest
-from argparse import Namespace
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location(
-    "media_drill", ROOT / "scripts/media_restore_drill.py"
-)
-drill = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(drill)
-APP = "registry.vallery.net/jvallery/weather-app@sha256:" + "a" * 64
-WEB = "registry.vallery.net/jvallery/weather-web@sha256:" + "b" * 64
+RESTORE = ROOT / "deploy/acceptance/restore"
+LABEL = "weather.vallery.net/restore-drill"
+RETIRED = re.compile(r"weather-db-vallery|weather-pg-backup-b2-reader|weather-pg-b2")
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    # No __pycache__ next to the drill scripts (the ConfigMap generator lists that directory).
+    sys.dont_write_bytecode, before = True, sys.dont_write_bytecode
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
+
+
+def scripts() -> list[Path]:
+    return sorted(p for p in (RESTORE / "media-drill").iterdir() if p.suffix in {".sh", ".py"})
+
+
+driver = load("media_drill_driver", RESTORE / "media-drill/driver.py")
+helper = load("media_drill_helper", ROOT / "scripts/media_restore_drill.py")
+
+
+def manifests():
+    policy, cronjob = yaml.safe_load_all((RESTORE / "media-drill.yaml").read_text())
+    return policy, cronjob, cronjob["spec"]["jobTemplate"]["spec"]
 
 
 class MediaDrillManifestTests(unittest.TestCase):
-    def rendered(self):
-        with patch.object(drill, "live_image", side_effect=lambda d, c: APP if d == "api" else WEB):
-            name, text = drill.render("test01", "2026-10-29")
-        policy, job = yaml.safe_load_all(text)
+    def test_weekly_cronjob_with_one_attempt_and_ttl(self):
+        _, cronjob, job = manifests()
+        self.assertEqual(cronjob["kind"], "CronJob")
+        self.assertEqual(cronjob["metadata"]["name"], helper.CRONJOB)
+        spec = cronjob["spec"]
+        self.assertIs(spec["suspend"], False)
+        self.assertEqual(spec["concurrencyPolicy"], "Forbid")
+        minute, hour, dom, month, dow = spec["schedule"].split()
+        self.assertEqual((dom, month), ("*", "*"))
+        self.assertRegex(dow, r"^[0-6]$")
         # A Job, never a bare Pod (weather#328): one attempt, a deadline and a TTL.
-        self.assertEqual((job["apiVersion"], job["kind"]), ("batch/v1", "Job"))
-        self.assertEqual(job["spec"]["backoffLimit"], 0)
-        self.assertEqual(job["spec"]["activeDeadlineSeconds"], 10800)
-        self.assertGreater(job["spec"]["ttlSecondsAfterFinished"], 0)
-        # The NetworkPolicy selects the pod by the drill label on the pod template.
+        self.assertEqual(job["backoffLimit"], 0)
+        self.assertEqual(job["activeDeadlineSeconds"], 10800)
+        self.assertEqual(job["ttlSecondsAfterFinished"], 3600)
+
+    def test_driver_is_the_only_main_container(self):
+        _, _, job = manifests()
+        pod = job["template"]["spec"]
+        self.assertEqual([c["name"] for c in pod["containers"]], ["driver"])
+        inits = {c["name"]: c.get("restartPolicy") for c in pod["initContainers"]}
+        # Run-to-completion steps first; long-running helpers are native sidecars, so the pod
+        # ends with the driver's exit code.
         self.assertEqual(
-            job["spec"]["template"]["metadata"]["labels"][drill.LABEL], "test01"
+            inits,
+            {
+                "keys": None,
+                "catalog-init": None,
+                "catalog": "Always",
+                "garage": "Always",
+                "api": "Always",
+                "web": "Always",
+            },
         )
-        return name, policy, job, job["spec"]["template"]
+        self.assertEqual(list(inits)[:2], ["keys", "catalog-init"])
 
-    def test_labels_and_no_api_access(self):
-        name, policy, job, pod = self.rendered()
-        for obj in (policy, job):
-            self.assertEqual(obj["metadata"]["namespace"], "weather")
-            self.assertEqual(obj["metadata"]["labels"][drill.LABEL], "test01")
-            self.assertEqual(obj["metadata"]["labels"]["estate.vallery.net/disposable"], "true")
-        spec = pod["spec"]
-        self.assertFalse(spec["automountServiceAccountToken"])
-        self.assertFalse(spec["enableServiceLinks"])
-        self.assertEqual(spec["restartPolicy"], "Never")
-        self.assertTrue(spec["securityContext"]["runAsNonRoot"])
-        # The app's fixed database name resolves to the pod's own catalog copy.
-        self.assertEqual(spec["hostAliases"], [{"ip": "127.0.0.1", "hostnames": ["weather-pg-rw"]}])
-
-    def test_egress_is_dns_and_public_https_only(self):
-        _, policy, _, _ = self.rendered()
+    def test_policy_selects_only_drill_pods_and_allows_dns_and_public_https(self):
+        policy, _, job = manifests()
+        labels = job["template"]["metadata"]["labels"]
+        selector = policy["spec"]["podSelector"]["matchLabels"]
+        self.assertEqual(selector[LABEL], "media")
+        self.assertTrue(all(labels.get(k) == v for k, v in selector.items()))
         self.assertEqual(policy["spec"]["policyTypes"], ["Ingress", "Egress"])
         self.assertNotIn("ingress", policy["spec"])
         dns, https = policy["spec"]["egress"]
@@ -61,70 +90,141 @@ class MediaDrillManifestTests(unittest.TestCase):
         block = https["to"][0]["ipBlock"]
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         self.assertTrue({"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} <= set(block["except"]))
+        # Only pods carry the drill label; the standing objects do not.
+        for obj in (policy, manifests()[1]):
+            self.assertNotIn(LABEL, obj["metadata"]["labels"])
 
-    def test_readers_by_name_only_and_api_never_holds_originals(self):
-        _, _, _, pod = self.rendered()
-        containers = pod["spec"]["initContainers"] + pod["spec"]["containers"]
+    def test_pod_isolation(self):
+        _, _, job = manifests()
+        spec = job["template"]["spec"]
+        self.assertFalse(spec["automountServiceAccountToken"])
+        self.assertFalse(spec["enableServiceLinks"])
+        self.assertNotIn("serviceAccountName", spec)
+        self.assertEqual(spec["restartPolicy"], "Never")
+        self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+        # The app's fixed database name resolves to the pod's own catalog copy.
+        self.assertEqual(spec["hostAliases"], [{"ip": "127.0.0.1", "hostnames": ["weather-pg-rw"]}])
+
+    def test_custody_reader_by_name_only_and_api_never_holds_originals(self):
+        _, _, job = manifests()
+        pod = job["template"]["spec"]
+        containers = pod["initContainers"] + pod["containers"]
         secrets = {
             (c["name"], e["valueFrom"]["secretKeyRef"]["name"])
             for c in containers
             for e in c.get("env", [])
-            if "valueFrom" in e
+            if "secretKeyRef" in e.get("valueFrom", {})
         }
         self.assertEqual(
             secrets,
             {
-                ("catalog-init", "weather-pg-backup-b2-reader"),
+                ("catalog-init", "weather-custody-restore-reader"),
                 ("driver", "weather-custody-restore-reader"),
             },
         )
-        self.assertFalse(any(v.get("secret") for v in pod["spec"]["volumes"]))
+        self.assertFalse(any(v.get("secret") for v in pod["volumes"]))
         api = next(c for c in containers if c["name"] == "api")
         mounts = {m["mountPath"]: m.get("subPath") for m in api["volumeMounts"]}
         self.assertEqual(mounts["/var/run/weather-garage/weather-media"], "garage/weather-media")
         self.assertFalse(any("originals" in (m.get("subPath") or "") for m in api["volumeMounts"]))
         for c in containers:
-            self.assertIn("@sha256:", c["image"])
+            # Pinned by digest, or the app images the deploy/k8s images: transformer pins.
+            image = c["image"]
+            self.assertTrue("@sha256:" in image or image in {"weather-app", "weather-web"})
             self.assertFalse(c["securityContext"]["allowPrivilegeEscalation"])
             self.assertTrue(c["securityContext"]["readOnlyRootFilesystem"])
 
+    def test_catalog_restores_from_the_weather_pg_drill_source(self):
+        init = (RESTORE / "media-drill/catalog-init.sh").read_text()
+        store = yaml.safe_load((ROOT / "deploy/k8s/restore-drill/drill.yaml").read_text())["spec"][
+            "configuration"
+        ]["destinationPath"]
+        self.assertIn(f"src={store};", init)
+        for path in [RESTORE / "media-drill.yaml", *scripts()]:
+            with self.subTest(path=path.name):
+                self.assertIsNone(RETIRED.search(path.read_text()))
+
+    def test_generator_lists_every_script_and_deploy_includes_it(self):
+        kustomization = yaml.safe_load((RESTORE / "kustomization.yaml").read_text())
+        (generator,) = kustomization["configMapGenerator"]
+        self.assertEqual(generator["name"], helper.CRONJOB)
+        self.assertEqual(
+            sorted(Path(f).name for f in generator["files"]),
+            [p.name for p in scripts()],
+        )
+        self.assertNotIn(LABEL, generator["options"]["labels"])
+        parent = yaml.safe_load((ROOT / "deploy/k8s/restore-drill/kustomization.yaml").read_text())
+        self.assertIn("../../acceptance/restore", parent["resources"])
+
+
+GOOD_PROBES = {
+    "day_page_status": 200,
+    "day_page_has_media": True,
+    "day_page_mentions_unavailable": True,
+    "media_restored_still_status": 200,
+    "media_deleted_status": 404,
+    "media_original_status": 404,
+}
+
 
 class MediaDrillVerdictTests(unittest.TestCase):
-    def test_requires_unavailable_page_state_and_withheld_404(self):
-        good = {
-            "day_page_status": 200,
-            "day_page_has_media": True,
-            "day_page_mentions_unavailable": True,
-            "media_restored_still_status": 200,
-            "media_withheld_status": 404,
-            "media_original_status": 404,
+    def verdict(self, **changes):
+        args = {
+            "tally": {
+                "weather-media": {"catalog_rows": 3, "copied": 3},
+                "weather-originals": {"catalog_rows": 1, "copied": 1},
+            },
+            "mismatches": [],
+            "custody_missing": [],
+            "deleted": object(),
+            "exact": True,
+            "reconcile": {"weather-media": {"rc": 0}, "weather-originals": {"rc": 0}},
+            "rpo_ok": True,
+            "probes": GOOD_PROBES,
         }
-        for changes, expected in (
-            ({}, True),
-            ({"day_page_mentions_unavailable": False}, False),
-            ({"media_withheld_status": 200}, False),
-            ({"media_withheld_status": 503}, False),
+        return driver.verdict(**{**args, **changes})
+
+    def test_pass_needs_full_copy_exact_negative_test_and_probes(self):
+        self.assertTrue(self.verdict())
+        for changes in (
+            {"tally": {"weather-media": {"catalog_rows": 3, "copied": 2}}},
+            {
+                "tally": {
+                    "weather-media": {"catalog_rows": 3, "copied": 2},
+                    "weather-originals": {"catalog_rows": 1, "copied": 1},
+                }
+            },
+            {"mismatches": ["k"]},
+            {"custody_missing": ["id"]},
+            {"deleted": None},
+            {"exact": False},
+            {"reconcile": {"weather-media": {"rc": 3}, "weather-originals": {"rc": 0}}},
+            {"rpo_ok": False},
+            {"probes": {**GOOD_PROBES, "day_page_mentions_unavailable": False}},
+            {"probes": {**GOOD_PROBES, "media_deleted_status": 200}},
+            {"probes": {**GOOD_PROBES, "media_original_status": 200}},
+            {"probes": {**GOOD_PROBES, "media_restored_still_status": 503}},
         ):
-            with self.subTest(changes=changes), TemporaryDirectory() as tmp:
-                evidence = Path(tmp) / "receipt.json"
-                args = Namespace(
-                    operation="test01", day="2026-10-29", plan=False, evidence=evidence
-                )
-                pod = '{"metadata": {"uid": "synthetic"}, "spec": {"containers": []}}'
-                with (
-                    patch.object(drill, "render", return_value=("synthetic", "")),
-                    patch.object(drill, "rpo_candidates", return_value=[]),
-                    patch.object(drill, "configmap", return_value=""),
-                    patch.object(drill, "kubectl", return_value=pod),
-                    patch.object(drill, "job_pod", return_value="synthetic-pod"),
-                    patch.object(
-                        drill, "wait_receipt", return_value={"result": "pass", "start_epoch": 1}
-                    ),
-                    patch.object(drill, "probes", return_value={**good, **changes}),
-                    patch("builtins.print"),
-                ):
-                    drill.run(args)
-                self.assertIs(json.loads(evidence.read_text())["verified"], expected)
+            with self.subTest(changes=changes):
+                self.assertFalse(self.verdict(**changes))
+
+    def test_rpo_403_is_absent_only_above_the_newest_present_key(self):
+        cands = [{"object_key": f"k{i}", "created_epoch": 1000 - i} for i in range(4)]
+        rpo, failures = driver.rpo_read(cands, ["403", "present", "present", "404"], 2000, True)
+        self.assertEqual(failures, [])
+        self.assertEqual(rpo["achieved_rpo_seconds"], 1001)
+        self.assertEqual(rpo["newer_catalog_objects_not_yet_in_custody"], 1)
+        _, failures = driver.rpo_read(cands, ["present", "403", "present", "present"], 2000, True)
+        self.assertEqual(len(failures), 1)
+        _, failures = driver.rpo_read(cands, ["403"] * 4, 2000, True)
+        self.assertEqual(len(failures), 1)
+        _, failures = driver.rpo_read(cands, ["present"] * 4, 2000, False, "HEAD failed (403)")
+        self.assertEqual(failures, ["HEAD failed (403)"])
+
+    def test_helper_job_names(self):
+        self.assertEqual(helper.job_name("proof-1"), "weather-media-restore-drill-proof-1")
+        with self.assertRaises(SystemExit):
+            helper.job_name("Bad_Id")
 
 
 if __name__ == "__main__":
