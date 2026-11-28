@@ -120,6 +120,17 @@ def rpo_read(
     return rpo, failures
 
 
+DRILL_GARAGE = "http://127.0.0.1:3900"
+
+
+async def drill_delete(store, key: str) -> None:
+    """The negative test's only delete: refused unless the store is the pod's own Garage on
+    loopback and the drill's weather-media bucket, so it can never reach a production store."""
+    if getattr(store, "_origin", None) != DRILL_GARAGE or store.bucket != "weather-media":
+        raise RuntimeError("refusing to delete outside the drill Garage")
+    await store.delete(key)
+
+
 def get(url: str) -> tuple[int, bytes]:
     try:
         with urllib.request.urlopen(url, timeout=60) as response:
@@ -204,9 +215,7 @@ async def main() -> int:
         access_key=os.environ["CUSTODY_ACCESS_KEY_ID"],
         secret_key=os.environ["CUSTODY_SECRET_ACCESS_KEY"],
     )
-    os.environ.update(
-        GARAGE_ENDPOINT="http://127.0.0.1:3900", GARAGE_CREDENTIAL_DIRECTORY="/keys/garage"
-    )
+    os.environ.update(GARAGE_ENDPOINT=DRILL_GARAGE, GARAGE_CREDENTIAL_DIRECTORY="/keys/garage")
     drill = {b: ObjectStore.from_environment(b) for b in BUCKETS}
 
     # 1. Positive pass: every object of the day.
@@ -269,7 +278,7 @@ async def main() -> int:
     ]
     deleted = stills[0] if stills else None
     if deleted is not None:
-        await drill["weather-media"].delete(deleted.object_key)
+        await drill_delete(drill["weather-media"], deleted.object_key)
         if await drill["weather-media"].head(deleted.object_key) is not None:
             deleted = None
     log(event="weather_drill_delete", run=run, deleted=deleted.object_key if deleted else None)

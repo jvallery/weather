@@ -59,6 +59,8 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
                 custody = SimpleNamespace(head=AsyncMock(return_value=True), aclose=AsyncMock())
                 # The drill Garage: after the delete, HEAD finds nothing.
                 drill = SimpleNamespace(
+                    _origin="http://127.0.0.1:3900",
+                    bucket="weather-media",
                     put=AsyncMock(),
                     delete=AsyncMock(),
                     head=AsyncMock(return_value=None),
@@ -128,6 +130,34 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(media["custody_missing"], int(missing))
                 self.assertEqual(receipt["result"], "fail" if missing else "pass")
                 self.assertEqual(code, 1 if missing else 0)
+
+
+class DrillDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delete_only_in_the_drill_garage_media_bucket(self):
+        spec = importlib.util.spec_from_file_location(
+            "media_restore_driver_guard", ROOT / "deploy/acceptance/restore/media-drill/driver.py"
+        )
+        driver = importlib.util.module_from_spec(spec)
+        sys.dont_write_bytecode, before = True, sys.dont_write_bytecode
+        try:
+            spec.loader.exec_module(driver)
+        finally:
+            sys.dont_write_bytecode = before
+        for origin, bucket, allowed in (
+            ("http://127.0.0.1:3900", "weather-media", True),
+            ("http://garage.example:3900", "weather-media", False),
+            ("https://s3.example.com", "weather-media", False),
+            ("http://127.0.0.1:3900", "weather-originals", False),
+        ):
+            with self.subTest(origin=origin, bucket=bucket):
+                store = SimpleNamespace(_origin=origin, bucket=bucket, delete=AsyncMock())
+                if allowed:
+                    await driver.drill_delete(store, "k")
+                    store.delete.assert_awaited_once_with("k")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        await driver.drill_delete(store, "k")
+                    store.delete.assert_not_awaited()
 
 
 if __name__ == "__main__":
