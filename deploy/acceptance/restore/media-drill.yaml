@@ -1,23 +1,34 @@
-# weather#77: B2-sourced media/originals restore drill. Rendered and applied by
-# scripts/media_restore_drill.py; never part of deploy/k8s or Argo. Lives in namespace
-# weather only because the two B2 readers are referenced in place there, never copied to
-# another namespace. Torn down by the restore-drill label. No Service, route or API
-# token; egress is DNS plus TCP 443 to public addresses; the app's database name
-# weather-pg-rw is pinned to the pod's own catalog copy by hostAliases.
+# weather#77: the weekly weather-media and weather-originals restore drill from the B2
+# custody copy. Rendered into namespace weather by deploy/k8s (restore-drill/kustomization.yaml
+# includes this directory's kustomization.yaml); the scripts are media-drill/, mounted from the
+# generated ConfigMap weather-media-restore-drill. It lives in namespace weather only because the
+# custody reader is referenced in place there, never copied. KubeCronJobSuccessStale (generic,
+# monitoring-stack) fires when no run succeeded for twice the interval plus slack. One run now:
+#   python3 scripts/media_restore_drill.py run <id>
+# What one run does: media-drill/driver.py; its record: docs/operations/recovery.md.
+#
+# The pod: no Service account token, no Service, no route. The app's database name weather-pg-rw
+# is pinned to the pod's own catalog copy by hostAliases. Every long-running helper (catalog,
+# garage, api, web) is a native sidecar, so the Job completes when the driver exits and fails
+# when the drill fails.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: __NAME__
+  name: weather-media-restore-drill
   namespace: weather
   labels:
-    estate.vallery.net/disposable: 'true'
-    estate.vallery.net/expires: '__EXPIRES__'
-    weather.vallery.net/restore-drill: '__OPERATION__'
+    app.kubernetes.io/part-of: weather
+    app.kubernetes.io/component: restore-drill
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
 spec:
+  # Drill pods only: no production pod carries these two labels.
   podSelector:
     matchLabels:
-      weather.vallery.net/restore-drill: '__OPERATION__'
+      app.kubernetes.io/name: weather-media-restore-drill
+      weather.vallery.net/restore-drill: media
   policyTypes: [Ingress, Egress]
+  # No ingress: the driver probes api and web over the pod's loopback.
   egress:
   - to:
     - namespaceSelector:
@@ -27,6 +38,7 @@ spec:
     ports:
     - {protocol: UDP, port: 53}
     - {protocol: TCP, port: 53}
+  # B2 has dynamic public addresses: TLS to public addresses only.
   - to:
     - ipBlock:
         cidr: 0.0.0.0/0
@@ -34,149 +46,185 @@ spec:
     ports:
     - {protocol: TCP, port: 443}
 ---
-# A Job, never a bare Pod (weather#328): a bare Pod blocks a node drain. One attempt only;
-# the deadline bounds the run, the orchestrator deletes the Job by UID at cleanup, and
-# the TTL removes a Job the orchestrator never cleaned up.
 apiVersion: batch/v1
-kind: Job
+kind: CronJob
 metadata:
-  name: __NAME__
+  name: weather-media-restore-drill
   namespace: weather
   labels:
-    estate.vallery.net/disposable: 'true'
-    estate.vallery.net/expires: '__EXPIRES__'
-    weather.vallery.net/restore-drill: '__OPERATION__'
+    app.kubernetes.io/part-of: weather
+    app.kubernetes.io/component: restore-drill
+    app.kubernetes.io/name: weather-media-restore-drill
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
 spec:
-  backoffLimit: 0
-  activeDeadlineSeconds: 10800
-  ttlSecondsAfterFinished: 3600
-  template:
-    metadata:
-      labels:
-        estate.vallery.net/disposable: 'true'
-        estate.vallery.net/expires: '__EXPIRES__'
-        weather.vallery.net/restore-drill: '__OPERATION__'
+  # Wednesdays 11:40 UTC: a day after the weather-pg drill (Tuesdays), so one drill runs at a time.
+  schedule: '40 11 * * 3'
+  timeZone: Etc/UTC
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
     spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      hostAliases:
-      - ip: 127.0.0.1
-        hostnames: [weather-pg-rw]
-      imagePullSecrets:
-      - name: zot-origin-cluster-pull
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-              - {key: agentfleet.vallery.net/control-plane, operator: NotIn, values: ['true']}
-              - {key: kubernetes.io/hostname, operator: NotIn, values: [vm-k3s-node8]}
-      securityContext:
-        runAsNonRoot: true
-        fsGroup: 10001
-        seccompProfile: {type: RuntimeDefault}
-      initContainers:
-      - name: keys
-        image: __PG_IMAGE__
-        command: [/bin/bash, /drill/keys.sh]
-        securityContext: &restricted {runAsUser: 26, runAsGroup: 26, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-        resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}
-        volumeMounts:
-        - {name: keys, mountPath: /keys}
-        - {name: drill, mountPath: /drill, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-      - name: catalog-init
-        image: __PG_IMAGE__
-        command: [/bin/bash, /drill/catalog-init.sh]
-        env:
-        - {name: HOME, value: /tmp}
-        - {name: DRILL_DAY, value: '__DAY__'}
-        - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: weather-pg-backup-b2-reader, key: AWS_ACCESS_KEY_ID}}}
-        - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: weather-pg-backup-b2-reader, key: AWS_SECRET_ACCESS_KEY}}}
-        - {name: AWS_DEFAULT_REGION, valueFrom: {secretKeyRef: {name: weather-pg-backup-b2-reader, key: AWS_REGION}}}
-        securityContext: *restricted
-        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: '2', memory: 2Gi}}
-        volumeMounts:
-        - {name: keys, mountPath: /keys, readOnly: true}
-        - {name: pgdata, mountPath: /pgdata}
-        - {name: drill, mountPath: /drill, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-      containers:
-      - name: catalog
-        image: __PG_IMAGE__
-        command: [/bin/bash, /drill/catalog.sh]
-        securityContext: *restricted
-        resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: '1', memory: 1Gi}}
-        volumeMounts:
-        - {name: keys, mountPath: /keys, readOnly: true}
-        - {name: pgdata, mountPath: /pgdata}
-        - {name: drill, mountPath: /drill, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-      - name: garage
-        image: __GARAGE_IMAGE__
-        command: [/bin/bash, /drill/garage.sh]
-        securityContext: {runAsUser: 1000, runAsGroup: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-        resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
-        volumeMounts:
-        - {name: keys, mountPath: /keys, readOnly: true}
-        - {name: garage, mountPath: /gdata}
-        - {name: drill, mountPath: /drill, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-      - name: driver
-        image: __APP_IMAGE__
-        command: [python3, /drill/driver.py]
-        env:
-        - {name: DRILL_DAY, value: '__DAY__'}
-        - {name: CUSTODY_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_ACCESS_KEY_ID}}}
-        - {name: CUSTODY_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_SECRET_ACCESS_KEY}}}
-        - {name: CUSTODY_REGION, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_REGION}}}
-        securityContext: &app {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-        resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: '1', memory: 1Gi}}
-        volumeMounts:
-        - {name: keys, mountPath: /keys, readOnly: true}
-        - {name: garage, mountPath: /gdata, readOnly: true}
-        - {name: work, mountPath: /work}
-        - {name: drill, mountPath: /drill, readOnly: true}
-        - {name: tmp, mountPath: /tmp}
-      - name: api
-        image: __APP_IMAGE__
-        command: [weather, api]
-        env:
-        - {name: PORT, value: '8000'}
-        - {name: METRICS_PORT, value: '9000'}
-        - {name: OPERATOR_PORT, value: '8001'}
-        - {name: WEATHER_PUBLIC_ORIGIN, value: 'https://weather.vallery.net'}
-        - {name: GARAGE_ENDPOINT, value: 'http://127.0.0.1:3900'}
-        - {name: GARAGE_CREDENTIAL_DIRECTORY, value: /var/run/weather-garage}
-        securityContext: *app
-        resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
-        volumeMounts:
-        - {name: tmp, mountPath: /tmp}
-        - {name: keys, mountPath: /var/run/weather-db, subPath: db-weather_api, readOnly: true}
-        - {name: keys, mountPath: /var/run/weather-db-editor, subPath: db-weather_editor, readOnly: true}
-        - {name: keys, mountPath: /var/run/weather-api-cursor, subPath: cursor, readOnly: true}
-        # Media origin key: weather-media only, never the originals bucket (as in production).
-        - {name: keys, mountPath: /var/run/weather-garage/weather-media, subPath: garage/weather-media, readOnly: true}
-      - name: web
-        image: __WEB_IMAGE__
-        env:
-        - {name: PORT, value: '3000'}
-        - {name: METRICS_PORT, value: '9001'}
-        # web pins production to Host weather.vallery.net and upstream http://api; its
-        # in-cluster fixture mode admits Host localhost and upstream localhost instead.
-        # Rendering is unchanged; only those two admission checks differ.
-        - {name: WEATHER_CI_IN_CLUSTER, value: '1'}
-        - {name: API_ORIGIN, value: 'http://localhost:8000'}
-        securityContext: *app
-        resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
-        volumeMounts:
-        - {name: tmp, mountPath: /tmp}
-      volumes:
-      - {name: keys, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
-      - {name: pgdata, emptyDir: {sizeLimit: 20Gi}}
-      - {name: garage, emptyDir: {sizeLimit: 12Gi}}
-      - {name: work, emptyDir: {sizeLimit: 4Gi}}
-      - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
-      - name: drill
-        configMap: {name: __NAME__, defaultMode: 0555}
+      # A Job, never a bare Pod (weather#328). One attempt; the deadline bounds the run and the
+      # TTL removes the finished Job and its pod. Every drill object lives and dies in the pod.
+      backoffLimit: 0
+      activeDeadlineSeconds: 10800
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/part-of: weather
+            app.kubernetes.io/component: restore-drill
+            app.kubernetes.io/name: weather-media-restore-drill
+            agent-fleet.vallery.net/owner: jvallery
+            agent-fleet.vallery.net/project: weather
+            weather.vallery.net/restore-drill: media
+        spec:
+          restartPolicy: Never
+          priorityClassName: estate-batch
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          hostAliases:
+          - ip: 127.0.0.1
+            hostnames: [weather-pg-rw]
+          imagePullSecrets:
+          - name: zot-origin-cluster-pull
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                - matchExpressions:
+                  - {key: agentfleet.vallery.net/control-plane, operator: NotIn, values: ['true']}
+                  - {key: kubernetes.io/hostname, operator: NotIn, values: [vm-k3s-node8]}
+          securityContext:
+            runAsNonRoot: true
+            fsGroup: 10001
+            seccompProfile: {type: RuntimeDefault}
+          initContainers:
+          - name: keys
+            # barman-cloud ships in the CNPG "system" image of the same major (weather-pg runs "standard").
+            image: &pg registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-system-trixie-d7289505a60b@sha256:d7289505a60b6cc996da0d514d5a4e3217b8051725a42346090f5d7f15db1be6
+            command: [/bin/bash, /drill/keys.sh]
+            securityContext: &restricted {runAsUser: 26, runAsGroup: 26, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+            resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}
+            volumeMounts:
+            - {name: keys, mountPath: /keys}
+            - {name: drill, mountPath: /drill, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          - name: catalog-init
+            image: *pg
+            command: [/bin/bash, /drill/catalog-init.sh]
+            env:
+            - {name: HOME, value: /tmp}
+            # The drill day: this many days before today (America/Denver), so the day is complete in custody.
+            - {name: DRILL_LAG_DAYS, value: '7'}
+            # The custody copy of the weather-pg archive, as the weather-pg drill reads it.
+            - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_ACCESS_KEY_ID}}}
+            - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_SECRET_ACCESS_KEY}}}
+            - {name: AWS_DEFAULT_REGION, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_REGION}}}
+            # B2 rejects the newer default request checksums.
+            - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+            - {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
+            securityContext: *restricted
+            resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: '2', memory: 2Gi}}
+            volumeMounts:
+            - {name: keys, mountPath: /keys, readOnly: true}
+            - {name: pgdata, mountPath: /pgdata}
+            - {name: work, mountPath: /work}
+            - {name: drill, mountPath: /drill, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          - name: catalog
+            image: *pg
+            restartPolicy: Always
+            command: [/bin/bash, /drill/catalog.sh]
+            startupProbe:
+              exec: {command: [pg_isready, -q, -h, /pgdata/run, -p, '5432']}
+              periodSeconds: 2
+              failureThreshold: 300
+            securityContext: *restricted
+            resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: '1', memory: 1Gi}}
+            volumeMounts:
+            - {name: keys, mountPath: /keys, readOnly: true}
+            - {name: pgdata, mountPath: /pgdata}
+            - {name: drill, mountPath: /drill, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          - name: garage
+            image: registry.vallery.net/jvallery/garage-runtime-deadline@sha256:f54c84dfdff9e8f219de23d9e0f10ec36d1f1d1c83cab15c6a4520fd6dcc4d94
+            restartPolicy: Always
+            command: [/bin/bash, /drill/garage.sh]
+            startupProbe:
+              exec: {command: [/bin/bash, -c, '[ -f /gdata/ready ]']}
+              periodSeconds: 2
+              failureThreshold: 150
+            securityContext: {runAsUser: 1000, runAsGroup: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+            resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+            volumeMounts:
+            - {name: keys, mountPath: /keys, readOnly: true}
+            - {name: garage, mountPath: /gdata}
+            - {name: drill, mountPath: /drill, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          - name: api
+            image: weather-app
+            restartPolicy: Always
+            command: [weather, api]
+            env:
+            - {name: PORT, value: '8000'}
+            - {name: METRICS_PORT, value: '9000'}
+            - {name: OPERATOR_PORT, value: '8001'}
+            - {name: WEATHER_PUBLIC_ORIGIN, value: 'https://weather.vallery.net'}
+            - {name: GARAGE_ENDPOINT, value: 'http://127.0.0.1:3900'}
+            - {name: GARAGE_CREDENTIAL_DIRECTORY, value: /var/run/weather-garage}
+            securityContext: &app {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+            resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+            volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: keys, mountPath: /var/run/weather-db, subPath: db-weather_api, readOnly: true}
+            - {name: keys, mountPath: /var/run/weather-db-editor, subPath: db-weather_editor, readOnly: true}
+            - {name: keys, mountPath: /var/run/weather-api-cursor, subPath: cursor, readOnly: true}
+            # Media origin key: weather-media only, never the originals bucket (as in production).
+            - {name: keys, mountPath: /var/run/weather-garage/weather-media, subPath: garage/weather-media, readOnly: true}
+          - name: web
+            image: weather-web
+            restartPolicy: Always
+            env:
+            - {name: PORT, value: '3000'}
+            - {name: METRICS_PORT, value: '9001'}
+            # web pins production to Host weather.vallery.net and upstream http://api; its
+            # in-cluster fixture mode admits Host localhost and upstream localhost instead.
+            # Rendering is unchanged; only those two admission checks differ.
+            - {name: WEATHER_CI_IN_CLUSTER, value: '1'}
+            - {name: API_ORIGIN, value: 'http://localhost:8000'}
+            securityContext: *app
+            resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+            volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          containers:
+          - name: driver
+            image: weather-app
+            command: [python3, /drill/driver.py]
+            env:
+            # The run id is the Job's name.
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            - {name: CUSTODY_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_ACCESS_KEY_ID}}}
+            - {name: CUSTODY_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_SECRET_ACCESS_KEY}}}
+            - {name: CUSTODY_REGION, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_REGION}}}
+            securityContext: *app
+            resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: '1', memory: 1Gi}}
+            volumeMounts:
+            - {name: keys, mountPath: /keys, readOnly: true}
+            - {name: garage, mountPath: /gdata, readOnly: true}
+            - {name: work, mountPath: /work}
+            - {name: drill, mountPath: /drill, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          volumes:
+          - {name: keys, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
+          - {name: pgdata, emptyDir: {sizeLimit: 20Gi}}
+          - {name: garage, emptyDir: {sizeLimit: 12Gi}}
+          - {name: work, emptyDir: {sizeLimit: 4Gi}}
+          - {name: tmp, emptyDir: {sizeLimit: 1Gi}}
+          - name: drill
+            configMap: {name: weather-media-restore-drill, defaultMode: 0555}

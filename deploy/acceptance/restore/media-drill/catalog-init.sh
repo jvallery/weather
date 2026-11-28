@@ -1,16 +1,20 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# weather#77 media drill: catalog copy. Restores the newest base backup of weather-pg from its
-# B2 ObjectStore (weather-db-vallery/cnpg, reader weather-pg-backup-b2-reader referenced in
-# place), replays the archived WAL there, promotes, then prepares the copy for the drill:
-# pod-generated role passwords, TLS, and every media row outside the drill day marked
-# unavailable so reconcile-objects checks only that day. Production is never contacted.
+# weather#77 media drill: catalog copy. Restores the newest base backup of weather-pg from the B2
+# custody copy of its archive (the source the weather-pg drill reads, reader
+# weather-custody-restore-reader referenced in place), replays the archived WAL there, promotes,
+# then prepares the copy for the drill: pod-generated role passwords, TLS, and every media row
+# outside the drill day marked unavailable so reconcile-objects checks only that day. Picks the
+# drill day (DRILL_LAG_DAYS before today in America/Denver, or DRILL_DAY when set) and hands it,
+# the RPO candidates and its own record to the driver in /work. Production is never contacted.
 set -Eeuo pipefail
 umask 077
 export PGDATA=/pgdata/data PGHOST=/pgdata/run PGPORT=5432 PGUSER=postgres
 mkdir -p "$PGHOST"
-src=s3://weather-db-vallery/cnpg; ep="--endpoint-url https://s3.us-west-000.backblazeb2.com"
+src=s3://object-custody-vallery/object-custody/weather-pg-archive/cnpg; ep="--endpoint-url https://s3.us-west-000.backblazeb2.com"
 start=$(date -u +%s)
+day="${DRILL_DAY:-$(TZ=America/Denver date -d "-${DRILL_LAG_DAYS:?} days" +%F)}"
+[[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
 barman-cloud-backup-list $ep --format json "$src" weather-pg > /pgdata/backups.json
 base=$(python3 -c 'import json;b=[x for x in json.load(open("/pgdata/backups.json"))["backups_list"] if x.get("status","DONE")=="DONE"];print(sorted(x["backup_id"] for x in b)[-1])')
 echo "[catalog] restoring base $base"
@@ -41,7 +45,16 @@ q() { psql -d weather -v ON_ERROR_STOP=1 -Atc "$1"; }
 for role in weather_api weather_worker weather_editor; do
   psql -d postgres -v ON_ERROR_STOP=1 -q -c "ALTER ROLE $role PASSWORD '$(cat /keys/db-$role/password)'"
 done
-day="$DRILL_DAY"
+# RPO candidates, before the day scoping below (it changes state only): the newest 40 rows plus
+# the newest row of every hour for 21 days, newest first. Custody trails the catalog by more
+# than 40 objects, so the hourly series is what locates the custody frontier (resolution 1 h).
+q "SELECT coalesce(json_agg(t ORDER BY created_epoch DESC), '[]') FROM (
+  SELECT bucket, object_key, extract(epoch FROM created_at)::bigint AS created_epoch
+  FROM (SELECT * FROM weather.media_asset ORDER BY created_at DESC LIMIT 40) n
+  UNION SELECT bucket, object_key, extract(epoch FROM created_at)::bigint
+  FROM (SELECT DISTINCT ON (date_trunc('hour', created_at)) bucket, object_key, created_at
+        FROM weather.media_asset WHERE created_at > now() - interval '21 days'
+        ORDER BY date_trunc('hour', created_at) DESC, created_at DESC) h) t" > /work/rpo-candidates.json
 inday="(created_at AT TIME ZONE 'America/Denver')::date = DATE '$day'"
 scoped=$(q "WITH u AS (UPDATE weather.media_asset SET state='unavailable' WHERE state='available' AND NOT ($inday) RETURNING 1) SELECT count(*) FROM u")
 dayrows=$(q "SELECT count(*) FROM weather.media_asset WHERE state='available' AND $inday")
@@ -55,4 +68,7 @@ ssl_key_file = '/keys/pgkey/server.key'
 CONF
 printf 'local all all trust\nhostssl weather all 127.0.0.1/32 scram-sha-256\n' > "$PGDATA/pg_hba.conf"
 printf '{"event":"weather_drill_catalog","base":"%s","replay_epoch":%s,"start_epoch":%s,"end_epoch":%s,"day":"%s","day_rows_available":%s,"rows_scoped_out":%s}\n' \
-  "$base" "$replay" "$start" "$(date -u +%s)" "$day" "$dayrows" "$scoped" | tee /pgdata/catalog.json
+  "$base" "$replay" "$start" "$(date -u +%s)" "$day" "$dayrows" "$scoped" | tee /work/catalog.json
+printf '%s\n' "$day" > /work/drill-day
+# The driver runs as another user; these three files hold metadata only.
+chmod 0644 /work/catalog.json /work/drill-day /work/rpo-candidates.json
