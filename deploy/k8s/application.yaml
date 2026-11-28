@@ -292,6 +292,12 @@ metadata:
 spec:
   replicas: 2
   revisionHistoryLimit: 3
+  # weather#349: a rollout keeps both replicas ready; the surge pod comes up first.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels: &id001
       app.kubernetes.io/name: web
@@ -395,6 +401,12 @@ spec:
           periodSeconds: 20
           timeoutSeconds: 5
           failureThreshold: 6
+        # weather#349: keep serving for 10 s after termination starts, so the endpoint is
+        # withdrawn from the Service and the ingress before server.mjs stops listening.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 10
         volumeMounts:
         - name: tmp
           mountPath: /tmp
@@ -402,6 +414,7 @@ spec:
       - name: tmp
         emptyDir:
           sizeLimit: 64Mi
+      # 10 s preStop sleep + up to 10 s server.mjs shutdown timer, inside 30 s.
       terminationGracePeriodSeconds: 30
 ---
 apiVersion: v1
