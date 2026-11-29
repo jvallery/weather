@@ -66,6 +66,7 @@ class MediaDrillManifestTests(unittest.TestCase):
         self.assertEqual(
             inits,
             {
+                "policy-ready": None,
                 "keys": None,
                 "catalog-init": None,
                 "catalog": "Always",
@@ -74,7 +75,7 @@ class MediaDrillManifestTests(unittest.TestCase):
                 "web": "Always",
             },
         )
-        self.assertEqual(list(inits)[:2], ["keys", "catalog-init"])
+        self.assertEqual(list(inits)[:3], ["policy-ready", "keys", "catalog-init"])
 
     def test_policy_selects_only_drill_pods_and_allows_dns_and_public_https(self):
         policy, _, job = manifests()

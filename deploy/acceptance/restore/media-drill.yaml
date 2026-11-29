@@ -104,6 +104,49 @@ spec:
             fsGroup: 10001
             seccompProfile: {type: RuntimeDefault}
           initContainers:
+          - name: policy-ready
+            # weather#351: first, before anything that reads a restore key or a copy.
+            image: weather-app
+            command:
+            - python3
+            - -c
+            - |
+              # weather#351: hold the pod until its own egress policy is in force. A new pod can run
+              # for a second or more before kube-router programs its policy, so dial a target that admits
+              # any pod but that the drill's egress denies; exit 0 at the first failed connect, 1 when
+              # every connect opened for the whole window (fail closed).
+              import ipaddress, socket, sys, time
+              host, port, window = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+              end, attempt = time.monotonic() + window, 0
+              while time.monotonic() < end:
+                  attempt += 1
+                  try:
+                      address = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+                  except OSError as error:
+                      print(f"policy-ready: attempt {attempt}: {host} did not resolve ({error})", flush=True)
+                      time.sleep(0.25)
+                      continue
+                  if ipaddress.ip_address(address[0]) in ipaddress.ip_network("192.168.0.0/16"):
+                      print(f"policy-ready: {host} is not an in-cluster address", flush=True)
+                      sys.exit(1)
+                  try:
+                      socket.create_connection(address, timeout=1).close()
+                  except OSError as error:
+                      print(f"policy-ready: attempt {attempt}: connect to {host}:{port} failed"
+                            f" ({type(error).__name__}); egress policy in force", flush=True)
+                      sys.exit(0)
+                  print(f"policy-ready: attempt {attempt}: connect to {host}:{port} opened", flush=True)
+                  time.sleep(0.25)
+              print(f"policy-ready: every connect opened for {window:g} s; failing closed", flush=True)
+              sys.exit(1)
+            # CoreDNS metrics: always listening and open to every pod; the drill policies
+            # allow kube-dns on 53 only. Production targets deny the drill on ingress
+            # anyway, so a refused connect there would prove nothing about this pod.
+            - kube-dns.kube-system.svc.cluster.local
+            - '9153'
+            - '30'
+            securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+            resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
           - name: keys
             # barman-cloud ships in the CNPG "system" image of the same major (weather-pg runs "standard").
             image: &pg registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-system-trixie-d7289505a60b@sha256:d7289505a60b6cc996da0d514d5a4e3217b8051725a42346090f5d7f15db1be6
