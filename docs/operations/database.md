@@ -178,6 +178,13 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
 (`restore_drill.py`, in the `weather-app` image, as ServiceAccount
 `weather-pg-restore-drill` with a namespaced Role):
 
+0. The init container `policy-ready` (weather#351) holds the pod until its own egress
+   policy is in force: kube-router can leave a new pod unfiltered for a second or more. It
+   dials CoreDNS metrics (`kube-dns.kube-system.svc.cluster.local:9153`, open to every pod
+   on ingress, denied by the drill's egress) every 0.25 s with a 1 s timeout, exits 0 at
+   the first failed connect and fails closed after 30 s of open connects. Production
+   Services are no target: the runner may read `weather-pg` by design, and every other
+   production pod refuses the drill on ingress whether or not the drill is filtered.
 1. Refuses to start while the drill Cluster `weather-pg-restore-drill-copy` exists (one
    fixed name: the Role grants `get` and `delete` on it only).
 2. Renders `copy.yaml` and creates that one-instance Cluster. It recovers to the end of the

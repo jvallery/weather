@@ -29,7 +29,9 @@ Every drill resource (catalog copy, Garage, keys) lives in the pod's own volumes
 goes with it. The standing NetworkPolicy `weather-media-restore-drill` selects only
 drill pods: no ingress, egress DNS plus 443 to non-RFC1918 addresses only. The pod has
 no Service account token, no Service and no route. It writes nothing to production
-databases, PVCs or buckets.
+databases, PVCs or buckets. Its first init container, `policy-ready` (weather#351), holds
+the pod until that policy is in force, as for the weather-pg drill
+([database.md](database.md#restore-drill), step 0).
 
 1. `catalog-init` picks the drill day: seven days before today in America/Denver
    (`DRILL_LAG_DAYS`), so the day is complete in custody. It restores the newest
