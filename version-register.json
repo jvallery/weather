@@ -109,11 +109,11 @@
       "component": "postgresql",
       "kind": "runtime",
       "installed": {
-        "version": "16.16-standard-trixie",
-        "digest": "sha256:29d173bc84f5522171f6254b41b8c11d33e218ac073daec7c0d93694b01bbb02",
-        "image": "registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql",
+        "version": "16.16-202611300810-standard-trixie",
+        "digest": "sha256:8164db7743d6100b1b43acf0cdafa34f5d160dab515e89fa246e80c7434d9c3b",
+        "image": "registry.vallery.net/jvallery/weather-cnpg-postgresql",
         "source": "deploy/k8s/database/cluster.yaml (CNPG Cluster imageName)",
-        "read_at": "2026-11-26"
+        "read_at": "2026-11-30"
       },
       "upstream": {
         "project": "https://www.postgresql.org/support/versioning/",

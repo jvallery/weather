@@ -16,9 +16,11 @@ PVCs or the namespace to redeploy.**
   API aggregate reads from starving ordinary reads on the primary; requests and
   memory bounds stay unchanged. Recheck node capacity, namespace quota and actual
   SQL/HTTP latency before changing these bounds.
-- Image: the zot custody copy of upstream `ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie`
-  (storage-infra custody entry `w3-weather-pg-postgresql-16.16-standard-trixie`, #213), pinned as
-  `:16.16-standard-trixie-<12 hex>@sha256:…` with `imagePullSecrets: zot-origin-cluster-pull`.
+- Image: the `linux/amd64` build of upstream `ghcr.io/cloudnative-pg/postgresql:16.16-<build>-standard-trixie`,
+  copied into `jvallery/weather-cnpg-postgresql` through `mirrors.txt` (#335), pinned as
+  `:16.16-<build>-standard-trixie@sha256:…` with `imagePullSecrets: zot-origin-cluster-pull`
+  in `cluster.yaml`, the restore-drill copy and the acceptance role-logins check. To move it, add the
+  newer build to `mirrors.txt`, merge, then repin all three in a second pull request.
   CNPG admission rejects a digest-only `imageName`. The image ships pgvector 0.8.7; the
   installed extension stays at its created version until `ALTER EXTENSION vector UPDATE`.
   `Dockerfile.ci` still derives from the previous 16.15 mirror build until weather-ci is rebuilt.

@@ -10,6 +10,12 @@ from unittest.mock import Mock, patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+# A PostgreSQL 16.16 trixie build of the mirrored CNPG image: CNPG reads the major
+# version from the tag and rejects a digest-only imageName; the digest decides the pull.
+PG_IMAGE_PIN = (
+    r"^registry\.vallery\.net/jvallery/[a-z0-9-]+"
+    r":16\.16-[0-9a-z-]*standard-trixie[0-9a-z-]*@sha256:[0-9a-f]{64}$"
+)
 spec = importlib.util.spec_from_file_location(
     "restore_drill", ROOT / "deploy/k8s/restore-drill/restore_drill.py"
 )
@@ -54,7 +60,7 @@ class DatabaseManifestTests(unittest.TestCase):
             "Prune=false,Delete=false",
         )
         self.assertEqual(cluster["spec"]["instances"], 3)
-        self.assertIn(":16.16-standard-trixie-", cluster["spec"]["imageName"])
+        self.assertRegex(cluster["spec"]["imageName"], PG_IMAGE_PIN)
         self.assertEqual(cluster["spec"]["imagePullSecrets"], [{"name": "zot-origin-cluster-pull"}])
         self.assertFalse(cluster["spec"]["enableSuperuserAccess"])
         self.assertEqual(cluster["spec"]["affinity"]["podAntiAffinityType"], "required")
@@ -164,7 +170,7 @@ class DatabaseManifestTests(unittest.TestCase):
         for absent in ("plugins", "backup", "managed", "env", "envFrom", "projectedVolumeTemplate"):
             self.assertNotIn(absent, cluster["spec"])
         self.assertEqual(set(cluster["spec"]["bootstrap"]["recovery"]), {"source"})
-        self.assertIn(":16.16-standard-trixie-", cluster["spec"]["imageName"])
+        self.assertRegex(cluster["spec"]["imageName"], PG_IMAGE_PIN)
         self.assertEqual(
             cluster["spec"]["storage"]["storageClass"], "longhorn-v1-bulk-disposable-r1"
         )
