@@ -12,3 +12,5 @@ docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f09
 docker.io/library/python:3.14.10-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f  jvallery/weather-python-base
 docker.io/library/node:24.22.1-trixie-slim@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a  jvallery/weather-node-base
 docker.io/library/node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0  jvallery/weather-node-base
+# weather#335: CloudNativePG PostgreSQL 16.16 trixie build 202611300810 (linux/amd64 child; libzstd1 1.5.7+dfsg-1+deb13u1). Pinned in deploy/k8s/database/cluster.yaml after this copy lands.
+ghcr.io/cloudnative-pg/postgresql:16.16-202611300810-standard-trixie@sha256:8164db7743d6100b1b43acf0cdafa34f5d160dab515e89fa246e80c7434d9c3b  jvallery/weather-cnpg-postgresql
