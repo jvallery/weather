@@ -16,7 +16,7 @@ metadata:
   ownerReferences: __OWNER_REFERENCES__
 spec:
   instances: 1
-  imageName: registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-standard-trixie-29d173bc84f5@sha256:29d173bc84f5522171f6254b41b8c11d33e218ac073daec7c0d93694b01bbb02
+  imageName: registry.vallery.net/jvallery/weather-cnpg-postgresql:16.16-202611300810-standard-trixie@sha256:8164db7743d6100b1b43acf0cdafa34f5d160dab515e89fa246e80c7434d9c3b
   imagePullSecrets:
     - name: zot-origin-cluster-pull
   enableSuperuserAccess: false
