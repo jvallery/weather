@@ -27,7 +27,9 @@ echo "pipeline WEATHER_IMAGE_DIGEST x3 == weather-app pin ${pin:0:19}"
 # runner; a workstation without it skips the check.
 project_fit="${ESTATE_CI:-/opt/estate-ci}/project-fit.py"
 if [[ -f "$project_fit" ]]; then
-  PATH="$tools:$PATH" python3 "$project_fit" check --repo jvallery/weather --quiet
+  # The CI image's system python3 has no PyYAML; uv runs the script with the pinned PyYAML of
+  # pyproject.toml, outside the project environment.
+  PATH="$tools:$PATH" uv run --no-project --with pyyaml==6.0.3 python "$project_fit" check --repo jvallery/weather --quiet
 elif [[ -d "${ESTATE_CI:-/opt/estate-ci}" ]]; then
   echo "project-fit.py not found in the estate-ci runner scripts" >&2; exit 1
 else
