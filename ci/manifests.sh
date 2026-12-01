@@ -22,3 +22,14 @@ values="$(grep -A1 -- '- name: WEATHER_IMAGE_DIGEST' <<<"$rendered" | awk '/valu
 [[ "$(wc -l <<<"$values" | tr -d ' ')" == 3 && "$(sort -u <<<"$values")" == "$pin" ]] \
   || { echo "WEATHER_IMAGE_DIGEST differs from the weather-app pin ${pin}: ${values//$'\n'/ }" >&2; exit 1; }
 echo "pipeline WEATHER_IMAGE_DIGEST x3 == weather-app pin ${pin:0:19}"
+# Every kind deploy/k8s renders is one the Argo CD project of this repository permits, so a new
+# kind fails here rather than in the sync after the merge. project-fit.py ships in the estate-ci
+# runner; a workstation without it skips the check.
+project_fit="${ESTATE_CI:-/opt/estate-ci}/project-fit.py"
+if [[ -f "$project_fit" ]]; then
+  PATH="$tools:$PATH" python3 "$project_fit" check --repo jvallery/weather --quiet
+elif [[ -n "${CI:-}" ]]; then
+  echo "project-fit.py not found in the estate-ci runner scripts" >&2; exit 1
+else
+  echo "project-fit skipped: $project_fit does not exist"
+fi

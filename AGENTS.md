@@ -26,7 +26,7 @@ This repository is public. Everything in it, and in its issues and pull requests
 
 **Releases.** Argo CD renders `deploy/k8s` from `main`, so a merge that changes `deploy/k8s` is a deployment.
 
-1. A manifest change is live a few minutes after its pull request merges.
+1. A manifest change is live a few minutes after its pull request merges. A change that adds a Kubernetes kind the Argo CD project does not yet permit fails `manifests / manifests`; the maintainer admits the kind in the project first.
 2. A code change needs a new image. After the merge, `.github/workflows/build.yml` rebuilds the images in `ci/images.tsv` whose paths changed, pushes them by digest, and opens a pull request as `vallery-pin-bot` that sets the `images:` digests in `deploy/k8s/kustomization.yaml`. Merging that pull request is the release. Never edit those two digests by hand. Image bases are digest-preserving mirrors listed in `mirrors.txt`.
 3. Database migrations run as the Job `weather-migrate`, an Argo CD sync hook at wave 1, before the workloads that use the database (wave 2 and later).
 
