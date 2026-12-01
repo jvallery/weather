@@ -87,14 +87,14 @@ jobs:
   # dispatch, weather-app and weather-web are split out of the matrix into their own
   # jobs so pin-bump.yml can read their digests; pull requests check every picked image.
   plan:
-    uses: jvallery/estate-ci/.github/workflows/build-plan.yml@8a693b2cae23c80d5963302ebd681031a81c138c
+    uses: ./.github/workflows/estate-build-plan.yml
     with:
       images: ${{ inputs.images }}
       split: ${{ github.event_name != 'pull_request' && 'weather-app weather-web' || '' }}
 
   # Pull requests: validate the list (no credential). main: copy missing digests.
   mirrors:
-    uses: jvallery/estate-ci/.github/workflows/mirror.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-mirror.yml
     with:
       apply: ${{ github.event_name != 'pull_request' }}
       prefix: jvallery/weather-
@@ -108,7 +108,7 @@ jobs:
       max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.images) }}
-    uses: jvallery/estate-ci/.github/workflows/image-build.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-image-build.yml
     with:
       image: jvallery/${{ matrix.name }}
       dockerfile: ${{ matrix.dockerfile }}
@@ -119,7 +119,7 @@ jobs:
   app:
     needs: [plan, mirrors]
     if: github.event_name != 'pull_request' && fromJSON(needs.plan.outputs.split)['weather-app']
-    uses: jvallery/estate-ci/.github/workflows/image-build.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-image-build.yml
     with:
       image: jvallery/weather-app
       dockerfile: Dockerfile.app
@@ -130,7 +130,7 @@ jobs:
   web:
     needs: [plan, mirrors]
     if: github.event_name != 'pull_request' && fromJSON(needs.plan.outputs.split)['weather-web']
-    uses: jvallery/estate-ci/.github/workflows/image-build.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-image-build.yml
     with:
       image: jvallery/weather-web
       dockerfile: Dockerfile.web
@@ -146,7 +146,7 @@ jobs:
       max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.images) }}
-    uses: jvallery/estate-ci/.github/workflows/image-build.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-image-build.yml
     with:
       image: jvallery/${{ matrix.name }}
       dockerfile: ${{ matrix.dockerfile }}
@@ -163,7 +163,7 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-    uses: jvallery/estate-ci/.github/workflows/pin-bump.yml@a2f86619b01f21e18c17a6bb7b35376985507fe4
+    uses: ./.github/workflows/estate-pin-bump.yml
     secrets:
       pin-bot-private-key: ${{ secrets.PIN_BOT_PRIVATE_KEY }}
     with:

@@ -1,0 +1,78 @@
+# Reusable workflow "estate-ci build-plan", vendored from jvallery/estate-ci
+# .github/workflows/build-plan.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-build-plan.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci build plan
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: Dispatched image names (space-separated) or "all"; empty plans from changed paths
+        type: string
+        default: ""
+      tsv:
+        description: Images file, repo-relative
+        type: string
+        default: ci/images.tsv
+      test:
+        description: Also run each picked image's pre-build check (images.tsv column 5)
+        type: boolean
+        default: false
+      split:
+        description: Space-separated image names kept out of the matrix (built by a dedicated caller job)
+        type: string
+        default: ""
+      revision:
+        description: 40-hex commit for a split image's dedicated job; accepted only when only split images are requested
+        type: string
+        default: ""
+      runner:
+        description: Scale set label. Default "<repo>-ci"
+        type: string
+        default: ""
+      fetch-depth:
+        type: number
+        default: 0
+      timeout-minutes:
+        type: number
+        default: 10
+    outputs:
+      images:
+        value: ${{ jobs.plan.outputs.images }}
+      split:
+        value: ${{ jobs.plan.outputs.split }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+      split: ${{ steps.plan.outputs.split }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          IMAGES: ${{ inputs.images }}
+          TSV: ${{ inputs.tsv }}
+          TEST: ${{ inputs.test }}
+          SPLIT: ${{ inputs.split }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          args=(--tsv "$TSV")
+          [[ "$TEST" != true ]] || args+=(--test)
+          for s in $SPLIT; do args+=(--split "$s"); done
+          python3 "$ESTATE_CI/build-plan.py" "${args[@]}"
