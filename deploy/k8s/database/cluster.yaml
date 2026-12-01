@@ -44,6 +44,10 @@ spec:
     initdb:
       database: weather
       owner: weather_migrator
+      # weather#354: page checksums on a re-bootstrap. Read only at initdb, so changing it
+      # rolls nothing; the running instances were converted offline (docs/operations/database.md,
+      # "Data checksums").
+      dataChecksums: true
       secret:
         name: weather-pg-migrator
       postInitApplicationSQL:

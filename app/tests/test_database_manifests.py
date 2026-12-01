@@ -96,6 +96,26 @@ class DatabaseManifestTests(unittest.TestCase):
             next(r for r in roles if r["name"] == "weather_api")["connectionLimit"], 40
         )
 
+    def test_data_checksums_are_kept_and_the_offline_job_is_guarded(self):
+        # weather#354: a re-bootstrap keeps page checksums, and the one-off conversion Job
+        # writes only to a cleanly shut down volume, as the data owner, outside deploy/k8s.
+        cluster = yaml.safe_load((ROOT / "deploy/k8s/database/cluster.yaml").read_text())
+        self.assertIs(cluster["spec"]["bootstrap"]["initdb"]["dataChecksums"], True)
+        path = ROOT / "deploy/maintenance/pg-checksums-job.yaml"
+        job = yaml.safe_load(path.read_text())
+        pod = job["spec"]["template"]["spec"]
+        (container,) = pod["containers"]
+        script = container["command"][-1]
+        self.assertIn('"shut down"|"shut down in recovery") ;;', script)
+        self.assertIn("--enable", script)
+        self.assertEqual(pod["securityContext"]["runAsUser"], 26)
+        self.assertNotIn("fsGroup", pod["securityContext"])
+        self.assertEqual(job["spec"]["backoffLimit"], 0)
+        self.assertIn("ttlSecondsAfterFinished", job["spec"])
+        self.assertEqual(pod["volumes"][0]["persistentVolumeClaim"]["claimName"], "__INSTANCE__")
+        rendered = sorted((ROOT / "deploy/k8s").rglob("*.yaml"))
+        self.assertFalse(any("pg-checksums" in p.read_text() for p in rendered))
+
     def test_wal_archiver_is_the_nas_backed_archive_store(self):
         # weather#334: base backups and WAL go to the NAS-backed Garage bucket, and the
         # retired stores stay declared, keep their history and are never pruned.
