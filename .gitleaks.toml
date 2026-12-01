@@ -1,9 +1,7 @@
 title = "Weather secret scanning"
 [extend]
 useDefault = true
-[allowlist]
-# Exactly one generated tree (weather#273, estate-ci#126): bootstrap's `uv sync` creates
-# .venv/ at the repo root before the scan. The supply-chain step runs first in CI, before
-# any pnpm install or tool cache, and gitleaks' default config already skips .git/ and
-# node_modules/. A nested .venv/ is scanned (app/tests/test_secret_scan_config.py).
-paths = ['''^\.venv/''']
+# No path allowlist (weather#336): CI keeps the uv environment outside the checkout
+# (scripts/bootstrap-ci.sh sets UV_PROJECT_ENVIRONMENT), and gitleaks' default config
+# already skips .git/ and node_modules/. A false positive is allowlisted as one exact
+# value (`^value$`), never as a path.

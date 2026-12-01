@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 python3 scripts/bootstrap_ci.py
 export WEATHER_CI_TOOLS="${WEATHER_CI_TOOLS:-/tmp/weather-ci-tools}"
 export PATH="$WEATHER_CI_TOOLS:$WEATHER_CI_TOOLS/node-v24.22.1-linux-x64/bin:$PATH"
+# Keep the uv environment out of the checkout so the gitleaks scan of `.` needs no path
+# exception (weather#336).
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-${RUNNER_TEMP:-/tmp}/weather-ci-venv}"
 if [[ "${UV_PYTHON:-}" == /usr/local/bin/python3 ]]; then
   [[ "$("$UV_PYTHON" -c 'import platform; print(platform.python_version())')" == 3.14.9 ]] || {
     echo 'Preinstalled CI Python must be exactly 3.14.9' >&2
