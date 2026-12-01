@@ -106,11 +106,18 @@ spec:
             path: /ready
             port: metrics
           periodSeconds: 10
+        # weather#362 (STD-HA-06): a startup probe instead of a liveness initialDelaySeconds;
+        # up to 120 s to answer /live, then the liveness probe takes over.
+        startupProbe:
+          httpGet:
+            path: /live
+            port: metrics
+          periodSeconds: 5
+          failureThreshold: 24
         livenessProbe:
           httpGet:
             path: /live
             port: metrics
-          initialDelaySeconds: 20
           periodSeconds: 20
         resources:
           requests:
