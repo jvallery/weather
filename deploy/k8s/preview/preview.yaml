@@ -18,6 +18,10 @@ metadata:
     agent-fleet.vallery.net/project: weather
 spec:
   replicas: 1
+  # weather#362 (STD-HA-10): one replica on the staging claim, so a rollout replaces the pod
+  # rather than running old and new side by side.
+  strategy:
+    type: Recreate
   revisionHistoryLimit: 3
   selector:
     matchLabels:
