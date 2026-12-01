@@ -188,30 +188,38 @@ set together (a later `pg_rewind` between a member with and one without
 checksums corrupts pages). The procedure that turned them on, for a re-run or a
 copy of this database without them:
 
-1. Pick a time away from the daily base backup (09:15 UTC) and the Tuesday
+1. Pick a time away from the daily base backup (09:00-09:45 UTC) and the Tuesday
    restore drill (11:40 UTC). Check the cluster is healthy with three ready
    instances and archiving, and take an on-demand `Backup` (`method: plugin`,
-   plugin `barman-cloud.cloudnative-pg.io`); wait for `completed`.
+   plugin `barman-cloud.cloudnative-pg.io`); wait for `completed`. Prove it
+   restorable with `scripts/restore-drill.sh run <id>` once the off-site copy
+   holds it (see "Restore drill"; the read keys stay in namespace `weather`).
 2. Hibernate: `kubectl -n weather annotate clusters.postgresql.cnpg.io weather-pg --overwrite cnpg.io/hibernation=on`.
    The operator deletes the primary pod, then the replicas, keeping every PVC;
    each instance shuts down cleanly. Wait for the `cnpg.io/hibernation`
    condition with reason `Hibernated` and no `cnpg.io/cluster=weather-pg` pods.
+   Then take a Longhorn snapshot of each data volume and keep it for 7 days.
 3. For each data PVC (`kubectl -n weather get pvc -l cnpg.io/cluster=weather-pg,cnpg.io/pvcRole=PG_DATA`),
-   render and apply the Job in `deploy/maintenance/pg-checksums-job.yaml`:
+   delete any earlier Job of the same name (the name is fixed per PVC, so an old
+   one blocks a re-run), then render and apply the Job in
+   `deploy/maintenance/pg-checksums-job.yaml`:
 
    ```sh
    img=$(kubectl -n weather get clusters.postgresql.cnpg.io weather-pg -o jsonpath='{.spec.imageName}')
+   kubectl -n weather delete job pg-checksums-<pvc> --ignore-not-found --wait
    sed -e "s|__INSTANCE__|<pvc>|g" -e "s|__IMAGE__|$img|g" deploy/maintenance/pg-checksums-job.yaml | kubectl apply -f -
    ```
 
-   The Jobs run side by side. Each refuses unless `pg_controldata` shows a clean
-   shutdown and skips a volume that already has checksums. Wait for all to
-   complete, read each log (`after: ... checksum_version=[1]`), then delete the
-   Jobs so that no pod holds a volume.
+   Convert one volume first and read its log (`after: ... checksum_version=[1]`),
+   then run the other two side by side. Each Job refuses unless
+   `pg_controldata` shows a clean shutdown and skips a volume that already has
+   checksums. When all have completed, delete the Jobs so that no pod holds a
+   volume.
 4. Wake: `kubectl -n weather annotate clusters.postgresql.cnpg.io weather-pg cnpg.io/hibernation-`.
    Wait for `Cluster in healthy state` with three ready instances, then check
-   `show data_checksums` on each instance, synchronous replication, archiving and
-   `https://weather.vallery.net/api/healthz`, and take an on-demand `Backup`.
+   `show data_checksums` on each instance, streaming synchronous replication,
+   archiving and `https://weather.vallery.net/api/healthz`, and take an
+   on-demand `Backup`.
 
 If a Job refuses (an unclean shutdown), wake the cluster so that it recovers,
 then hibernate again. `pg_checksums` writes the control file last, so an
