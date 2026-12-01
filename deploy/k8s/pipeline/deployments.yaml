@@ -93,9 +93,12 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
+          # weather#358 (STD-HA-14): memory request equals the 8Gi limit. The 14-day working-set
+          # peaks were 7.2-7.9 GiB (RSS 6.4-7.2 GiB) and the limit caps the working set, so no
+          # reachable peak exceeds the request.
           requests:
             cpu: 2500m
-            memory: 2Gi
+            memory: 8Gi
           limits:
             cpu: '4'
             memory: 8Gi
@@ -274,9 +277,12 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
+          # weather#358 (STD-HA-14): memory request equals the 8Gi limit. The 14-day working-set
+          # peaks were 7.2-7.9 GiB (RSS 6.4-7.2 GiB) and the limit caps the working set, so no
+          # reachable peak exceeds the request.
           requests:
             cpu: 2500m
-            memory: 2Gi
+            memory: 8Gi
           limits:
             cpu: '4'
             memory: 8Gi
@@ -455,9 +461,12 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
+          # weather#358 (STD-HA-14): memory request equals the 8Gi limit. The 14-day working-set
+          # peaks were 7.2-7.9 GiB (RSS 6.4-7.2 GiB) and the limit caps the working set, so no
+          # reachable peak exceeds the request.
           requests:
             cpu: 2500m
-            memory: 2Gi
+            memory: 8Gi
           limits:
             cpu: '4'
             memory: 8Gi
