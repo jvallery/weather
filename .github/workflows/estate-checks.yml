@@ -1,0 +1,74 @@
+# Reusable workflow "estate-ci checks", vendored from jvallery/estate-ci
+# .github/workflows/checks.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-checks.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci checks
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        type: string
+        default: run
+      run:
+        description: Command(s) to run from the repository root (keep it a repo script)
+        type: string
+        required: true
+      runner:
+        description: Scale set label. Default "<repo>-ci"
+        type: string
+        default: ""
+      in-job-image:
+        type: boolean
+        default: false
+      env-names:
+        description: Space-separated runner env var names passed into the job image
+        type: string
+        default: ""
+      postgres:
+        type: boolean
+        default: false
+      fetch-depth:
+        type: number
+        default: 1
+      timeout-minutes:
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: ${{ inputs.name }}
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
+          persist-credentials: false
+      - name: ${{ inputs.name }}
+        shell: bash
+        env:
+          RUN: ${{ inputs.run }}
+          IN_JOB_IMAGE: ${{ inputs.in-job-image }}
+          POSTGRES: ${{ inputs.postgres }}
+          EXTRA_ENV: ${{ inputs.env-names }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        run: |
+          set -euo pipefail
+          pg_env=""
+          if [[ "$POSTGRES" == true ]]; then
+            eval "$("$ESTATE_CI/wait-postgres.sh")"
+            pg_env="PGHOST PGPORT PGUSER PGDATABASE DATABASE_URL"
+          fi
+          if [[ "$IN_JOB_IMAGE" == true ]]; then
+            ENV_NAMES="$EXTRA_ENV $pg_env CI GITHUB_SHA GITHUB_REF GITHUB_REPOSITORY GITHUB_EVENT_NAME" \
+              "$ESTATE_CI/sidecar-run.sh" job <<< "$RUN"
+          else
+            bash -euo pipefail -c "$RUN"
+          fi

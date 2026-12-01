@@ -1,0 +1,42 @@
+# Reusable workflow "estate-ci lint", vendored from jvallery/estate-ci
+# .github/workflows/lint.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-lint.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci lint
+
+on:
+  workflow_call:
+    inputs:
+      strict:
+        description: Fail on warnings too (non-portable contexts, forge secrets, long inline shell)
+        type: boolean
+        default: false
+      runner:
+        description: Scale set label. Default "<repo>-ci"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: lint workflows (R1-R3)
+        shell: bash
+        env:
+          STRICT: ${{ inputs.strict }}
+        run: |
+          set -euo pipefail
+          args=(.)
+          [[ "$STRICT" != true ]] || args+=(--strict)
+          python3 "$ESTATE_CI/lint-workflows.py" "${args[@]}"

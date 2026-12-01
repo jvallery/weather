@@ -1,0 +1,82 @@
+# Reusable workflow "estate-ci image-build", vendored from jvallery/estate-ci
+# .github/workflows/image-build.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-image-build.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci image build
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        default: Dockerfile
+      context:
+        type: string
+        default: .
+      target:
+        type: string
+        default: ""
+      build-args:
+        description: Newline-separated NAME=value build arguments
+        type: string
+        default: ""
+      push:
+        type: boolean
+        default: false
+      rescore-digest:
+        description: sha256 digest of this image, already pushed by this repository, to re-score instead of building (needs push true)
+        type: string
+        default: ""
+      runner:
+        description: Scale set label. Default "<repo>-build" (push) or "<repo>-buildcheck"
+        type: string
+        default: ""
+      timeout-minutes:
+        type: number
+        default: 90
+    outputs:
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
+      image-ref:
+        value: ${{ jobs.build.outputs.image-ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ inputs.image }}
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-{1}', github.event.repository.name, inputs.push && 'build' || 'buildcheck') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image-ref: ${{ steps.build.outputs.image-ref }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: build
+        shell: bash
+        env:
+          IMAGE: ${{ inputs.image }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+          TARGET: ${{ inputs.target }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          PUSH: ${{ inputs.push }}
+          RESCORE: ${{ inputs.rescore-digest }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        run: |
+          set -euo pipefail
+          args=(--image "$IMAGE" --dockerfile "$DOCKERFILE" --context "$CONTEXT")
+          [[ -z "$TARGET" ]] || args+=(--target "$TARGET")
+          while IFS= read -r a; do [[ -z "$a" ]] || args+=(--build-arg "$a"); done <<< "$BUILD_ARGS"
+          [[ "$PUSH" != true ]] || args+=(--push)
+          [[ -z "$RESCORE" ]] || args+=(--rescore "$RESCORE")
+          "$ESTATE_CI/image-build.sh" "${args[@]}"

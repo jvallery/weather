@@ -50,5 +50,5 @@ This repository is public. Everything in it, and in its issues and pull requests
 
 ## Neighbours
 
-- [jvallery/estate-ci](https://github.com/jvallery/estate-ci) (public): the reusable workflows and the runner sets `weather-ci`, `weather-build` and `weather-buildcheck`.
+- jvallery/estate-ci (private): the runner sets `weather-ci`, `weather-build` and `weather-buildcheck`, and the originals of the reusable workflows vendored in `.github/workflows/estate-*.yml`.
 - Everything else this service depends on (Argo CD, the Secret bundle, DNS and the tunnel, forward-auth for the editor, buckets and NFS, monitoring, the cameras, the Tempest hub, the inference routes and the vallery.net homepage that embeds the weather card) is maintained outside this repository. An issue here that needs a change there says so; the maintainer carries it.

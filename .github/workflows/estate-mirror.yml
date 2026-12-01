@@ -1,0 +1,54 @@
+# Reusable workflow "estate-ci mirror", vendored from jvallery/estate-ci
+# .github/workflows/mirror.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-mirror.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci mirror
+
+on:
+  workflow_call:
+    inputs:
+      file:
+        type: string
+        default: mirrors.txt
+      apply:
+        type: boolean
+        default: false
+      prefix:
+        description: Required destination prefix. Default "<owner>/<repo>/" (lower case); the zot ACL is the real limit
+        type: string
+        default: ""
+      runner:
+        description: Scale set label. Default "<repo>-build" (apply) or "<repo>-ci"
+        type: string
+        default: ""
+      timeout-minutes:
+        type: number
+        default: 120
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: mirror
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-{1}', github.event.repository.name, inputs.apply && 'build' || 'ci') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: mirror
+        shell: bash
+        env:
+          FILE: ${{ inputs.file }}
+          APPLY: ${{ inputs.apply }}
+          PREFIX: ${{ inputs.prefix }}
+        run: |
+          set -euo pipefail
+          args=(--file "$FILE")
+          [[ -z "$PREFIX" ]] || args+=(--prefix "$PREFIX")
+          [[ "$APPLY" != true ]] || args+=(--apply)
+          "$ESTATE_CI/mirror.sh" "${args[@]}"
