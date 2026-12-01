@@ -1,5 +1,5 @@
 # Reusable workflow "estate-ci checks", vendored from jvallery/estate-ci
-# .github/workflows/checks.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# .github/workflows/checks.yml at 7bda273fc37f818b4f1f4f70a791d08cac417c90.
 # estate-ci is private, and GitHub lets only private repositories of the same
 # owner call a private repository's reusable workflows, so this public repository
 # keeps its own copy and calls it as ./.github/workflows/estate-checks.yml.
@@ -37,6 +37,10 @@ on:
       timeout-minutes:
         type: number
         default: 30
+      skip:
+        description: true skips the job; its context still reports (success for a required check)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +48,7 @@ permissions:
 jobs:
   run:
     name: ${{ inputs.name }}
+    if: ${{ !inputs.skip }}
     runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:

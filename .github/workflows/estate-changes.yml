@@ -1,0 +1,83 @@
+# Reusable workflow "estate-ci changes", vendored from jvallery/estate-ci
+# .github/workflows/changes.yml at 7bda273fc37f818b4f1f4f70a791d08cac417c90.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-changes.yml.
+# It classifies a pull request's changed paths with $ESTATE_CI/path-classes.py
+# on the in-cluster runner. Outputs are "true" or "false": code (a path outside
+# every class changed), docs, manifests, metadata. Every output is "true" (run
+# everything) for any event other than pull_request, an unknown diff or any path
+# outside the classes. Skip a suite only on an explicit code == 'false', through
+# the skip input of estate-checks.yml, never with a caller-level if:.
+# Keep this file a thin wrapper and change it only together with the estate-ci original.
+name: estate-ci changes
+
+on:
+  workflow_call:
+    inputs:
+      docs:
+        description: Documentation globs (space-separated)
+        type: string
+        default: "*.md docs/**/*.png docs/**/*.svg LICENSE"
+      manifests:
+        description: Deployment manifest globs (space-separated)
+        type: string
+        default: "deploy/**/*.yaml deploy/**/*.yml k8s/**/*.yaml k8s/**/*.yml kustomize/**/*.yaml kustomize/**/*.yml"
+      metadata:
+        description: CI and repository metadata globs (space-separated)
+        type: string
+        default: ".github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt"
+      runner:
+        description: Scale set label. Default "<repo>-ci"
+        type: string
+        default: ""
+      timeout-minutes:
+        type: number
+        default: 5
+    outputs:
+      code:
+        value: ${{ jobs.classify.outputs.code }}
+      docs:
+        value: ${{ jobs.classify.outputs.docs }}
+      manifests:
+        value: ${{ jobs.classify.outputs.manifests }}
+      metadata:
+        value: ${{ jobs.classify.outputs.metadata }}
+      reason:
+        value: ${{ jobs.classify.outputs.reason }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: classify
+    runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      docs: ${{ steps.classify.outputs.docs }}
+      manifests: ${{ steps.classify.outputs.manifests }}
+      metadata: ${{ steps.classify.outputs.metadata }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DOCS: ${{ inputs.docs }}
+          MANIFESTS: ${{ inputs.manifests }}
+          METADATA: ${{ inputs.metadata }}
+        run: |
+          set -euo pipefail
+          script="${ESTATE_CI:-/opt/estate-ci}/path-classes.py"
+          if [[ ! -f "$script" ]]; then
+            echo "::warning::$script is missing on this runner: running everything"
+            printf 'code=true\ndocs=true\nmanifests=true\nmetadata=true\nreason=run everything: no classifier\n' | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 "$script" --class "docs=$DOCS" --class "manifests=$MANIFESTS" --class "metadata=$METADATA"

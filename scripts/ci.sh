@@ -41,6 +41,16 @@ while (( $# )); do
       node --test scripts/retain-web-assets.test.mjs
       (cd web && pnpm test)
       ;;
+    unit-manifests)
+      # A pull request whose code paths did not change (ci.yml, path classes): only
+      # the unit test files that read deploy/; with none found, the whole unit suite.
+      mapfile -t manifest_tests < <(grep -rlF --include='test_*.py' deploy app/tests | sort)
+      if (( ${#manifest_tests[@]} )); then
+        uv run --frozen pytest -m 'not integration' "${manifest_tests[@]}"
+      else
+        set -- unit "$@"
+      fi
+      ;;
     integration)
       [[ "${WEATHER_CI_IN_CLUSTER:-}" == "1" ]] || { echo 'Integration requires in-cluster CI' >&2; exit 2; }
       bash scripts/ci_integration.sh
