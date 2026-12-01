@@ -8,7 +8,7 @@ This repository is public. Everything in it, and in its issues and pull requests
 
 - `app/weather/` is the Python package (capture, telemetry, pipeline, media, AI, search, API and the role entry points in `cli`). `app/migrations/` holds the Alembic migrations and `app/tests/` the pytest suites.
 - `web/` is the React Router front end (TypeScript, Vitest, Playwright).
-- `deploy/k8s/` is the Kustomize tree that Argo CD renders into namespace `weather`; `deploy/k8s/kustomization.yaml` holds the two application image digests. `deploy/acceptance/` holds the restore-drill and acceptance objects.
+- `deploy/k8s/` is the Kustomize tree that Argo CD renders into namespace `weather`; `deploy/k8s/kustomization.yaml` holds the two application image digests. `deploy/acceptance/` holds the restore-drill and acceptance objects, and `deploy/maintenance/` one-off maintenance Jobs that `deploy/k8s` does not render (each names the runbook section that applies it).
 - [docs/architecture.md](docs/architecture.md) is the design, [docs/operations/](docs/operations) has one runbook per component (index: [docs/runbooks/README.md](docs/runbooks/README.md)), and [docs/contracts/](docs/contracts) holds the API contracts and test vectors. `docs/requirements.md` and `docs/decisions/` are background; where they differ from the architecture document, the architecture document is right.
 - The deployment's surroundings (the Argo CD Application definitions, Secret values, DNS and the public tunnel, object storage buckets, alert rules and dashboards, the cameras and the inference service) are kept by the maintainer outside this repository. You do not need them to build, test or contribute.
 

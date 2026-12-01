@@ -1,0 +1,79 @@
+# weather#354: one-off Job that turns on PostgreSQL data page checksums in one weather-pg
+# instance's data volume while the Cluster is hibernated. Not rendered by deploy/k8s: the
+# procedure in docs/operations/database.md ("Data checksums") fills __INSTANCE__ (the instance
+# and its PVC name) and __IMAGE__ (the Cluster's spec.imageName, so pg_checksums matches the
+# data's major version) and applies one Job per instance. The Job refuses to write unless
+# pg_controldata shows a clean shutdown, and is a no-op on a volume that already has checksums.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pg-checksums-__INSTANCE__
+  namespace: weather
+  labels:
+    app.kubernetes.io/part-of: weather
+    app.kubernetes.io/component: pg-checksums
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: weather
+        app.kubernetes.io/component: pg-checksums
+    spec:
+      restartPolicy: Never
+      priorityClassName: estate-production
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: zot-origin-cluster-pull
+      nodeSelector:
+        agentfleet.vallery.net/control-plane: 'false'
+        storage.vallery.net/longhorn: 'true'
+      # The data files are owned by the image's postgres user (26); no fsGroup, so the
+      # kubelet changes no ownership on the volume.
+      securityContext:
+        runAsUser: 26
+        runAsGroup: 26
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pg-checksums
+          image: __IMAGE__
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              D=/var/lib/postgresql/data/pgdata
+              B=$(ls -d /usr/lib/postgresql/*/bin | tail -n 1)
+              ctl() { "$B/pg_controldata" "$D" | sed -n "s/^$1: *//p"; }
+              state=$(ctl 'Database cluster state')
+              version=$(ctl 'Data page checksum version')
+              echo "before: state=[$state] checksum_version=[$version]"
+              case "$state" in
+                "shut down"|"shut down in recovery") ;;
+                *) echo "refusing: the instance was not shut down cleanly" >&2; exit 1 ;;
+              esac
+              if [ "$version" = 0 ]; then
+                "$B/pg_checksums" --enable -D "$D"
+              fi
+              echo "after: state=[$(ctl 'Database cluster state')] checksum_version=[$(ctl 'Data page checksum version')]"
+          resources:
+            requests: {cpu: 500m, memory: 256Mi}
+            limits: {cpu: '2', memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: __INSTANCE__
