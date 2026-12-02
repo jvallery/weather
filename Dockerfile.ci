@@ -5,6 +5,7 @@
 # fixes land (perl 5.40.1-6+deb13u1, libbrotli1 1.1.0-2+deb13u1; the 20261118 snapshot brings openexr 3.2.12-1~deb13u2,
 # published 2026-11-17, for CVE-2026-42216 and CVE-2026-42217, weather#293; the 20261201 snapshot brings krb5 1.21.3-5+deb13u2
 # and libzstd1 1.5.7+dfsg-1+deb13u1 from trixie-security, weather#364). PostgreSQL comes from PGDG, whose source is dropped.
+# git: estate-ci quota-fit.py runs in this image and renders its N-1 baseline from the merge commit's first parent.
 FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
 
@@ -20,7 +21,7 @@ RUN mkdir -p /usr/share/doc/weather-ci \
  && rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends ca-certificates curl unzip passwd \
+ && apt-get install -y --no-install-recommends ca-certificates curl git unzip passwd \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 1001 weatherci \
  && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash weatherci
@@ -72,6 +73,7 @@ ENV PATH=/usr/lib/postgresql/16/bin:/opt/ffmpeg/bin:$PATH \
 USER 1001:1001
 RUN sha256sum -c /usr/share/doc/weather-ci/production-denver.sha256 \
  && postgres --version | grep -F 'PostgreSQL) 16.16' \
+ && git --version \
  && ffmpeg -version | grep -E '^ffmpeg version 9[.]0[.]2 ' \
  && ffmpeg -hide_banner -encoders | grep -E '[[:space:]]libx264[[:space:]]' \
  && node -e "const fs=require('node:fs'); const p=require('/opt/weather-browser-tools/node_modules/@playwright/test'); for(const b of [p.chromium,p.webkit,p.firefox]) fs.accessSync(b.executablePath(),fs.constants.X_OK)"
