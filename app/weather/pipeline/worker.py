@@ -279,7 +279,8 @@ class Worker:
         outcome = await self._publish(row, renderer, prepared)
         progress[0] = "catalog"
         result = prepared.result.model_dump(mode="json")
-        await schedule.finish(self.engine, row.id, result, outcome=outcome)
+        published_at = await schedule.finish(self.engine, row.id, result, outcome=outcome)
+        latency = (published_at - row.job.ends_at).total_seconds() if published_at else None
         metrics.SEGMENTS.labels(camera, outcome[0] if outcome else result["state"]).inc()
         event(
             LOG,
@@ -293,10 +294,11 @@ class Worker:
             slot_coverage=round(prepared.result.slots.fraction, 4),
             gap_frames=sum(b - a for a, b in prepared.result.exposure.gaps),
             frames=prepared.result.frames,
-            late_seconds=round((now - row.job.ends_at).total_seconds()),
+            late_seconds=round(latency) if latency is not None else None,
         )
         metrics.COVERAGE.labels(camera).set(prepared.result.slots.fraction)
-        metrics.LATENCY.labels(camera).observe((now - row.job.ends_at).total_seconds())
+        if latency is not None:
+            metrics.LATENCY.labels(camera).observe(latency)
         self.renderers.pop(row.id, None)
         if self.keograms is not None and self.keograms.stage is not None:
             self.keograms.stage.forget(row.job)

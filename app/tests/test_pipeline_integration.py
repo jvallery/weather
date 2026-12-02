@@ -21,7 +21,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from weather.db import jobs
 from weather.db.models import metadata
-from weather.pipeline import schedule, synthetic
+from weather.pipeline import metrics, schedule, synthetic
 from weather.pipeline.intake import Expected
 from weather.pipeline.keogram import Region, Sample
 from weather.pipeline.keogram_publish import Keograms, write_bins
@@ -333,6 +333,10 @@ def test_stopped_camera_is_unavailable_and_others_publish_exactly_once(
     )
     # East captures at 1 Hz, frontyard at the commissioned 0.5 Hz (#4).
     cadence = {"skycam_east": 1000, "frontyard_1": 2000}
+    observed: dict[str, list[float]] = {}
+    for camera in ("frontyard_1", "skycam_east", "skycam_west"):
+        observed[camera] = []
+        monkeypatch.setattr(metrics.LATENCY.labels(camera), "observe", observed[camera].append)
     for camera, cadence_ms in cadence.items():
         synthetic.write_chunks(
             tmp_path,
@@ -434,9 +438,9 @@ def test_stopped_camera_is_unavailable_and_others_publish_exactly_once(
             kill_finish = KillOnce()
             original_finish = schedule.finish
 
-            async def killed_finish(*args: Any, **kwargs: Any) -> None:
+            async def killed_finish(*args: Any, **kwargs: Any) -> datetime | None:
                 kill_finish.check()
-                await original_finish(*args, **kwargs)
+                return await original_finish(*args, **kwargs)
 
             monkeypatch.setattr(schedule, "finish", killed_finish)
             await worker(
@@ -506,6 +510,17 @@ def test_stopped_camera_is_unavailable_and_others_publish_exactly_once(
                     "skycam_west": (1, 1, "unavailable"),
                 }[camera]
                 assert (n, revision, history) == expected, camera
+            for camera, samples in observed.items():
+                first_commits = await rows(
+                    worker_db,
+                    "SELECT min(committed_at) - source_end AS latency FROM weather.publication "
+                    "WHERE product='video' AND camera_id=:camera "
+                    "AND state IN ('published','partial') "
+                    "GROUP BY source_end",
+                    camera=camera,
+                )
+                expected_samples = [row.latency.total_seconds() for row in first_commits]
+                assert sorted(samples) == sorted(expected_samples)
             # The public catalog shows the stopped camera honestly.
             async with api.connect() as connection:
                 public = list(
