@@ -1,5 +1,5 @@
 # Reusable workflow "estate-ci checks", vendored from jvallery/estate-ci
-# .github/workflows/checks.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# .github/workflows/checks.yml at aaa265d8bc84f7cac79fc7c12e1ca140c168f7de.
 # estate-ci is private, and GitHub lets only private repositories of the same
 # owner call a private repository's reusable workflows, so this public repository
 # keeps its own copy and calls it as ./.github/workflows/estate-checks.yml.
@@ -37,6 +37,10 @@ on:
       timeout-minutes:
         type: number
         default: 30
+      skip:
+        description: true runs no command; the job succeeds with a notice, so its context still reports
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,11 +51,19 @@ jobs:
     runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
+      - name: not run (path classes)
+        if: ${{ inputs.skip }}
+        shell: bash
+        env:
+          NAME: ${{ inputs.name }}
+        run: echo "::notice title=$NAME not run::No path this check reads changed (estate-ci changes.yml); the check passes without running."
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ !inputs.skip }}
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
           persist-credentials: false
       - name: ${{ inputs.name }}
+        if: ${{ !inputs.skip }}
         shell: bash
         env:
           RUN: ${{ inputs.run }}

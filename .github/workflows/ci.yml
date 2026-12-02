@@ -23,6 +23,17 @@ jobs:
     uses: ./.github/workflows/estate-lint.yml
     with: {strict: true}
 
+  # Path classes of a pull request (vendored estate-ci changes, context
+  # "changes / classify"). When every changed path is Markdown, deployment YAML or
+  # CI metadata (code == 'false'), integration and the browser engines are skipped,
+  # and unit runs only the test files that read deploy/ (scripts/ci.sh
+  # unit-manifests); with no YAML change it is skipped too. A skipped check runs
+  # no command and succeeds with a notice, so the required checks pass. Skips happen only on an
+  # explicit 'false', so a classifier that fails runs every suite. workflow-lint,
+  # manifests and lint-typecheck-supply-chain (gitleaks) always run.
+  changes:
+    uses: ./.github/workflows/estate-changes.yml
+
   # The former single `application` (~26 min) and `browser`
   # (~16-22 min) jobs run as parallel shards. The required contexts "application /
   # application" and "browser / browser" are aggregate jobs that fail unless every
@@ -38,14 +49,19 @@ jobs:
       timeout-minutes: 45
 
   application-unit:
+    needs: [changes]
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: unit
       in-job-image: true
-      run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh unit
+      run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh ${{ needs.changes.outputs.code == 'false' && 'unit-manifests' || 'unit' }}
       timeout-minutes: 45
+      skip: ${{ needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false' }}
 
   application-integration:
+    needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,17 +72,20 @@ jobs:
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_CI_INTEGRATION_SHARD=${{ matrix.shard }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh integration
       timeout-minutes: 45
+      skip: ${{ needs.changes.outputs.code == 'false' }}
 
   application:
-    needs: [application-checks, application-unit, application-integration]
+    needs: [changes, application-checks, application-unit, application-integration]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: application
-      run: bash scripts/ci-require-success.sh checks=${{ needs.application-checks.result }} unit=${{ needs.application-unit.result }} integration=${{ needs.application-integration.result }}
+      run: bash scripts/ci-require-success.sh checks=${{ needs.application-checks.result }} unit=${{ (needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') && 'not-impacted' || needs.application-unit.result }} integration=${{ needs.changes.outputs.code == 'false' && 'not-impacted' || needs.application-integration.result }}
       timeout-minutes: 5
 
   browser-engine:
+    needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,15 +96,17 @@ jobs:
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_BROWSER_PROJECT=${{ matrix.engine }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh browser
       timeout-minutes: 30
+      skip: ${{ needs.changes.outputs.code == 'false' }}
 
   browser:
-    needs: [browser-engine]
+    needs: [changes, browser-engine]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: browser
       run: bash scripts/ci-require-success.sh browser-engines=${{ needs.browser-engine.result }}
       timeout-minutes: 5
+      skip: ${{ needs.changes.outputs.code == 'false' }}
 
   manifests:
     uses: ./.github/workflows/estate-checks.yml
