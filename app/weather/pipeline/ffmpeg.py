@@ -32,6 +32,11 @@ THREADS = "4"
 # mezzanine and the validated renditions) is capped; H.264 decoding is bit-exact at any thread
 # count, so this bounds memory without changing a decoded byte.
 DECODE_THREADS = "4"
+# #371: glibc's dynamic mmap threshold rises to the size of the last freed large block (up to
+# 32 MiB), after which frame buffers come from per-thread heaps that keep freed memory: the
+# gap-fill reader held 1.6 GiB where 0.7 GiB sufficed. A fixed threshold maps every buffer of
+# 1 MiB or more on its own and unmaps it on free. Allocation never changes a computed byte.
+MALLOC_ENV = {"MALLOC_MMAP_THRESHOLD_": str(1 << 20)}
 
 
 class FFmpegError(RuntimeError):
@@ -88,12 +93,21 @@ def binary() -> str:
 
 def version() -> str:
     result = subprocess.run(
-        [binary(), "-hide_banner", "-version"], capture_output=True, timeout=30, check=False
+        [binary(), "-hide_banner", "-version"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env=_env(),
     )
     first = result.stdout.decode(errors="replace").splitlines()[:1]
     if result.returncode or not first:
         raise FFmpegError("version")
     return " ".join(first[0].split()[:3])
+
+
+def _env() -> dict[str, str]:
+    """The environment of every FFmpeg this module starts."""
+    return {**os.environ, **MALLOC_ENV}
 
 
 def _base() -> list[str]:
@@ -129,6 +143,7 @@ def _decode(data: bytes) -> subprocess.CompletedProcess[bytes]:
         capture_output=True,
         timeout=DECODE_SECONDS,
         check=False,
+        env=_env(),
     )
 
 
@@ -197,6 +212,7 @@ class BlockEncoder:
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=self._errors,
+            env=_env(),
         )
 
     def write(self, frame: bytes) -> None:
@@ -266,7 +282,9 @@ def _decode_block(path: Path, expected_frames: int) -> int | None:
         "-",
     ]
     try:
-        result = subprocess.run(command, capture_output=True, timeout=BLOCK_SECONDS, check=False)
+        result = subprocess.run(
+            command, capture_output=True, timeout=BLOCK_SECONDS, check=False, env=_env()
+        )
     except subprocess.TimeoutExpired:
         raise FFmpegError("block_decode") from None
     progress: dict[bytes, bytes] = {}
@@ -321,7 +339,7 @@ def framehash(source: Path, *, concat: bool = False, pix_fmt: str | None = None)
         command += ["-pix_fmt", pix_fmt]
     command += ["-f", "framehash", "-hash", "sha256", "pipe:1"]
     try:
-        result = subprocess.run(command, capture_output=True, timeout=RENDITION_SECONDS)
+        result = subprocess.run(command, capture_output=True, timeout=RENDITION_SECONDS, env=_env())
     except subprocess.TimeoutExpired:
         raise FFmpegError("decode") from None
     if result.returncode or result.stderr.strip():
@@ -424,7 +442,9 @@ def encode_renditions(
         ]
     if feed is None:
         try:
-            result = subprocess.run(command, capture_output=True, timeout=RENDITION_SECONDS)
+            result = subprocess.run(
+                command, capture_output=True, timeout=RENDITION_SECONDS, env=_env()
+            )
         except subprocess.TimeoutExpired:
             raise FFmpegError("renditions") from None
         if result.returncode or result.stderr.strip():
@@ -432,7 +452,7 @@ def encode_renditions(
         return
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors
+            command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, env=_env()
         )
         assert process.stdin is not None
         deadline = time.monotonic() + RENDITION_SECONDS
@@ -462,7 +482,11 @@ class MezzanineReader:
         command += ["-i", str(concat), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24"]
         command += ["pipe:1"]
         self._process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=self._errors, stdin=subprocess.DEVNULL
+            command,
+            stdout=subprocess.PIPE,
+            stderr=self._errors,
+            stdin=subprocess.DEVNULL,
+            env=_env(),
         )
 
     def __iter__(self) -> Iterator[bytes]:
@@ -522,7 +546,7 @@ def extract_frame(path: Path, index: int, width: int, height: int) -> bytes:
         "pipe:1",
     ]
     try:
-        result = subprocess.run(command, capture_output=True, timeout=600)
+        result = subprocess.run(command, capture_output=True, timeout=600, env=_env())
     except subprocess.TimeoutExpired:
         raise FFmpegError("poster") from None
     if result.returncode or result.stderr.strip() or len(result.stdout) != width * height * 3:

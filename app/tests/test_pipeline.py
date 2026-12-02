@@ -626,53 +626,66 @@ def test_finalize_validates_renditions_posters_sidecar_and_resumes_identically(
     assert again.result == result
 
 
-def test_every_finalize_decoder_caps_its_threads(
+def test_ffmpeg_children_cap_decoder_threads_and_fix_the_mmap_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # #371: an uncapped H.264 decoder runs one frame thread per visible CPU (16 at most), each
-    # holding 4096x1856 frames, on a node with far more CPUs than the pod's limit.
+    # holding 4096x1856 frames, and glibc's dynamic mmap threshold leaves freed frame buffers
+    # in per-thread heaps.
     class Captured(Exception):
         pass
 
-    commands: list[list[str]] = []
+    started: list[tuple[list[str], dict[str, str]]] = []
 
     def record(command: list[str], *args: object, **kwargs: object) -> None:
-        commands.append(list(command))
+        started.append((list(command), kwargs.get("env")))  # type: ignore[arg-type]
         raise Captured
 
     monkeypatch.setenv("WEATHER_FFMPEG", "/usr/bin/ffmpeg-under-test")
     monkeypatch.setattr(ffmpeg.subprocess, "run", record)
     monkeypatch.setattr(ffmpeg.subprocess, "Popen", record)
     concat = tmp_path / "mezzanine.ffconcat"
+    native = tmp_path / "native.mp4"
     spec = rendition_specs(W, H)[0]
-    calls = (
-        lambda: ffmpeg.encode_renditions(concat, 2, [(spec, tmp_path / "native.mp4")]),
+    finalize_decoders = (
+        lambda: ffmpeg.encode_renditions(concat, 2, [(spec, native)]),
         lambda: ffmpeg.MezzanineReader(concat, W, H),
         lambda: ffmpeg.framehash(concat, concat=True),
-        lambda: ffmpeg.framehash(tmp_path / "native.mp4"),
-        lambda: ffmpeg.extract_frame(tmp_path / "native.mp4", 1, W, H),
+        lambda: ffmpeg.framehash(native),
+        lambda: ffmpeg.extract_frame(native, 1, W, H),
     )
-    for call in calls:
+    others = (
+        lambda: ffmpeg.version(),
+        lambda: ffmpeg.decode_jpeg(b"", W, H),
+        lambda: ffmpeg.BlockEncoder(tmp_path / "block.mkv", W, H),
+        lambda: ffmpeg.validate_block(tmp_path / "block.mkv", 1),
+        lambda: ffmpeg.encode_renditions(concat, 2, [(spec, native)], raw=(W, H), feed=[]),
+    )
+    for call in (*finalize_decoders, *others):
         with pytest.raises(Captured):
             call()
-    assert len(commands) == len(calls)
-    for command in commands:
+    assert len(started) == len(finalize_decoders) + len(others)
+    for command, _ in started[: len(finalize_decoders)]:
         inputs = command[: command.index("-i")]
         assert inputs[inputs.index("-threads") + 1] == ffmpeg.DECODE_THREADS
+    for _, env in started:
+        assert env["MALLOC_MMAP_THRESHOLD_"] == str(1 << 20)
+        assert env["WEATHER_FFMPEG"] == "/usr/bin/ffmpeg-under-test"  # the rest is inherited
 
 
 @needs_ffmpeg
-def test_capped_decoders_keep_renditions_and_mezzanine_frames_byte_identical(
+def test_capped_decoders_and_fixed_mmap_threshold_keep_every_output_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _corpus(tmp_path, 240, skip=range(150, 152))
-    renderer = _renderer(tmp_path, _job(240, 120))
-    renderer.advance(FAR_FUTURE)
-    concat = ffmpeg.concat_list(renderer.blocks_dir, renderer.block_paths())
     specs = rendition_specs(W, H)
 
     def outputs(tag: str) -> dict[str, str]:
-        out = tmp_path / tag
+        staging = tmp_path / tag
+        _corpus(staging, 240, skip=range(150, 152))
+        renderer = _renderer(staging, _job(240, 120))
+        renderer.advance(FAR_FUTURE)
+        concat = ffmpeg.concat_list(renderer.blocks_dir, renderer.block_paths())
+        out = staging / "out"
         out.mkdir()
         ffmpeg.encode_renditions(concat, 120, [(s, out / f"{s.role}.mp4") for s in specs])
         found = {s.role: file_sha256(out / f"{s.role}.mp4") for s in specs}
@@ -680,13 +693,15 @@ def test_capped_decoders_keep_renditions_and_mezzanine_frames_byte_identical(
         for frame in ffmpeg.MezzanineReader(concat, W, H):
             frames.update(frame)
         found["mezzanine"] = frames.hexdigest()
-        found["framehash"] = hashlib.sha256("".join(_decoded(renderer)).encode()).hexdigest()
+        found["blocks"] = hashlib.sha256("".join(_decoded(renderer)).encode()).hexdigest()
+        found["block_frames"] = json.dumps([m["frames"] for m in renderer.metas])
         return found
 
-    capped = outputs("capped")
-    # "0" is FFmpeg's automatic thread count: the decoders as they ran before #371.
+    changed = outputs("changed")
+    # FFmpeg's automatic thread count and glibc's default allocator: the pipeline before #371.
     monkeypatch.setattr(ffmpeg, "DECODE_THREADS", "0")
-    assert outputs("default") == capped
+    monkeypatch.setattr(ffmpeg, "MALLOC_ENV", {})
+    assert outputs("before") == changed
 
 
 @needs_ffmpeg

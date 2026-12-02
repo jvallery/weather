@@ -113,11 +113,13 @@ and 480 wide (roles `poster`, `poster_960`, `poster_480`, `poster_webp`,
 `poster_webp960`, `poster_webp480`); a poster is never a slate (known exactly
 from the block metadata).
 
-Every finalize decode (the mezzanine, rendition validation and the poster frame) runs at most
-four H.264 decoder threads (`DECODE_THREADS`, #371). Left automatic, FFmpeg starts one frame
-thread per visible CPU, up to 16, each holding 4096×1856 frames, while the pod has 4 CPUs.
-H.264 decoding is bit-exact at any thread count, so outputs do not change. The finalize FFmpeg
-is the largest memory term of a pipeline: about 3 GiB with automatic decoder threads.
+Finalize is the pipeline's memory peak: the rendition FFmpeg (about 2.6 GiB, mostly the three
+x264 encoders) plus, for a segment with gaps, the mezzanine reader that feeds the gap fill.
+Two settings bound it without changing a byte (#371): every finalize decode (mezzanine,
+rendition validation, poster frame) runs at most four H.264 decoder threads (`DECODE_THREADS`;
+automatic means one frame thread per visible CPU, up to 16, each holding 4096×1856 frames), and
+every FFmpeg starts with `MALLOC_MMAP_THRESHOLD_` fixed at 1 MiB (`MALLOC_ENV`), so freed frame
+buffers return to the system instead of staying in glibc's per-thread heaps.
 
 The sidecar carries the exact time map, slot and per-frame exposure coverage,
 gap ranges, rendition geometry, provenance (recipe, FFmpeg build, image digest,
