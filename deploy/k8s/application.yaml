@@ -1,3 +1,4 @@
+# CI latency test: manifest-only change, close unmerged.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
