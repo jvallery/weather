@@ -92,4 +92,6 @@ jobs:
     with:
       name: manifests
       run: bash ci/manifests.sh
+      # The CI image carries uv, which ci/manifests.sh uses to run the project check with PyYAML.
+      in-job-image: true
       timeout-minutes: 10
