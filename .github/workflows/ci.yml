@@ -27,8 +27,8 @@ jobs:
   # "changes / classify"). When every changed path is Markdown, deployment YAML or
   # CI metadata (code == 'false'), integration and the browser engines are skipped,
   # and unit runs only the test files that read deploy/ (scripts/ci.sh
-  # unit-manifests); with no YAML change it is skipped too. A skipped job still
-  # reports its context, so the required checks pass. Skips happen only on an
+  # unit-manifests); with no YAML change it is skipped too. A skipped check runs
+  # no command and succeeds with a notice, so the required checks pass. Skips happen only on an
   # explicit 'false', so a classifier that fails runs every suite. workflow-lint,
   # manifests and lint-typecheck-supply-chain (gitleaks) always run.
   changes:
