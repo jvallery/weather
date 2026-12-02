@@ -1,5 +1,5 @@
 # Reusable workflow "estate-ci checks", vendored from jvallery/estate-ci
-# .github/workflows/checks.yml at aaa265d8bc84f7cac79fc7c12e1ca140c168f7de.
+# .github/workflows/checks.yml at d1dbaa83b7f745fc89784b7c70f120ad7ab1e327.
 # estate-ci is private, and GitHub lets only private repositories of the same
 # owner call a private repository's reusable workflows, so this public repository
 # keeps its own copy and calls it as ./.github/workflows/estate-checks.yml.
@@ -32,6 +32,7 @@ on:
         type: boolean
         default: false
       fetch-depth:
+        description: Checkout depth. On pull_request a 1 becomes 2, so the merge commit's parents are present for quota-fit's base render
         type: number
         default: 1
       timeout-minutes:
@@ -60,7 +61,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ !inputs.skip }}
         with:
-          fetch-depth: ${{ inputs.fetch-depth }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' && inputs.fetch-depth == 1) && 2 || inputs.fetch-depth }}
           persist-credentials: false
       - name: ${{ inputs.name }}
         if: ${{ !inputs.skip }}
