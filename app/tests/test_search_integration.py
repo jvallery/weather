@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Search against the ephemeral PostgreSQL 16.15 / pgvector 0.8.6 in CI.
+"""Search against the ephemeral PostgreSQL 16.16 / pgvector 0.8.6 in CI.
 
 Documents are written by the builder as weather_worker and read by the API as weather_api.
 Vectors are the recorded embed.main outputs; Cortex is never called.

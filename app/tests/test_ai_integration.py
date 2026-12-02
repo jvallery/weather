@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""AI descriptions (#23) against the ephemeral PostgreSQL 16.15 in CI.
+"""AI descriptions (#23) against the ephemeral PostgreSQL 16.16 in CI.
 
 The analyzer runs as weather_worker and the API reads as weather_api, so grants are exercised.
 Cortex, Garage and FFmpeg are fakes (ai_support); replies are recorded-format fixtures.

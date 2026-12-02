@@ -7,8 +7,8 @@ set -euo pipefail
   exit 2
 }
 cd "$(dirname "$0")/.."
-postgres --version | grep -F 'PostgreSQL) 16.15' >/dev/null || {
-  echo 'Integration requires the production PostgreSQL 16.15 image' >&2
+postgres --version | grep -F 'PostgreSQL) 16.16' >/dev/null || {
+  echo 'Integration requires the production PostgreSQL 16.16 image' >&2
   exit 2
 }
 command -v garage >/dev/null || { echo 'Integration requires the bootstrapped Garage binary' >&2; exit 2; }
@@ -130,4 +130,4 @@ esac
 pg_ctl -D "$wx_pg_root/data" -m fast -w -t 60 stop >/dev/null \
   || pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 20 stop >/dev/null
 wx_pg_started=0
-echo 'PostgreSQL 16.15 / pgvector 0.8.6 / Garage integration completed; disposable servers stopped'
+echo 'PostgreSQL 16.16 / pgvector 0.8.6 / Garage integration completed; disposable servers stopped'

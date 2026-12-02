@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The private editor (#44) against the ephemeral PostgreSQL 16.15 in CI.
+"""The private editor (#44) against the ephemeral PostgreSQL 16.16 in CI.
 
 Editorial writes run as weather_editor, the analyzer and the outbox as weather_worker and the
 public reads as weather_api, so every grant is exercised. Cortex and media are #23's fakes.
