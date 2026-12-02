@@ -15,6 +15,20 @@ if [[ ! -x "$tools/kustomize" ]]; then
 fi
 rendered="$("$tools/kustomize" build deploy/k8s)"
 echo "deploy/k8s renders"
+# Every pod deploy/k8s renders, plus one run of each Job and CronJob and the largest
+# RollingUpdate surge, fits the namespace ResourceQuota in deploy/k8s/guardrails.yaml, so a
+# request or replica change that the quota would refuse fails here, not after the merge.
+# quota-fit.py ships in the estate-ci runner; a workstation without it skips the check.
+quota_fit="${ESTATE_CI:-/opt/estate-ci}/quota-fit.py"
+if [[ -f "$quota_fit" ]]; then
+  # The CI image has uv but no PyYAML in its python3 (see project-fit below). --root (not the
+  # render above) lets the N-1 step compare with the base commit's render, not running pods.
+  PATH="$tools:$PATH" uv run --no-project --with pyyaml==6.0.3 python "$quota_fit" check --root deploy/k8s
+elif [[ -d "${ESTATE_CI:-/opt/estate-ci}" ]]; then
+  echo "quota-fit.py not found in the estate-ci runner scripts" >&2; exit 1
+else
+  echo "quota-fit skipped: $quota_fit does not exist"
+fi
 # weather#223: every pipeline WEATHER_IMAGE_DIGEST equals the weather-app digest pin.
 pin="$(awk '/^- name: weather-app$/{f=1;next} f&&/digest:/{print $2;exit}' deploy/k8s/kustomization.yaml)"
 [[ "$pin" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "weather-app digest pin not found" >&2; exit 1; }
