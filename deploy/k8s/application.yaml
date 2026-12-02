@@ -455,3 +455,4 @@ spec:
       app.kubernetes.io/name: web
       app.kubernetes.io/part-of: weather
       app.kubernetes.io/component: web
+# path-class proof, not for merge
