@@ -62,3 +62,4 @@ if context.is_offline_mode():
     offline()
 else:
     asyncio.run(online())
+# path-class proof, not for merge
