@@ -7,10 +7,19 @@ set -euo pipefail
   exit 2
 }
 cd "$(dirname "$0")/.."
-postgres --version | grep -F 'PostgreSQL) 16.15' >/dev/null || {
-  echo 'Integration requires the production PostgreSQL 16.15 image' >&2
+# The production version is read from the weather-pg imageName tag (":<major>.<minor>-<build>-..."),
+# so the CI image must move whenever production moves, and a drift fails here loudly.
+wx_pg_prod="$(sed -nE 's/^[[:space:]]*imageName:[[:space:]]*[^:[:space:]]+:([0-9]+[.][0-9]+)-.*/\1/p' deploy/k8s/database/cluster.yaml)"
+[[ "$wx_pg_prod" =~ ^[0-9]+[.][0-9]+$ ]] || {
+  echo 'Cannot read the production PostgreSQL version from deploy/k8s/database/cluster.yaml' >&2
   exit 2
 }
+wx_pg_ci="$(postgres --version | sed -nE 's/^postgres [(]PostgreSQL[)] ([0-9]+[.][0-9]+).*/\1/p')"
+[[ "$wx_pg_ci" == "$wx_pg_prod" ]] || {
+  echo "Integration requires the production PostgreSQL $wx_pg_prod image (found ${wx_pg_ci:-unknown})" >&2
+  exit 2
+}
+export WEATHER_CI_PG_VERSION_NUM="$((${wx_pg_prod%%.*} * 10000 + ${wx_pg_prod#*.}))"
 command -v garage >/dev/null || { echo 'Integration requires the bootstrapped Garage binary' >&2; exit 2; }
 wx_pg_root="$(mktemp -d "${TMPDIR:-/tmp}/weather-schema-ci.XXXXXX")"
 wx_pg_started=0
@@ -50,7 +59,14 @@ CREATE EXTENSION vector;
 ALTER DATABASE weather_ci OWNER TO weather_migrator;
 SQL
 wx_vector="$(psql -h "$wx_pg_root/socket" -U postgres -d weather_ci -Atqc "SELECT extversion FROM pg_extension WHERE extname='vector'")"
-[[ "$wx_vector" == 0.8.6 ]] || { echo 'Integration requires production pgvector 0.8.6' >&2; exit 2; }
+# pgvector comes with the PostgreSQL image, and production creates it the same way (CREATE EXTENSION
+# vector in postInitApplicationSQL), so the expected version is the one the image ships.
+wx_vector_shipped="$(psql -h "$wx_pg_root/socket" -U postgres -d weather_ci -Atqc "SELECT default_version FROM pg_available_extensions WHERE name='vector'")"
+[[ -n "$wx_vector" && "$wx_vector" == "$wx_vector_shipped" ]] || {
+  echo "Integration requires the image's pgvector ${wx_vector_shipped:-unknown} (found ${wx_vector:-none})" >&2
+  exit 2
+}
+export WEATHER_CI_VECTOR_VERSION="$wx_vector"
 psql -h "$wx_pg_root/socket" -U postgres -d weather_ci -v ON_ERROR_STOP=1 \
   -c "SELECT version() AS postgres_version, (SELECT extversion FROM pg_extension WHERE extname='vector') AS vector_version"
 createdb -h "$wx_pg_root/socket" -U postgres weather_ci_empty
@@ -130,4 +146,4 @@ esac
 pg_ctl -D "$wx_pg_root/data" -m fast -w -t 60 stop >/dev/null \
   || pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 20 stop >/dev/null
 wx_pg_started=0
-echo 'PostgreSQL 16.15 / pgvector 0.8.6 / Garage integration completed; disposable servers stopped'
+echo "PostgreSQL $wx_pg_ci / pgvector $wx_vector / Garage integration completed; disposable servers stopped"

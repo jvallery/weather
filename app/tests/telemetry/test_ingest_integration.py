@@ -60,7 +60,12 @@ async def guard(db: AsyncEngine) -> None:
         """)
             )
         ).one()
-        assert tuple(row) == ("weather_ci", 160015, "on", None)
+        assert tuple(row) == (
+            "weather_ci",
+            int(os.environ["WEATHER_CI_PG_VERSION_NUM"]),
+            "on",
+            None,
+        )
 
 
 @pytest.fixture(autouse=True)

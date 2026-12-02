@@ -77,7 +77,13 @@ async def guard(connection: AsyncConnection) -> None:
     """)
         )
     ).one()
-    assert tuple(row) == ("weather_ci", 160015, "on", None, "0.8.6")
+    assert tuple(row) == (
+        "weather_ci",
+        int(os.environ["WEATHER_CI_PG_VERSION_NUM"]),
+        "on",
+        None,
+        os.environ["WEATHER_CI_VECTOR_VERSION"],
+    )
 
 
 @pytest.fixture(autouse=True)
