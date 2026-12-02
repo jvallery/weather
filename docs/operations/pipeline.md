@@ -113,6 +113,12 @@ and 480 wide (roles `poster`, `poster_960`, `poster_480`, `poster_webp`,
 `poster_webp960`, `poster_webp480`); a poster is never a slate (known exactly
 from the block metadata).
 
+Every finalize decode (the mezzanine, rendition validation and the poster frame) runs at most
+four H.264 decoder threads (`DECODE_THREADS`, #371). Left automatic, FFmpeg starts one frame
+thread per visible CPU, up to 16, each holding 4096×1856 frames, while the pod has 4 CPUs.
+H.264 decoding is bit-exact at any thread count, so outputs do not change. The finalize FFmpeg
+is the largest memory term of a pipeline: about 3 GiB with automatic decoder threads.
+
 The sidecar carries the exact time map, slot and per-frame exposure coverage,
 gap ranges, rendition geometry, provenance (recipe, FFmpeg build, image digest,
 input-manifest hash) and a `weather` block: #14's on-read aggregates over

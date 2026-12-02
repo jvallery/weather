@@ -27,6 +27,11 @@ DECODE_SECONDS = 30
 BLOCK_SECONDS = 900
 RENDITION_SECONDS = 2 * 3600
 THREADS = "4"
+# #371: an H.264 decoder defaults to one frame thread per visible CPU (16 at most), each
+# holding its own 4096x1856 frames, although the pod has 4 CPUs. Every finalize decode (the
+# mezzanine and the validated renditions) is capped; H.264 decoding is bit-exact at any thread
+# count, so this bounds memory without changing a decoded byte.
+DECODE_THREADS = "4"
 
 
 class FFmpegError(RuntimeError):
@@ -308,7 +313,7 @@ class Frames:
 
 def framehash(source: Path, *, concat: bool = False, pix_fmt: str | None = None) -> Frames:
     """Fully decode the first video stream and hash every frame."""
-    command = [*_base()]
+    command = [*_base(), "-threads", DECODE_THREADS]
     if concat:
         command += ["-f", "concat", "-safe", "0"]
     command += ["-i", str(source), "-map", "0:v:0"]
@@ -368,7 +373,8 @@ def encode_renditions(
             f"[{label}]"
         )
     if feed is None:
-        command = [*_base(), "-y", "-f", "concat", "-safe", "0", "-i", str(concat)]
+        command = [*_base(), "-y", "-threads", DECODE_THREADS, "-f", "concat", "-safe", "0"]
+        command += ["-i", str(concat)]
     else:
         if raw is None:
             raise ValueError("Raw input needs its frame size")
@@ -452,8 +458,9 @@ class MezzanineReader:
     def __init__(self, concat: Path, width: int, height: int) -> None:
         self.frame_bytes = width * height * 3
         self._errors: IO[bytes] = tempfile.TemporaryFile()
-        command = [*_base(), "-f", "concat", "-safe", "0", "-i", str(concat)]
-        command += ["-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+        command = [*_base(), "-threads", DECODE_THREADS, "-f", "concat", "-safe", "0"]
+        command += ["-i", str(concat), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24"]
+        command += ["pipe:1"]
         self._process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=self._errors, stdin=subprocess.DEVNULL
         )
@@ -498,6 +505,8 @@ def extract_frame(path: Path, index: int, width: int, height: int) -> bytes:
     micros = seek.numerator * 1_000_000 // seek.denominator
     command = [
         *_base(),
+        "-threads",
+        DECODE_THREADS,
         "-ss",
         f"{micros // 1_000_000}.{micros % 1_000_000:06d}",
         "-i",
