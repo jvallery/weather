@@ -1,3 +1,4 @@
+# Test comment for a manifest-only CI proof; this pull request is closed unmerged.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
