@@ -296,7 +296,7 @@ it on a workstation.
 | `weather_pipeline_render_lag_seconds{camera}` | Wall time minus the mezzanine's source time |
 | `weather_pipeline_slot_coverage_ratio{camera}` | Last finalized segment's slot coverage |
 | `weather_pipeline_segments_total{camera,state}` | Finalized segments by state |
-| `weather_pipeline_publish_latency_seconds{camera}` | Boundary to commit; SLO 1 is ≤ 2 h for 95% |
+| `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |
 | `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; the segment retries every 10 s |
 | `weather_pipeline_keograms_total{camera,state}` | Final keogram statuses; compare with segments for expected vs published. `failed` needs the log's stage and type |
 | `weather_pipeline_keogram_missing_bins{camera}` | Gap columns in the last published keogram |

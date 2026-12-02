@@ -38,7 +38,7 @@ SEGMENTS = Counter(
 )
 LATENCY = Histogram(
     "weather_pipeline_publish_latency_seconds",
-    "Segment boundary to committed publication",
+    "Segment boundary to first committed playable video revision",
     ["camera"],
     buckets=(300, 600, 1200, 1800, 2700, 3600, 5400, 7200, 10800),
 )

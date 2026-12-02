@@ -551,16 +551,22 @@ async def finish(
     result: dict[str, Any],
     *,
     outcome: tuple[str, str | None] | None = None,
-) -> None:
-    """Record the render result; `outcome` overrides its state (a withdrawn product)."""
+) -> datetime | None:
+    """Record the render result and return the first playable commit for this source window."""
     state, reason = outcome if outcome is not None else (result["state"], result["reason"])
     async with engine.begin() as connection:
-        await connection.execute(
+        updated = await connection.execute(
             text("""
-            UPDATE weather.segment SET state=:state,reason=:reason,slot_coverage=:coverage,
+            UPDATE weather.segment AS s SET state=:state,reason=:reason,slot_coverage=:coverage,
               render_result=CAST(:result AS jsonb),finalized_at=clock_timestamp(),
               updated_at=clock_timestamp()
-            WHERE id=:id
+            WHERE s.id=:id
+            RETURNING CASE WHEN s.state IN ('published','partial') THEN (
+              SELECT min(p.committed_at) FROM weather.publication p
+              WHERE p.product='video' AND p.camera_id=s.camera_id
+                AND p.source_start=s.starts_at AND p.source_end=s.ends_at
+                AND p.state IN ('published','partial')
+            ) END
         """),
             {
                 "id": segment,
@@ -570,3 +576,5 @@ async def finish(
                 "result": json.dumps(result, sort_keys=True),
             },
         )
+        published_at: datetime | None = updated.scalar_one_or_none()
+        return published_at
