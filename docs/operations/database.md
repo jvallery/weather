@@ -23,7 +23,6 @@ PVCs or the namespace to redeploy.**
   newer build to `mirrors.txt`, merge, then repin all three in a second pull request.
   CNPG admission rejects a digest-only `imageName`. The image ships pgvector 0.8.7; the
   installed extension stays at its created version until `ALTER EXTENSION vector UPDATE`.
-  `Dockerfile.ci` still derives from the previous 16.15 mirror build until weather-ci is rebuilt.
 - Database `weather` is owned by `weather_migrator`. Managed login roles are
   `weather_ingest`, `weather_worker`, `weather_api` (40-connection limit) and
   `weather_editor`. None is superuser, createdb or createrole, and superuser
@@ -521,8 +520,9 @@ on port 9000. It has no Kubernetes token or RBAC.
 
 ## Disposable integration path
 
-`Dockerfile.ci` derives from the exact production PostgreSQL 16.15 / pgvector
-0.8.6 mirror, adds a named UID/GID 1001 and checksum-pinned Python/uv tooling.
+`Dockerfile.ci` derives from the production PostgreSQL 16.16 / pgvector
+mirror (`scripts/ci_integration.sh` reads the expected PostgreSQL version from the
+`weather-pg` imageName tag and fails when the CI image differs), adds a named UID/GID 1001 and checksum-pinned Python/uv tooling.
 Its pinned Node stage and separate `ci/browser/` lock install Playwright 1.64.1
 and all three browser families at image build time. Browser dependencies use
 the dated Debian main, updates and security snapshots. Their package notices
