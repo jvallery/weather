@@ -18,8 +18,8 @@ and SBOM generation run only in CI, never on a workstation.
 ## After a rollout
 
 The Argo CD Application `weather` must report the release's merge commit as its sync revision,
-`Synced` and `Healthy`. Both API and web Deployments must have two available replicas, and every
-running container's image ID must match its pinned digest. A merged commit or a completed build
+`Synced` and `Healthy`. The API, web and delayed-preview Deployments must each have two available replicas.
+Check the preview EndpointSlice for endpoints on separate hosts. Every running container's image ID must match its pinned digest. A merged commit or a completed build
 alone does not prove a deployment.
 
 Probe the public root and `/api/healthz`, including HSTS. Public `/metrics` must return 404. From

@@ -244,9 +244,10 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
   `previews/<camera>/<generation>-<variant>.jpg`, then both rows commit with
   `first_published_at` from the database clock. Rows are deleted at `expires_at`
   (capture + 3,600 s), files about 65 minutes after their generation.
-- **Serving.** Deployment `weather-preview` (`weather preview`, same image) is the only
-  public-path pod that mounts staging, and only `previews/` read-only at `/previews`. It reads
-  `public_api.previews` as `weather_api`. IngressRoute `weather` sends
+- **Serving.** Two `weather-preview` readers serve delayed previews from separate hosts and
+  power circuits. Each queries `public_api.previews` as `weather_api` and mounts only
+  the read-only `previews/` subdirectory at `/previews`. A rolling update replaces one
+  reader at a time. Both use the same catalog eligibility checks. IngressRoute `weather` sends
   `/api/v1/cameras/<camera>/preview` and `/media/previews/` to it (priority 110). Bytes reuse
   `origin.py`: every denial is the identical 404, responses are `no-store`, no 304.
   `api` has no NFS volume and never imports the preview routes, so a NAS outage cannot touch
@@ -263,7 +264,7 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
 | Pointer `no_preview` for every camera | Pipelines not running (#49), no sealed input, or every frame's timing unknown | `kubectl -n weather get deploy -l app.kubernetes.io/component=pipeline`; `weather_preview_failures_total`; collector metrics |
 | Pointer `too_old` | No new eligible frame for 30 min: collectors paused, NAS writes refused, or clock offset | [capture runbook](capture.md); [clock offset](#clock-offset) |
 | Pointer `media_unavailable` | `previews/` missing, stalled, or a file differs from its row | `weather_preview_file_failures_total{reason}`; check the NAS (storage-infra); the next generation recovers by itself |
-| 503 on the pointer | `weather-pg` unreachable | `kubectl cnpg status weather-pg -n weather` |
+| 503 on the pointer | No Ready preview reader or an unavailable catalog | Check the `weather-preview` EndpointSlice and `kubectl cnpg status weather-pg -n weather`. |
 | `weather_preview_failures_total{stage="catalog"}` rising | Database refuses rows: usually its clock is behind the collectors' | [clock offset](#clock-offset) |
 
 **Withdraw** a preview immediately (it would expire within the hour anyway):
