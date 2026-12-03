@@ -82,3 +82,25 @@ def test_helper_starts_only_preview_and_archive_with_a_matching_grant(
     monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_EPOCH", "2")
     with pytest.raises(ValueError, match="selected pipeline mode"):
         asyncio.run(worker.main_async(config, outputs_only=True))
+
+
+def test_recovery_checks_capture_settings_independently_of_render_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from weather.pipeline import worker
+
+    monkeypatch.setattr(worker, "load_regions", MagicMock(side_effect=AssertionError("renderer")))
+    env = {
+        "WEATHER_PIPELINE_GEOMETRY": "640x360",
+        "WEATHER_PIPELINE_SHUTTER_DEGREES": "bad",
+        "WEATHER_PIPELINE_BLOCK_FRAMES": "bad",
+        "WEATHER_KEOGRAM_REGIONS": "/missing/render-regions",
+    }
+    config = worker.PipelineConfig.from_environment("skycam_east", env, outputs_only=True)
+    assert (config.expected.width, config.expected.height) == (640, 360)
+    with pytest.raises(ValueError, match="Invalid pipeline configuration"):
+        worker.PipelineConfig.from_environment("skycam_east", env)
+    with pytest.raises(ValueError, match="Invalid pipeline configuration"):
+        worker.PipelineConfig.from_environment(
+            "skycam_east", {**env, "WEATHER_PREVIEW_SKEW_SECONDS": "29"}, outputs_only=True
+        )

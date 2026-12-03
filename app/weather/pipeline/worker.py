@@ -80,7 +80,9 @@ class PipelineConfig:
     region_error: bool = False
 
     @classmethod
-    def from_environment(cls, camera: str, environ: dict[str, str] | None = None) -> PipelineConfig:
+    def from_environment(
+        cls, camera: str, environ: dict[str, str] | None = None, *, outputs_only: bool = False
+    ) -> PipelineConfig:
         env = dict(os.environ if environ is None else environ)
         if camera not in CAMERAS:
             raise ValueError("Unknown camera")
@@ -100,8 +102,12 @@ class PipelineConfig:
                 camera=camera,
                 staging=Path(env.get("WEATHER_STAGING", "/staging")),
                 expected=expected,
-                recipe=from_environment(env),
-                block=int(env.get("WEATHER_PIPELINE_BLOCK_FRAMES", str(MAX_BLOCK))),
+                # Preview and hourly products use capture geometry and timing. Their
+                # independent process must also start when the renderer configuration is bad.
+                recipe=Recipe() if outputs_only else from_environment(env),
+                block=MAX_BLOCK
+                if outputs_only
+                else int(env.get("WEATHER_PIPELINE_BLOCK_FRAMES", str(MAX_BLOCK))),
                 chunk_seconds=int(env.get("WEATHER_CAPTURE_CHUNK_SECONDS", "60")),
                 metrics_port=int(env.get("METRICS_PORT", "9000")),
                 skew_seconds=int(env.get("WEATHER_PREVIEW_SKEW_SECONDS", "30")),
@@ -118,6 +124,8 @@ class PipelineConfig:
             or not (0 < width <= 16384 and 0 < height <= 16384)
         ):
             raise ValueError("Invalid pipeline configuration")
+        if outputs_only:
+            return config
         try:
             region = load_regions(
                 Path(env["WEATHER_KEOGRAM_REGIONS"]) if "WEATHER_KEOGRAM_REGIONS" in env else None
@@ -647,7 +655,7 @@ async def main_async(config: PipelineConfig, *, outputs_only: bool = False) -> N
 def run(camera: str, *, outputs_only: bool = False) -> None:
     configure("pipeline")
     try:
-        config = PipelineConfig.from_environment(camera)
+        config = PipelineConfig.from_environment(camera, outputs_only=outputs_only)
         start_http_server(config.metrics_port)
         if not outputs_only:
             metrics.zero_pipeline(config.camera)
