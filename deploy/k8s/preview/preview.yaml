@@ -1,9 +1,3 @@
-# weather-preview (#39): serves eligible delayed previews only. The only public-path pod
-# that mounts staging, and only `previews/`, read-only. Health never touches the database or
-# the share, so a NAS or database outage makes previews unavailable without unreadying or
-# restarting the pod. Runbook: docs/operations/media.md#previews.
-# replicas: 0 until the promote commit pins an app image that has the `weather preview` role
-# (the current pin predates it and would crash-loop); that commit sets replicas: 1.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,14 +11,16 @@ metadata:
     agent-fleet.vallery.net/owner: jvallery
     agent-fleet.vallery.net/project: weather
 spec:
-  replicas: 1
-  # weather#362 (STD-HA-10): one replica on the staging claim, so a rollout replaces the pod
-  # rather than running old and new side by side.
+  # Both readers open eligible derivatives read-only from the shared volume.
+  replicas: 2
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
   revisionHistoryLimit: 3
   selector:
-    matchLabels:
+    matchLabels: &preview-selector
       app.kubernetes.io/name: weather-preview
       app.kubernetes.io/part-of: weather
       app.kubernetes.io/component: preview
@@ -43,6 +39,19 @@ spec:
       automountServiceAccountToken: false
       imagePullSecrets:
       - name: zot-origin-cluster-pull
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.vallery.net/proxmox-host
+        whenUnsatisfiable: DoNotSchedule
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels: *preview-selector
+      - maxSkew: 1
+        topologyKey: vallery.net/power-circuit
+        whenUnsatisfiable: DoNotSchedule
+        nodeTaintsPolicy: Honor
+        labelSelector:
+          matchLabels: *preview-selector
       # The staging share's owner (storage-infra#1106); the mount is read-only regardless.
       securityContext:
         runAsNonRoot: true
@@ -159,3 +168,20 @@ spec:
   - name: metrics
     port: 9000
     targetPort: metrics
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: weather-preview
+  namespace: weather
+  labels:
+    app.kubernetes.io/part-of: weather
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: weather-preview
+      app.kubernetes.io/part-of: weather
+      app.kubernetes.io/component: preview
