@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -776,6 +777,45 @@ def test_preview_pair_can_resume_but_cannot_replace_either_committed_size(tmp_pa
     assert not bundles.install(tmp_path, 73, different)
     assert {path.name: path.read_bytes() for path in (tmp_path / "73").iterdir()} == originals
     assert [p.name for p in tmp_path.iterdir()] == ["73"]
+
+
+def test_overlapping_filesystem_writes_cannot_mix_two_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = derive(_camera_jpeg())
+    second = [(n, data + b"other", w, h) for n, data, w, h in first]
+    barrier = threading.Barrier(2)
+    rename = Path.rename
+
+    def install_together(path: Path, target: Path) -> Path:
+        barrier.wait(timeout=5)
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", install_together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda pair: bundles.install(tmp_path, 73, pair), (first, second)))
+    assert sorted(results) == [False, True]
+    winner = (first, second)[results.index(True)]
+    for name, data, _, _ in winner:
+        assert (tmp_path / "73" / f"{name}.jpg").read_bytes() == data
+
+
+def test_share_stall_cannot_publish_an_expired_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sealed(tmp_path, range(0, 1200, 2))
+    db, clock = FakeDatabase(), Clock(T0 + timedelta(minutes=20))
+    writer = _producer(tmp_path, db, clock)
+    install = bundles.install
+
+    def slow_install(directory: Path, generation: int, pair: list[bundles.Derivative]) -> bool:
+        okay = install(directory, generation, pair)
+        clock.now += timedelta(hours=1)
+        return okay
+
+    monkeypatch.setattr(bundles, "install", slow_install)
+    assert not asyncio.run(writer.step())
+    assert db.rows == []
 
 
 def test_cleanup_expires_known_pairs_and_leaves_unrecognized_entries(tmp_path: Path) -> None:

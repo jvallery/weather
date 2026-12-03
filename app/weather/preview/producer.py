@@ -15,7 +15,7 @@ request-time lower bound every minute and never age out.
 A generation is the producer's UTC minute, so a camera gets at most one per minute. Its
 two derivatives are installed as one immutable directory under `previews/<camera>/<generation>/`
 after asserting the configured database grant. Both pointer rows share one `first_published_at`
-from the database clock at transaction start. The CHECKs reject an ineligible row.
+from the database clock after the pair is durable. The CHECKs reject an ineligible row.
 Rows past `expires_at` are deleted and files are removed about an hour after their generation.
 """
 
@@ -63,7 +63,7 @@ INSERT = """
       expires_at)
     VALUES (:camera,:generation,:variant,:width,:height,:bytes,:sha256,:source,:path,
       CAST(:lower AS timestamptz),CAST(:upper AS timestamptz),CAST(:not_before AS timestamptz),
-      now(),CAST(:lower AS timestamptz) + interval '3600 seconds')
+      CAST(:published AS timestamptz),CAST(:lower AS timestamptz) + interval '3600 seconds')
 """
 
 
@@ -194,6 +194,11 @@ class PreviewProducer:
                 # catalog transaction. Preserve both that minute and all existing pointers.
                 FAILURES.labels(self.camera, "write").inc()
                 return False
+            # A slow share can outlive a capture's freshness or the database connection.
+            # Observe the primary once after the bytes are durable and before exposing them.
+            published = (await connection.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            if not self._usable(candidate, published):
+                return False
             for variant, data, width, height in derivatives:
                 await connection.execute(
                     text(INSERT),
@@ -210,6 +215,7 @@ class PreviewProducer:
                         "lower": lower,
                         "upper": upper,
                         "not_before": not_before,
+                        "published": published,
                     },
                 )
         self.generation, self.last = generation, (lower, upper)
