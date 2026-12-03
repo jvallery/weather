@@ -247,7 +247,9 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
 - **Serving.** Two `weather-preview` readers serve delayed previews from separate hosts and
   power circuits. Each queries `public_api.previews` as `weather_api` and mounts only
   the read-only `previews/` subdirectory at `/previews`. A rolling update replaces one
-  reader at a time. Both use the same catalog eligibility checks. IngressRoute `weather` sends
+  reader at a time. The new reader must stay Ready for 10 seconds before the next replacement.
+  A terminating reader serves for 10 seconds while ingress withdraws its endpoint.
+  Both use the same catalog eligibility checks. IngressRoute `weather` sends
   `/api/v1/cameras/<camera>/preview` and `/media/previews/` to it (priority 110). Bytes reuse
   `origin.py`: every denial is the identical 404, responses are `no-store`, no 304.
   `api` has no NFS volume and never imports the preview routes, so a NAS outage cannot touch

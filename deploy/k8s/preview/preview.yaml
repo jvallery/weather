@@ -13,6 +13,8 @@ metadata:
 spec:
   # Both readers open eligible derivatives read-only from the shared volume.
   replicas: 2
+  # Let the ingress see the new Ready endpoint before replacing the next reader.
+  minReadySeconds: 10
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -111,6 +113,11 @@ spec:
             path: /healthz
             port: http
           periodSeconds: 20
+        # Continue serving in-flight and briefly stale routes as the terminating endpoint is withdrawn.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 10
         volumeMounts:
         - name: tmp
           mountPath: /tmp
