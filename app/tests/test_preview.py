@@ -404,6 +404,32 @@ def test_bytes_get_head_range_and_validators_are_authorized_each_time(harness: H
     assert harness.metrics.violations.labels("media")._value.get() >= 6
 
 
+def test_preview_generation_directory_reads_both_sizes_and_rejects_links(harness: Harness) -> None:
+    rows = harness.publish()
+    camera = harness.root / "skycam_east"
+    generation = camera / str(rows["large"].generation)
+    generation.mkdir()
+    moved = []
+    for row in rows.values():
+        source = harness.root / row.path.removeprefix("previews/")
+        source.rename(generation / f"{row.variant}.jpg")
+        moved.append(replace(row, path=row.path.replace(f"-{row.variant}", f"/{row.variant}")))
+    harness.source.rows = moved
+    harness.source.now = moved[0].timing.first_published_at
+    assert harness.pointer()["state"] == "fresh"
+    for row in moved:
+        reply = harness.client.get(f"/media/previews/{row.id}")
+        assert reply.status_code == 200
+        assert hashlib.sha256(reply.content).hexdigest() == row.sha256
+
+    # A database-authorized name alone cannot make a linked directory readable.
+    other = harness.root / "other"
+    generation.rename(other)
+    generation.symlink_to(other, target_is_directory=True)
+    assert harness.pointer()["reason"] == "media_unavailable"
+    assert harness.client.get(f"/media/previews/{moved[0].id}").status_code == 404
+
+
 def test_missing_or_changed_file_is_unavailable_and_its_bytes_the_identical_404(
     harness: Harness,
 ) -> None:

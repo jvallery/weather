@@ -28,9 +28,10 @@ import stat
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -58,7 +59,9 @@ from . import policy
 
 LOG = logging.getLogger("weather.preview")
 CAMERAS = ("skycam_east", "skycam_west", "frontyard_1")
-PATH = re.compile(r"previews/(skycam_east|skycam_west|frontyard_1)/[0-9]{1,16}-(large|small)\.jpg")
+PATH = re.compile(
+    r"previews/(skycam_east|skycam_west|frontyard_1)/[0-9]{1,16}[-/](large|small)\.jpg"
+)
 MAX_BYTES = 2 * 1024 * 1024
 READ_SECONDS = 2.0
 # One Now page reads 3 cameras x 2 sizes at once, plus the image fetches.
@@ -191,7 +194,7 @@ class Files:
         self._executor = ThreadPoolExecutor(max_workers=readers, thread_name_prefix="preview")
         self._busy = 0
         self._lock = threading.Lock()
-        self._read = read or _read_file
+        self._read = read or partial(_read_file, root=root)
 
     async def read(self, path: str, size: int, sha256: str) -> bytes | None:
         """The verified bytes; None for a missing or different file; Unavailable on a stall."""
@@ -240,18 +243,29 @@ class Files:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
 
-def _read_file(path: Path, size: int) -> bytes | None:
+def _read_file(path: Path, size: int, *, root: Path | None = None) -> bytes | None:
+    # Walk from the mount with openat. A generation or camera directory must not redirect a
+    # reader outside the authorized derivative tree between validation and opening the file.
+    base = root if root is not None else path.parent
+    parts = path.relative_to(base).parts
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with ExitStack() as opened:
+            parent = os.open(base, directory_flags)
+            opened.callback(os.close, parent)
+            for part in parts[:-1]:
+                parent = os.open(part, directory_flags, dir_fd=parent)
+                opened.callback(os.close, parent)
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                    return None
+                data = handle.read(size + 1)
     except OSError as error:
         if error.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
             return None
         raise
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-            return None
-        data = handle.read(size + 1)
     return data if len(data) == size else None
 
 

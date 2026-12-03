@@ -907,13 +907,12 @@ camera_preview = Table(
         name="image",
     ),
     CheckConstraint(
-        "path = 'previews/' || camera_id || '/' || generation || '-' || variant || '.jpg'",
+        "path IN ('previews/' || camera_id || '/' || generation || '-' || variant || '.jpg', "
+        "'previews/' || camera_id || '/' || generation || '/' || variant || '.jpg')",
         name="path",
     ),
     CheckConstraint("captured_lower <= captured_upper", name="capture"),
-    CheckConstraint(
-        "public_not_before >= captured_upper + interval '630 seconds'", name="embargo"
-    ),
+    CheckConstraint("public_not_before >= captured_upper + interval '630 seconds'", name="embargo"),
     CheckConstraint(
         "first_published_at >= public_not_before AND first_published_at < expires_at",
         name="published",
@@ -1235,9 +1234,7 @@ Table(
     Column("media_sha256", String(64)),
     Column("evidence_hash", String(64)),
     Column("public_tags", _tags, nullable=False, server_default=text("'{}'::character varying[]")),
-    Column(
-        "private_tags", _tags, nullable=False, server_default=text("'{}'::character varying[]")
-    ),
+    Column("private_tags", _tags, nullable=False, server_default=text("'{}'::character varying[]")),
     Column("favorite", Boolean, nullable=False, server_default=text("false")),
     Column("note", Text),
     Column("event_revision", Integer),
@@ -1276,9 +1273,7 @@ editorial_audit = Table(
         ondelete="RESTRICT",
     ),
 )
-Index(
-    "ix_editorial_audit_subject_id", editorial_audit.c.subject_id, editorial_audit.c.recorded_at
-)
+Index("ix_editorial_audit_subject_id", editorial_audit.c.subject_id, editorial_audit.c.recorded_at)
 # 0014_editorial_poster (#78): each publication of a human poster choice, by video revision.
 Table(
     "editorial_poster_applied",
