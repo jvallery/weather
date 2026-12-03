@@ -80,6 +80,7 @@ jobs:
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: application
+      runner: weather-ci-aggregate
       run: bash scripts/ci-require-success.sh checks=${{ needs.application-checks.result }} unit=${{ (needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') && 'not-impacted' || needs.application-unit.result }} integration=${{ needs.changes.outputs.code == 'false' && 'not-impacted' || needs.application-integration.result }}
       timeout-minutes: 5
 
@@ -104,6 +105,7 @@ jobs:
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: browser
+      runner: weather-ci-aggregate
       run: bash scripts/ci-require-success.sh browser-engines=${{ needs.browser-engine.result }}
       timeout-minutes: 5
       skip: ${{ needs.changes.outputs.code == 'false' }}
