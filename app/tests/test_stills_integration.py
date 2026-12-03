@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from weather.db.days import ensure_days
 from weather.db.models import metadata
 from weather.media.catalog import CatalogResolver
-from weather.pipeline import schedule, synthetic
+from weather.pipeline import metrics, schedule, synthetic
 from weather.pipeline.hourly import EXPIRY, HourlyArchive
 from weather.pipeline.intake import ChunkIndex, Expected
 from weather.pipeline.output_grant import CameraOutputGrant
@@ -866,8 +866,12 @@ def test_partitioned_hourly_writer_cannot_replace_the_recovery_selection(
             monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_OWNER", "recovery")
             monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_EPOCH", "1")
             recovery = archive_for(worker, Publisher(worker, buckets), tmp_path, camera)
+            selected = metrics.STILL_SLOTS.labels(camera, choice.state)
+            missing = metrics.STILL_SLOTS.labels(camera, "missing")
+            selected_before, missing_before = selected._value.get(), missing._value.get()
             await recovery.archive(slot, choice, now)
             await recovery.archive(slot, choice, now)  # retry of the acknowledged selection
+            assert selected._value.get() - selected_before == 1
             resume.set()
             with pytest.raises(DBAPIError) as stale:
                 await task
@@ -878,6 +882,7 @@ def test_partitioned_hourly_writer_cannot_replace_the_recovery_selection(
             # A late automatic negative decision at the current epoch also cannot retire a
             # completed slot; explicit operator corrections still use catalog.record.
             await recovery.archive(slot, Choice("missing", "selection_expired", None, None, 0), now)
+            assert missing._value.get() == missing_before
             (active,) = await rows(admin, "SELECT * FROM weather.archival_still")
             assert active.active and active.revision == 1 and active.retired_at is None
             async with worker.begin() as unmodified:

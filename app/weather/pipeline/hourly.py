@@ -139,7 +139,6 @@ class HourlyArchive:
             # Failed or unprocessed for the whole lookback: never silently dropped.
             expired = Choice("missing", "selection_expired", None, None, 0)
             await self._missing(slot_for(slot), expired)
-            metrics.STILL_SLOTS.labels(self.camera, "missing").inc()
         slots = sorted(recent)
         pending = [slot for slot in slots if slot not in done]
         # Keep backoff for recent pending slots and for backlog slots (older than the lookback).
@@ -190,7 +189,6 @@ class HourlyArchive:
                     continue
                 unbound = Choice("missing", "no_segment", None, None, 0)
                 await self._missing(slot_for(slot), unbound)
-                metrics.STILL_SLOTS.labels(self.camera, "missing").inc()
         BACKLOG.labels(self.camera).set(len(redo))
         waiting_set = set(redo)
         self.backoff = {
@@ -210,7 +208,6 @@ class HourlyArchive:
             choice = await asyncio.to_thread(self.select, slot)
             stage = "archive"
             await self.archive(slot_for(slot), choice, now)
-            metrics.STILL_SLOTS.labels(self.camera, choice.state).inc()
             self.backoff.pop(slot, None)
         except Exception as error:
             stage = "bind" if isinstance(error, Unbound) else stage
@@ -220,16 +217,24 @@ class HourlyArchive:
             delay = min(MAX_BACKOFF, LOOP_SECONDS * 2 ** min(failures - 1, 10))
             self.backoff[slot] = (failures, now + timedelta(seconds=delay))
 
-    async def _pending(self, connection: AsyncConnection, slot: HourSlot) -> bool:
+    async def _pending(
+        self, connection: AsyncConnection, slot: HourSlot, *, correct_expiry: bool = True
+    ) -> bool:
         # A separate producer may have finished this slot after step() read the queue.
         await self.grant.guard(connection)
         await catalog.lock(connection, self.camera, slot)
+        if not correct_expiry:
+            return not await catalog.selected(connection, self.camera, slot.start, slot.start)
         return slot.start in await catalog.reselectable(connection, self.camera, [slot.start])
 
     async def _missing(self, slot: HourSlot, choice: Choice) -> None:
         async with self.engine.begin() as connection:
-            if await self._pending(connection, slot):
-                await catalog.record(connection, camera=self.camera, slot=slot, choice=choice)
+            if not await self._pending(
+                connection, slot, correct_expiry=choice.reason != "selection_expired"
+            ):
+                return
+            await catalog.record(connection, camera=self.camera, slot=slot, choice=choice)
+        metrics.STILL_SLOTS.labels(self.camera, choice.state).inc()
 
     async def archive(self, slot: HourSlot, choice: Choice, now: datetime) -> None:
         winner = choice.winner
@@ -327,3 +332,4 @@ class HourlyArchive:
                 await self._missing(slot, withdrawn)
                 return
         metrics.STILL_ARCHIVED.labels(self.camera).inc()
+        metrics.STILL_SLOTS.labels(self.camera, choice.state).inc()
