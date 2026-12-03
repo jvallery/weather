@@ -57,7 +57,6 @@ JOB_PREFIX = "weather-pg-restore-drill-"
 # The run id, a label value on the copy.
 OPERATION = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?")
 HEALTHY = "Cluster in healthy state"
-VECTOR_VERSION = "0.8.6"
 LAST_XACT = re.compile(
     r"last completed transaction was at log time "
     r"([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+(?:[+-][0-9:]+)?)"
@@ -200,6 +199,9 @@ async def counts(dsn: dict, cutoff: dt.datetime) -> dict:
         found["in_recovery"] = await conn.fetchval("SELECT pg_is_in_recovery()")
         found["vector"] = await conn.fetchval(
             "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+        )
+        found["vector_default"] = await conn.fetchval(
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
         )
         found["newest_rapid_wind"] = await conn.fetchval(
             "SELECT max(inserted_at) FROM public_api.rapid_wind"
@@ -350,12 +352,17 @@ class Drill:
             self.receipt["rows_match"] = not problems
             self.receipt["copy_in_recovery"] = copy["in_recovery"]
             self.receipt["vector"] = copy["vector"]
+            self.receipt["vector_default"] = copy["vector_default"]
+            vector_matches = bool(copy["vector_default"]) and (
+                copy["vector"] == copy["vector_default"]
+            )
+            self.receipt["vector_matches"] = vector_matches
             for problem in problems:
                 log("row_count_mismatch", detail=problem)
             ok = (
                 not problems
                 and not copy["in_recovery"]
-                and copy["vector"] == VECTOR_VERSION
+                and vector_matches
                 and self.receipt["rpo_seconds"] <= self.max_rpo
             )
         except Exception as err:  # report; the Job fails below

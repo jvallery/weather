@@ -257,7 +257,8 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
    the last replayed transaction in the recovery log).
 4. Reads, as `weather_api`, the station view and the `obs_st` and `rapid_wind` rows
    inserted in the day before the restored point (less 10 minutes) on the copy and on a
-   production standby; every count must match. pgvector must be 0.8.6, the copy out of
+   production standby; every count must match. The installed pgvector version must equal
+   the restored image's `pg_available_extensions.default_version` (both must exist), the copy out of
    recovery, and the RPO within 26 h (`recovery.db_offsite_age_target_hours`).
 5. Deletes the copy and waits until its claims are gone. A failed run keeps the copy for
    inspection until the Job's TTL (one day) deletes the Job and, with it, the copy.
@@ -282,6 +283,80 @@ by the custody copy's lag as well.
 
 After a real production recovery, give the recovered cluster a new Barman
 `serverName`. Never point a recovered writer at the source archive prefix.
+
+## pgvector update
+
+An image upgrade supplies new extension files but does not upgrade an existing
+database's SQL objects. The restore drill reports `vector` (installed),
+`vector_default` (available) and `vector_matches`; it fails on missing or unequal
+versions without altering the restored database. See PostgreSQL's
+[ALTER EXTENSION documentation](https://www.postgresql.org/docs/16/sql-alterextension.html)
+and the [pgvector upgrade instructions](https://github.com/pgvector/pgvector#upgrading).
+
+1. Check the current primary, healthy replicas and WAL archiving. Take a uniquely
+   named on-demand Backup using the configured plugin, wait for `completed`, and
+   record its name, backup ID and start/stop times in the issue. Confirm its base
+   backup and the required WAL are available in the recovery source. A successful
+   backup status alone is not a restore test. Do not overlap a database rollout,
+   migration, another restore drill or a worker-loss exercise.
+2. Rehearse on a disposable restored copy using the same PostgreSQL image. With
+   no existing drill copy, `scripts/restore-drill.sh plan` renders the existing
+   isolated, one-instance copy template for a manual rehearsal. Check namespace
+   quota, worker fit and storage capacity before creating it. Record the copy's
+   UID, backup ID and recovered point, and prove its recovery state and the same
+   row-count comparisons as the regular drill. The read-only restore credentials
+   stay in the namespace. Never restore over production.
+3. On that copy, compare installed and available versions, verify the update path
+   exists in `pg_extension_update_paths('vector')`, and run the transaction below
+   first with `ROLLBACK` replacing `COMMIT`. Confirm the original version returns.
+   Then repeat with `COMMIT` and check vector operators, a temporary vector-table
+   insert, and the application's search SQL. No production rows need to be written
+   for this rehearsal. Keep the original backup and WAL as the post-commit recovery
+   point; pgvector has no supported downgrade script. Delete only the rehearsal
+   copy after recording the result and confirming the source backup is retained.
+4. Immediately before production, refresh the backup if necessary, reconfirm
+   archiving and the primary, and record the pre-update UTC time. Run on that
+   primary in database `weather` as the extension owner or a local superuser,
+   using `psql -X -v ON_ERROR_STOP=1`. The guard below makes a missing or mismatched
+   version an error, so the connection exits without committing it:
+
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '5s';
+   SET LOCAL statement_timeout = '60s';
+   ALTER EXTENSION vector UPDATE;
+   DO $$
+   DECLARE
+     installed text;
+     available text;
+   BEGIN
+     SELECT extversion INTO installed FROM pg_extension WHERE extname = 'vector';
+     SELECT default_version INTO available FROM pg_available_extensions WHERE name = 'vector';
+     IF installed IS NULL OR available IS NULL OR installed IS DISTINCT FROM available THEN
+       RAISE EXCEPTION 'vector version does not match the image';
+     END IF;
+   END $$;
+   SELECT extversion FROM pg_extension WHERE extname = 'vector';
+   COMMIT;
+   ```
+
+   Record the successful commit's UTC time. No cluster hibernation or image roll
+   is required; lock acquisition and the update are bounded by the timeouts above.
+   On an error, leave the transaction aborted and investigate before retrying.
+5. Verify installed equals available on the primary and replicas, synchronous
+   replication and archiving, `/api/healthz`, and a public search with results
+   (see [search checks](search.md#checks), with a current data window). Confirm
+   embedding writes remain healthy. Take a post-update backup, wait until the
+   off-site source includes the committed update, then run the regular on-demand
+   restore drill. Its receipt must show matching updated versions and row counts,
+   and successful cleanup. Remove the completed drill Job after recording its
+   receipt. Keep the issue open until these checks pass.
+
+Before commit, `ROLLBACK` is the recovery path. After commit, reverting the drill
+code or image does not undo the extension update: restore a **new** cluster from
+the recorded pre-update backup to a point before the transaction, verify it and
+cut clients over using the recovery runbook. Preserve the original cluster and
+all data, and account for writes after that restore point before any cutover.
 
 ## Schema, migrations and durable work
 
