@@ -327,7 +327,6 @@ def test_baseline_head_roles_and_least_privilege() -> None:
                         assert not await table(role, relation, "SELECT")
                 assert await table("weather_api", "public_api.keograms", "SELECT")
                 assert not await table("weather_worker", "public_api.keograms", "SELECT")
-
                 # AI descriptions (#23): the worker writes; only the filtered view is public, and
                 # raw model replies are deletable diagnostics no other role can read.
                 async def column(name: str, privilege: str) -> bool:
@@ -598,8 +597,7 @@ def test_unknown_outbox_topic_quarantines_only_its_row() -> None:
                 # A young unknown row waits for a newer scheduler; the known row behind it routes.
                 assert await dispatch(connection, registry) == 1
                 assert await scalar(
-                    connection,
-                    "SELECT dispatched_at IS NULL FROM weather.outbox WHERE id=:id",
+                    connection, "SELECT dispatched_at IS NULL FROM weather.outbox WHERE id=:id",
                     id=unknown,
                 )
                 await connection.execute(
