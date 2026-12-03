@@ -907,7 +907,8 @@ camera_preview = Table(
         name="image",
     ),
     CheckConstraint(
-        "path = 'previews/' || camera_id || '/' || generation || '-' || variant || '.jpg'",
+        "path IN ('previews/' || camera_id || '/' || generation || '-' || variant || '.jpg', "
+        "'previews/' || camera_id || '/' || generation || '/' || variant || '.jpg')",
         name="path",
     ),
     CheckConstraint("captured_lower <= captured_upper", name="capture"),

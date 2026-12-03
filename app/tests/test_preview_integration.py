@@ -96,7 +96,11 @@ def test_checks_view_clock_and_grants() -> None:
         admin, api = engine(), engine("weather_api")
         try:
             async with admin.begin() as connection:
-                visible = (await connection.execute(text(INSERT), row(1))).scalar_one()
+                bundle = {**row(1), "path": "previews/skycam_east/1/large.jpg"}
+                visible = (await connection.execute(text(INSERT), bundle)).scalar_one()
+                await rejects(
+                    connection, {**row(4), "path": "previews/skycam_east/5/large.jpg"}, "23514"
+                )
                 # Eligible one second from now by the database clock.
                 embargoed = (await connection.execute(text(INSERT), row(2, age=630))).scalar_one()
                 expired = (await connection.execute(text(INSERT), row(3, age=3601))).scalar_one()
