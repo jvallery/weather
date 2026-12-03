@@ -43,6 +43,7 @@ from .hourly import HourlyArchive
 from .intake import ChunkIndex, Expected, utc
 from .keogram import Region, load_regions
 from .keogram_publish import Keograms
+from .output_grant import CameraOutputGrant
 from .poster import Posters
 from .recipe import (
     CAMERAS,
@@ -558,9 +559,26 @@ class Worker:
         await asyncio.gather(*self.finalizing.values(), return_exceptions=True)
 
 
-async def main_async(config: PipelineConfig) -> None:
-    recipe = replace(config.recipe, encoder=await asyncio.to_thread(ffmpeg.version))
-    config = replace(config, recipe=recipe)
+async def _archive_hours(hourly: HourlyArchive, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            await hourly.step(datetime.now(UTC))
+        except Exception as error:
+            metrics.STILL_FAILURES.labels(hourly.camera, "loop").inc()
+            LOG.error("Hourly loop failed (%s, %s)", hourly.camera, type(error).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), LOOP_SECONDS)
+        except TimeoutError:
+            pass
+
+
+async def main_async(config: PipelineConfig, *, outputs_only: bool = False) -> None:
+    grant = CameraOutputGrant.from_environment(config.camera)
+    if grant.owner != ("recovery" if outputs_only else "ordinary"):
+        raise ValueError("Camera output grant does not match the selected pipeline mode")
+    if not outputs_only:
+        recipe = replace(config.recipe, encoder=await asyncio.to_thread(ffmpeg.version))
+        config = replace(config, recipe=recipe)
     engine = create_database_engine()
     store = ObjectStore.from_environment(MEDIA_BUCKET)
     # The pipeline holds the only originals key (#38); no other identity can read the bucket.
@@ -571,6 +589,23 @@ async def main_async(config: PipelineConfig) -> None:
         loop.add_signal_handler(sig, stop.set)
     try:
         await wait_for_database(engine)
+        async with engine.begin() as connection:
+            await grant.guard(connection)
+        publisher = Publisher(engine, {MEDIA_BUCKET: store, ORIGINALS_BUCKET: originals})
+        previews = PreviewProducer(
+            config.staging, config.expected, engine, skew=timedelta(seconds=config.skew_seconds)
+        )
+        if outputs_only:
+            hourly = HourlyArchive(
+                config.camera,
+                engine,
+                publisher,
+                ChunkIndex(config.staging, config.expected),
+                config.expected,
+                config.chunk_seconds,
+            )
+            await asyncio.gather(previews.run(stop), _archive_hours(hourly, stop))
+            return
         cleanup = Cleanup(
             config.camera,
             config.staging,
@@ -592,7 +627,7 @@ async def main_async(config: PipelineConfig) -> None:
         worker = Worker(
             config,
             engine,
-            Publisher(engine, {MEDIA_BUCKET: store, ORIGINALS_BUCKET: originals}),
+            publisher,
             AggregateWeather(engine),
             archive_hours=True,
             housekeeping=housekeeping,
@@ -600,9 +635,6 @@ async def main_async(config: PipelineConfig) -> None:
         )
         # Previews (#39) and staging cleanup with the pressure level (#19) run beside the
         # renderer, so a long finalize never stalls them.
-        previews = PreviewProducer(
-            config.staging, config.expected, engine, skew=timedelta(seconds=config.skew_seconds)
-        )
         await asyncio.gather(
             worker.run(stop), previews.run(stop), housekeeping.run(stop, LOOP_SECONDS)
         )
@@ -612,13 +644,14 @@ async def main_async(config: PipelineConfig) -> None:
         await engine.dispose()
 
 
-def run(camera: str) -> None:
+def run(camera: str, *, outputs_only: bool = False) -> None:
     configure("pipeline")
     try:
         config = PipelineConfig.from_environment(camera)
         start_http_server(config.metrics_port)
-        metrics.zero_pipeline(config.camera)
-        asyncio.run(main_async(config))
+        if not outputs_only:
+            metrics.zero_pipeline(config.camera)
+        asyncio.run(main_async(config, outputs_only=outputs_only))
     except Exception as error:
         LOG.error("Pipeline startup failed (%s)", type(error).__name__)
         raise SystemExit(2) from None

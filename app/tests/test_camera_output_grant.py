@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MIT
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from weather.pipeline.output_grant import CameraOutputGrant
 
@@ -38,3 +41,44 @@ def test_partial_or_invalid_grant_fails_closed(
             monkeypatch.setenv(key, value)
     with pytest.raises(ValueError, match="owner and epoch"):
         CameraOutputGrant.from_environment("skycam_east")
+
+
+def test_helper_starts_only_preview_and_archive_with_a_matching_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from weather.pipeline import worker
+
+    config = worker.PipelineConfig.from_environment("skycam_east", {})
+    db = MagicMock()
+    db.dispose = AsyncMock()
+    connection = db.begin.return_value.__aenter__.return_value
+    store = MagicMock()
+    store.aclose = AsyncMock()
+    preview = MagicMock()
+    preview.run = AsyncMock()
+    hours = AsyncMock()
+    for name in ("Cleanup", "Worker", "Housekeeping"):
+        monkeypatch.setattr(worker, name, MagicMock(side_effect=AssertionError(name)))
+    monkeypatch.setattr(worker, "create_database_engine", lambda: db)
+    monkeypatch.setattr(worker, "wait_for_database", AsyncMock())
+    monkeypatch.setattr(worker.ObjectStore, "from_environment", lambda _: store)
+    monkeypatch.setattr(worker, "PreviewProducer", lambda *args, **kwargs: preview)
+    monkeypatch.setattr(worker, "_archive_hours", hours)
+    monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_OWNER", "recovery")
+    monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_EPOCH", "1")
+    with pytest.raises(ValueError, match="selected pipeline mode"):
+        asyncio.run(worker.main_async(config))
+    asyncio.run(worker.main_async(config, outputs_only=True))
+    connection.execute.assert_awaited_once()
+    assert connection.execute.await_args.args[1] == {
+        "camera": "skycam_east",
+        "owner": "recovery",
+        "epoch": 1,
+    }
+    preview.run.assert_awaited_once()
+    hours.assert_awaited_once()
+    assert hours.await_args.args[0].camera == "skycam_east"
+    monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_OWNER", "ordinary")
+    monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_EPOCH", "2")
+    with pytest.raises(ValueError, match="selected pipeline mode"):
+        asyncio.run(worker.main_async(config, outputs_only=True))

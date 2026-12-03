@@ -13,10 +13,9 @@ frame's, is never published: a frozen or cached camera's old picture would other
 request-time lower bound every minute and never age out.
 
 A generation is the producer's UTC minute, so a camera gets at most one per minute. Its
-derivatives are written tmp -> fsync -> rename under `previews/<camera>/<generation>-<variant>
-.jpg`, then both pointer rows commit in one transaction with one `first_published_at`, the
-database clock at the transaction's start; the CHECKs refuse a row the database clock does
-not yet consider eligible.
+two derivatives are installed as one immutable directory under `previews/<camera>/<generation>/`
+after asserting the configured database grant. Both pointer rows share one `first_published_at`
+from the database clock at transaction start. The CHECKs reject an ineligible row.
 Rows past `expires_at` are deleted and files are removed about an hour after their generation.
 """
 
@@ -24,20 +23,18 @@ import asyncio
 import hashlib
 import logging
 import os
-import re
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from prometheus_client import Counter, Gauge
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from weather.pipeline.intake import Candidate, Expected, hour_name, parse_chunk, read_frame, utc
-from weather.pipeline.render import durable_write
+from weather.pipeline.output_grant import CameraOutputGrant
 
-from . import policy
+from . import bundles, policy
 from .jpeg import derive
 
 LOG = logging.getLogger("weather.preview")
@@ -47,11 +44,6 @@ LOOKBACK = policy.STALE + timedelta(minutes=5)
 # Once a chunk has yielded an eligible frame, look at this many older chunks for a newer one
 # (two writer incarnations can seal out of order), then stop.
 EXTRA_CHUNKS = 2
-FILE = re.compile(r"(\d{1,16})-(large|small)\.jpg")
-# Files outlive their rows: removed an hour after the generation plus this grace.
-FILE_GRACE = timedelta(minutes=5)
-TMP_GRACE = 300
-
 GENERATIONS = Counter(
     "weather_preview_generations_total", "Preview generations published", ["camera"]
 )
@@ -72,7 +64,6 @@ INSERT = """
     VALUES (:camera,:generation,:variant,:width,:height,:bytes,:sha256,:source,:path,
       CAST(:lower AS timestamptz),CAST(:upper AS timestamptz),CAST(:not_before AS timestamptz),
       now(),CAST(:lower AS timestamptz) + interval '3600 seconds')
-    ON CONFLICT (camera_id,generation,variant) DO NOTHING
 """
 
 
@@ -93,6 +84,7 @@ class PreviewProducer:
         if skew < policy.DEFAULT_SKEW:
             raise ValueError("Preview skew margin is below the database floor")
         self.camera = expected.camera
+        self.grant = CameraOutputGrant.from_environment(self.camera)
         self.expected, self.engine, self.skew, self.clock = expected, engine, skew, clock
         self.sealed = staging / "sealed" / self.camera
         self.directory = staging / "previews" / self.camera
@@ -160,43 +152,24 @@ class PreviewProducer:
         self.cache = {path: value for path, value in self.cache.items() if path in listed}
         return best
 
-    def write(self, generation: int, candidate: Candidate) -> list[tuple[str, bytes, int, int]]:
-        derivatives = derive(read_frame(candidate))
-        self.directory.mkdir(parents=True, exist_ok=True)
-        for variant, data, _, _ in derivatives:
-            durable_write(self.directory / f"{generation}-{variant}.jpg", data)
-        return derivatives
+    async def _lock(self, connection: AsyncConnection) -> None:
+        await self.grant.guard(connection)
+        await connection.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:camera, 39))"),
+            {"camera": self.camera},
+        )
 
-    def clean_files(self, now: datetime) -> None:
-        try:
-            scanned = list(os.scandir(self.directory))
-        except FileNotFoundError:
-            return
-        horizon = now - policy.RETENTION - FILE_GRACE
-        for entry in scanned:
-            match = FILE.fullmatch(entry.name)
-            if match is not None:
-                if datetime.fromtimestamp(int(match[1]) * 60, UTC) < horizon:
-                    os.unlink(entry.path)
-            elif entry.name.startswith(".tmp-"):
-                # Only this producer writes here; a tmp file this old is from a killed write.
-                if entry.stat(follow_symlinks=False).st_mtime < time.time() - TMP_GRACE:
-                    os.unlink(entry.path)
-
-    # ---- one tick -----------------------------------------------------------------------------
-
-    async def _load(self) -> None:
-        async with self.engine.connect() as connection:
-            row = (
-                await connection.execute(
-                    text(
-                        "SELECT generation,captured_lower,captured_upper,source_sha256 "
-                        "FROM weather.camera_preview WHERE camera_id=:camera "
-                        "ORDER BY generation DESC LIMIT 1"
-                    ),
-                    {"camera": self.camera},
-                )
-            ).first()
+    async def _load(self, connection: AsyncConnection) -> None:
+        row = (
+            await connection.execute(
+                text(
+                    "SELECT generation,captured_lower,captured_upper,source_sha256 "
+                    "FROM weather.camera_preview WHERE camera_id=:camera "
+                    "ORDER BY generation DESC LIMIT 1"
+                ),
+                {"camera": self.camera},
+            )
+        ).first()
         if row is not None:
             self.generation = int(row.generation)
             self.last = (row.captured_lower, row.captured_upper)
@@ -204,12 +177,23 @@ class PreviewProducer:
         self.loaded = True
 
     async def _commit(
-        self, generation: int, candidate: Candidate, derivatives: list[tuple[str, bytes, int, int]]
-    ) -> None:
+        self, generation: int, candidate: Candidate, derivatives: list[bundles.Derivative]
+    ) -> bool:
         assert candidate.lower is not None and candidate.upper is not None
         lower, upper = utc(candidate.lower), utc(candidate.upper)
         not_before = upper + policy.MIN_DELAY + self.skew
         async with self.engine.begin() as connection:
+            await self._lock(connection)
+            await self._load(connection)
+            if generation <= self.generation or not self._usable(candidate, self.clock()):
+                return False
+            if not await asyncio.to_thread(
+                bundles.install, self.directory, generation, derivatives
+            ):
+                # An older disconnected writer installed different bytes before losing its
+                # catalog transaction. Preserve both that minute and all existing pointers.
+                FAILURES.labels(self.camera, "write").inc()
+                return False
             for variant, data, width, height in derivatives:
                 await connection.execute(
                     text(INSERT),
@@ -222,7 +206,7 @@ class PreviewProducer:
                         "bytes": len(data),
                         "sha256": hashlib.sha256(data).hexdigest(),
                         "source": candidate.sha256,
-                        "path": f"previews/{self.camera}/{generation}-{variant}.jpg",
+                        "path": f"previews/{self.camera}/{generation}/{variant}.jpg",
                         "lower": lower,
                         "upper": upper,
                         "not_before": not_before,
@@ -230,6 +214,7 @@ class PreviewProducer:
                 )
         self.generation, self.last = generation, (lower, upper)
         self.last_source = candidate.sha256
+        return True
 
     async def step(self) -> bool:
         """Publish at most one generation; True when one was committed."""
@@ -239,17 +224,18 @@ class PreviewProducer:
         published = False
         try:
             if not self.loaded:
-                await self._load()
+                async with self.engine.connect() as connection:
+                    await self._load(connection)
             if generation > self.generation:
                 stage = "scan"
                 candidate = await asyncio.to_thread(self.select, now)
                 if candidate is not None:
                     stage = "derive"
-                    derivatives = await asyncio.to_thread(self.write, generation, candidate)
+                    derivatives = await asyncio.to_thread(lambda: derive(read_frame(candidate)))
                     stage = "catalog"
-                    await self._commit(generation, candidate, derivatives)
-                    GENERATIONS.labels(self.camera).inc()
-                    published = True
+                    published = await self._commit(generation, candidate, derivatives)
+                    if published:
+                        GENERATIONS.labels(self.camera).inc()
         except Exception as error:
             FAILURES.labels(self.camera, stage).inc()
             # Never log paths, payloads or driver errors.
@@ -261,12 +247,14 @@ class PreviewProducer:
             AGE.labels(self.camera).set((now - self.last[0]).total_seconds())
         if generation > self.cleaned:
             self.cleaned = generation
-            await self._cleanup(now)
+            await self._cleanup()
         return published
 
-    async def _cleanup(self, now: datetime) -> None:
+    async def _cleanup(self) -> None:
         try:
             async with self.engine.begin() as connection:
+                await self._lock(connection)
+                now = (await connection.execute(text("SELECT clock_timestamp()"))).scalar_one()
                 await connection.execute(
                     text(
                         "DELETE FROM weather.camera_preview "
@@ -274,7 +262,7 @@ class PreviewProducer:
                     ),
                     {"camera": self.camera},
                 )
-            await asyncio.to_thread(self.clean_files, now)
+                await asyncio.to_thread(bundles.clean, self.directory, now)
         except Exception as error:
             FAILURES.labels(self.camera, "cleanup").inc()
             LOG.error("Preview cleanup failed (%s, %s)", self.camera, type(error).__name__)

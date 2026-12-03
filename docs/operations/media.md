@@ -228,6 +228,54 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 | GET and HEAD 503 | `weather-pg` unreachable or slow | `kubectl cnpg status weather-pg -n weather` |
 | 404 for a listed asset | Embargo not yet over, or withdrawn | Compare `public_not_before` and `withdrawn` in `weather.media_asset` |
 
+## Camera publication ownership
+
+The regular `weather pipeline run --camera <id>` includes the renderer, staging cleanup,
+delayed previews and hourly stills. The separate `weather pipeline camera-outputs --camera <id>`
+command runs the existing preview and hourly archive producers only. Give that process the
+camera's sealed input read-only, its own per-camera preview output read-write, and the same
+capture settings, archive access and worker database role used for those two products. It
+does not collect frames, render, advance release points or remove sealed input. Its preview
+cleanup expires only derivative rows and bytes. Accumulating sealed data still needs free
+space until the ordinary renderer completes. This release defines no recovery workload or
+automatic takeover.
+
+Migration `0020_camera_output_grant` gives each camera an owner and a monotonically increasing
+epoch. At first use, ordinary writers use `ordinary` at epoch zero. Later starts require both
+`WEATHER_CAMERA_OUTPUT_OWNER` and `WEATHER_CAMERA_OUTPUT_EPOCH`. The process captures these
+values at startup. Each transaction that publishes a preview or selects, revises or marks a
+still missing must bind its grant on the primary. A stale claim fails with SQLSTATE `WX001`.
+Read-only preview serving, privacy withdrawals and the normal object reconciler retain their
+existing roles.
+
+Before a transfer, verify the authoritative writable database, both compatible preview readers,
+and the upgraded ordinary writer. Allow every legacy flat-path preview URL to reach expiry.
+Record the existing grant and last visible capture bounds, preview hashes, and active hourly
+selection before switching. Confirm sealed input, same capture geometry/cadence, archive
+access, capacity and the available staging runway on the receiving worker.
+
+1. A confirmed process exit is a clean stop. An unreachable host, missing heartbeat or removed
+   Pod object is ambiguous. The database grant must transfer in either case. If an outgoing
+   transaction still holds the row, the transfer waits. Use a bounded transaction lock timeout,
+   abort on timeout, and establish the fate of the old database session before proceeding.
+2. In one transaction as the database owner, call
+   `weather.transfer_camera_output(camera, expected_owner, expected_epoch, 'recovery')`.
+   Commit and read the authoritative row back. Start the recovery process with that exact epoch.
+   An ambiguous commit requires a fresh read of the row. The worker role cannot grant itself a
+   new epoch. Returning ordinary processes keep their old claim.
+3. Verify both preview sizes against their immutable bytes, capture bounds and embargo. Verify
+   one active hourly selection, its original hash in the private archive and readable public
+   derivatives. Monitor freshness, pinned sealed input and staging space until rendering resumes.
+4. To return, stop the recovery process, compare-and-swap its exact grant to `ordinary`, commit,
+   verify the new epoch and start the ordinary pipeline with it. Check recent generations,
+   the hourly catalog, the existing renderer release point and real render progress. Repeat the
+   product checks. Every later return or rollback takes another epoch.
+
+A database restore can restore an earlier grant. After a restore or primary fork, first
+establish which database is authoritative and positively stop or isolate previous writers and
+their sessions. Reconcile output pointers and immutable bytes there before another grant or
+process start. Keep readers that understand generation directories until their last row expires.
+
 ## Previews
 
 Delayed current previews (#39), [policy](../contracts/preview-policy-contract.md). Not in
@@ -240,8 +288,11 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
   whose `capture_upper_bound + 600 s + skew_margin` has passed, if it is newer than the last
   one. Repeats of the same camera bytes (`duplicate_hash`, or the last published source hash)
   are skipped, so a frozen camera's preview goes stale, then `too_old`. Derivatives `large` (≤1280 px) and `small` (≤480 px) are decoded, resized and
-  re-encoded with no EXIF, XMP, GPS, ICC or comment, written tmp → fsync → rename to
-  `previews/<camera>/<generation>-<variant>.jpg`, then both rows commit with
+  re-encoded with no EXIF, XMP, GPS, ICC or comment. The producer writes and fsyncs both
+  sizes in a unique temporary directory, then renames it to `previews/<camera>/<generation>/`.
+  A populated generation is immutable. A retry can reuse a byte-identical pair. If a different
+  pair was installed before a lost catalog transaction, the producer skips that minute and
+  can publish the next eligible one. Both rows commit together with
   `first_published_at` from the database clock. Rows are deleted at `expires_at`
   (capture + 3,600 s), files about 65 minutes after their generation.
 - **Serving.** Two `weather-preview` readers serve delayed previews from separate hosts and
