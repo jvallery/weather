@@ -267,7 +267,12 @@ access, capacity and the available staging runway on the receiving worker.
 3. Verify both preview sizes against their immutable bytes, capture bounds and embargo. Verify
    one active hourly selection, its original hash in the private archive and readable public
    derivatives. Monitor freshness, pinned sealed input and staging space until rendering resumes.
-4. To return, stop the recovery process, compare-and-swap its exact grant to `ordinary`, commit,
+4. Before starting a full ordinary pipeline, verify the previous full renderer and its staging
+   cleanup process have exited, or independently fence their access to those files. The camera
+   output grant covers previews and hourly stills. A renderer already running can still write
+   mezzanine blocks, keograms and release points. If its fate is unknown, continue the
+   lightweight service and track the timelapse deadline while establishing a single renderer.
+   Then stop the recovery process, compare-and-swap its exact grant to `ordinary`, commit,
    verify the new epoch and start the ordinary pipeline with it. Check recent generations,
    the hourly catalog, the existing renderer release point and real render progress. Repeat the
    product checks. Every later return or rollback takes another epoch.
