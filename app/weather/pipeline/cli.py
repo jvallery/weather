@@ -52,6 +52,10 @@ def main(argv: list[str]) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Stream, finalize and publish one camera's segments")
     run.add_argument("--camera", required=True, choices=CAMERAS)
+    outputs = commands.add_parser(
+        "camera-outputs", help="Publish delayed previews and hourly stills"
+    )
+    outputs.add_argument("--camera", required=True, choices=CAMERAS)
     commands.add_parser("bench", help="Synthetic throughput check (in-cluster Job only)")
     abandon = commands.add_parser(
         "abandon",
@@ -65,12 +69,15 @@ def main(argv: list[str]) -> None:
             parser.exit(2, "abandon takes only a segment id and --actor\n")
         _abandon(parser, args.segment, args.actor)
         return
-    if args.command == "run":
+    if args.command in {"run", "camera-outputs"}:
         if rest:
-            parser.exit(2, "run takes only --camera; everything else is mounted configuration\n")
+            parser.exit(2, f"{args.command} takes only --camera and mounted configuration\n")
         from .worker import run as run_worker
 
-        run_worker(args.camera)
+        if args.command == "camera-outputs":
+            run_worker(args.camera, outputs_only=True)
+        else:
+            run_worker(args.camera)
     else:
         from .bench import main as bench
 

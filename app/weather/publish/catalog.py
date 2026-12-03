@@ -314,7 +314,9 @@ async def _asset(
     return cast(UUID, existing.id)
 
 
-async def gate(connection: AsyncConnection, staged: Staged) -> tuple[Current, Committed | None]:
+async def gate(
+    connection: AsyncConnection, staged: Staged, *, resolve_retry: bool = True
+) -> tuple[Current, Committed | None]:
     """Lock the product and check the intent. Returns the committed result of a retry whose
     content is already committed, or raises when the intent can no longer commit."""
     product = staged.product
@@ -365,7 +367,8 @@ async def gate(connection: AsyncConnection, staged: Staged) -> tuple[Current, Co
     if now.revision != staged.expected_revision:
         if _same(now, staged):
             # A retry after an unacknowledged commit: the content is already committed.
-            await _mark_committed(connection, staged.intent_id)
+            if resolve_retry:
+                await _mark_committed(connection, staged.intent_id)
             return now, Committed(
                 now.publication_id,
                 now.revision,

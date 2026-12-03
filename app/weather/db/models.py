@@ -779,6 +779,20 @@ hour_slot = Table(
     Column("fold", SmallInteger, nullable=False),
     UniqueConstraint("starts_at", "local_date"),
 )
+Table(
+    "camera_output_grant",
+    metadata,
+    Column("camera_id", String(32), primary_key=True),
+    Column("owner", String(8), nullable=False),
+    Column("epoch", BigInteger, nullable=False),
+    CheckConstraint(
+        f"{CAMERA} AND owner IN ('ordinary','recovery') "
+        "AND epoch >= 0 AND (epoch <> 0 OR owner = 'ordinary')",
+        name="identity",
+    ),
+)
+
+
 archival_still = Table(
     "archival_still",
     metadata,

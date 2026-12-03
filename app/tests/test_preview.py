@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,7 @@ from weather.capture.timing import Slot
 from weather.media.origin import MediaMetrics, MediaOrigin, Unavailable
 from weather.pipeline import synthetic
 from weather.pipeline.intake import Expected
-from weather.preview import policy, producer
+from weather.preview import bundles, policy, producer
 from weather.preview.jpeg import DerivativeError, check_clean, derive
 from weather.preview.server import (
     FileBody,
@@ -517,14 +518,21 @@ class FakeDatabase:
         self.rows: list[dict[str, Any]] = []
         self.deletes = 0
         self.fail_insert = False
+        self.deny_grant = False
+        self.clock = lambda: T0
 
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[Any]:
         database = self
 
         class Connection:
-            async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+            async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+                params = params or {}
                 sql = str(statement)
+                if sql.startswith("SELECT weather.bind_camera_output") and database.deny_grant:
+                    raise RuntimeError("grant changed")
+                if sql == "SELECT clock_timestamp()":
+                    return SimpleNamespace(scalar_one=database.clock)
                 if sql.startswith("SELECT generation"):
                     mine = [r for r in database.rows if r["camera"] == params["camera"]]
                     top = max(mine, key=lambda r: r["generation"], default=None)
@@ -598,6 +606,7 @@ class Clock:
 
 
 def _producer(staging: Path, db: FakeDatabase, clock: Clock) -> producer.PreviewProducer:
+    db.clock = clock
     return producer.PreviewProducer(staging, EXPECTED, db, clock=clock)  # type: ignore[arg-type]
 
 
@@ -639,11 +648,11 @@ def test_producer_publishes_the_newest_eligible_sealed_frame_and_never_reads_tmp
     assert row["not_before"] == row["upper"] + timedelta(seconds=630) <= clock.now
     generation = int(clock.now.timestamp()) // 60
     assert row["generation"] == generation
-    assert row["path"] == f"previews/skycam_east/{generation}-large.jpg"
+    assert row["path"] == f"previews/skycam_east/{generation}/large.jpg"
     written = (tmp_path / row["path"]).read_bytes()
     assert hashlib.sha256(written).hexdigest() == row["sha256"] and len(written) == row["bytes"]
     check_clean(written)
-    assert not list((tmp_path / "previews/skycam_east").glob(".tmp-*"))
+    assert not list((tmp_path / "previews/skycam_east").glob(".bundle-*"))
 
 
 def test_one_generation_per_minute_none_for_an_old_frame_and_one_after_an_outage(
@@ -737,8 +746,7 @@ def test_catalog_refusal_and_cleanup(tmp_path: Path) -> None:
     assert not asyncio.run(preview.step())
     assert db.rows == [] and not preview.loaded
     db.fail_insert = False
-    clock.now += timedelta(seconds=15)
-    assert asyncio.run(preview.step())
+    assert asyncio.run(preview.step())  # same pair orphaned before catalog commit
     directory = tmp_path / "previews/skycam_east"
     old = int((clock.now - timedelta(minutes=66)).timestamp()) // 60
     (directory / f"{old}-large.jpg").write_bytes(b"x")
@@ -746,7 +754,8 @@ def test_catalog_refusal_and_cleanup(tmp_path: Path) -> None:
     (directory / f"{kept}-small.jpg").write_bytes(b"x")
     stale_tmp = directory / ".tmp-1-large.jpg"
     stale_tmp.write_bytes(b"x")
-    os.utime(stale_tmp, (time.time() - 600, time.time() - 600))
+    old_time = clock.now.timestamp() - 600
+    os.utime(stale_tmp, (old_time, old_time))
     (directory / "unrelated.txt").write_bytes(b"x")
     deletes = db.deletes
     clock.now += timedelta(minutes=1)
@@ -755,6 +764,98 @@ def test_catalog_refusal_and_cleanup(tmp_path: Path) -> None:
     assert f"{old}-large.jpg" not in names and ".tmp-1-large.jpg" not in names
     assert {f"{kept}-small.jpg", "unrelated.txt"} <= names
     assert db.deletes == deletes + 1
+
+
+def test_preview_pair_can_resume_but_cannot_replace_either_committed_size(tmp_path: Path) -> None:
+    first = derive(_camera_jpeg())
+    variant, data, width, height = first[1]
+    different = [first[0], (variant, data + b"changed", width, height)]
+    assert bundles.install(tmp_path, 73, first)
+    originals = {path.name: path.read_bytes() for path in (tmp_path / "73").iterdir()}
+    assert set(originals) == {"large.jpg", "small.jpg"}
+    assert bundles.install(tmp_path, 73, first)
+    assert not bundles.install(tmp_path, 73, different)
+    assert {path.name: path.read_bytes() for path in (tmp_path / "73").iterdir()} == originals
+    assert [p.name for p in tmp_path.iterdir()] == ["73"]
+
+
+def test_overlapping_filesystem_writes_cannot_mix_two_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = derive(_camera_jpeg())
+    second = [(n, data + b"other", w, h) for n, data, w, h in first]
+    barrier = threading.Barrier(2)
+    rename = Path.rename
+
+    def install_together(path: Path, target: Path) -> Path:
+        barrier.wait(timeout=5)
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", install_together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda pair: bundles.install(tmp_path, 73, pair), (first, second)))
+    assert sorted(results) == [False, True]
+    winner = (first, second)[results.index(True)]
+    for name, data, _, _ in winner:
+        assert (tmp_path / "73" / f"{name}.jpg").read_bytes() == data
+
+
+def test_share_stall_cannot_publish_an_expired_capture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sealed(tmp_path, range(0, 1200, 2))
+    db, clock = FakeDatabase(), Clock(T0 + timedelta(minutes=20))
+    writer = _producer(tmp_path, db, clock)
+    install = bundles.install
+
+    def slow_install(directory: Path, generation: int, pair: list[bundles.Derivative]) -> bool:
+        okay = install(directory, generation, pair)
+        clock.now += timedelta(hours=1)
+        return okay
+
+    monkeypatch.setattr(bundles, "install", slow_install)
+    assert not asyncio.run(writer.step())
+    assert db.rows == []
+
+
+def test_cleanup_expires_known_pairs_and_leaves_unrecognized_entries(tmp_path: Path) -> None:
+    now = T0 + timedelta(minutes=66)
+    generation = int(T0.timestamp()) // 60
+    first = derive(_camera_jpeg())
+    for n in (generation, generation - 1, generation + 1):
+        assert bundles.install(tmp_path, n, first)
+    # Exactly 65 minutes is still retained. Unknown content in an expired directory stays.
+    (tmp_path / str(generation - 1) / "unrelated").write_bytes(b"owned elsewhere")
+    (tmp_path / str(generation - 2)).symlink_to(tmp_path / str(generation + 1))
+    pending = tmp_path / f".bundle-{generation}-{uuid4().hex}"
+    pending.mkdir()
+    (pending / "large.jpg").write_bytes(b"incomplete")
+    old_time = now.timestamp() - 301
+    os.utime(pending, (old_time, old_time))
+    bundles.clean(tmp_path, now)
+    assert not (tmp_path / str(generation)).exists()
+    assert (tmp_path / str(generation - 1) / "unrelated").is_file()
+    assert (tmp_path / str(generation - 2)).is_symlink()
+    assert (tmp_path / str(generation + 1) / "small.jpg").is_file()
+    assert not pending.exists()
+
+
+def test_stale_preview_writer_cannot_install_or_expire_output(tmp_path: Path) -> None:
+    _sealed(tmp_path, range(0, 1200, 2))
+    db, clock = FakeDatabase(), Clock(T0 + timedelta(minutes=20))
+    writer = _producer(tmp_path, db, clock)
+    db.deny_grant = True
+    assert not asyncio.run(writer.step())
+    assert not (tmp_path / "previews").exists()
+    assert not db.rows and not db.deletes
+    db.deny_grant = False
+    assert asyncio.run(writer.step())
+    before = [(tmp_path / r["path"]).read_bytes() for r in db.rows]
+    stale = _producer(tmp_path, db, clock)
+    clock.now += timedelta(minutes=70)
+    db.deny_grant = True
+    assert not asyncio.run(stale.step())
+    assert [(tmp_path / r["path"]).read_bytes() for r in db.rows] == before
 
 
 # ---- manifests -------------------------------------------------------------------------------

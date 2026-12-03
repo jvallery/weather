@@ -33,6 +33,7 @@ LOG = logging.getLogger("weather.publish")
 # Catalog writes that must commit in the same transaction as the publication (#38's selection
 # row); also called for a retry that finds its content already committed.
 Then = Callable[[AsyncConnection, Committed], Awaitable[None]]
+Guard = Callable[[AsyncConnection], Awaitable[None]]
 
 
 class ObjectConflict(RuntimeError):
@@ -133,12 +134,19 @@ class Publisher:
             raise StoreError("bucket configuration") from None
 
     async def stage(
-        self, product: Product, *, expected_revision: int, deadline: datetime
+        self,
+        product: Product,
+        *,
+        expected_revision: int,
+        deadline: datetime,
+        guard: Guard | None = None,
     ) -> Staged:
         product.validate()
         objects = tuple([await describe(product, file) for file in product.files])
         files = {file.role: file for file in product.files}
         async with self._engine.begin() as connection:
+            if guard is not None:
+                await guard(connection)
             intent_id, fence = await catalog.register_intent(
                 connection,
                 product,
@@ -157,8 +165,12 @@ class Publisher:
             metrics.BYTES.labels(item.asset_class).inc(item.size)
         return Staged(intent_id, fence, expected_revision, product, objects, sidecar)
 
-    async def commit(self, staged: Staged, then: Then | None = None) -> Committed:
+    async def commit(
+        self, staged: Staged, then: Then | None = None, *, guard: Guard | None = None
+    ) -> Committed:
         async with self._engine.begin() as connection:
+            if guard is not None:
+                await guard(connection)
             committed = await catalog.commit(connection, staged)
             if then is not None:
                 await then(connection, committed)
@@ -171,15 +183,16 @@ class Publisher:
         expected_revision: int,
         deadline: datetime,
         then: Then | None = None,
+        guard: Guard | None = None,
     ) -> Committed:
         """Stage and commit in one call; raises (and counts) a per-product failure."""
         product.validate()  # before the camera becomes a metric label
         metrics.ATTEMPTS.labels(product.kind, product.camera_id).inc()
         try:
             staged = await self.stage(
-                product, expected_revision=expected_revision, deadline=deadline
+                product, expected_revision=expected_revision, deadline=deadline, guard=guard
             )
-            return await self.commit(staged, then)
+            return await self.commit(staged, then, guard=guard)
         except BaseException as error:
             reason = getattr(error, "code", None) or (
                 "store" if isinstance(error, StoreError) else "error"

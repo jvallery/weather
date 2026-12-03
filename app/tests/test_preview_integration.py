@@ -176,8 +176,12 @@ def test_producer_commits_as_worker_and_pointer_reads_as_api(tmp_path: Path) -> 
         metrics = PreviewMetrics(CollectorRegistry())
         files = Files(tmp_path / "previews", metrics)
         try:
-            producer = PreviewProducer(tmp_path, Expected("skycam_east", 2000, 0, W, H), worker)
-            assert await producer.step()
+            expected = Expected("skycam_east", 2000, 0, W, H)
+            producer = PreviewProducer(tmp_path, expected, worker, clock=lambda: now)
+            # Separate publisher instances with one grant can select the same frame. Only
+            # one may install and catalog the pair, or report a publication.
+            peer = PreviewProducer(tmp_path, expected, worker, clock=lambda: now)
+            assert sorted(await asyncio.gather(producer.step(), peer.step())) == [False, True]
             assert not await producer.step()  # same minute
             service = PreviewService(Source(api), files, metrics)
             body = (await service.pointer("skycam_east")).model_dump(mode="json")

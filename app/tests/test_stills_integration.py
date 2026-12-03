@@ -13,6 +13,7 @@ import json
 import os
 import tarfile
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from weather.db.days import ensure_days
 from weather.db.models import metadata
 from weather.media.catalog import CatalogResolver
-from weather.pipeline import schedule, synthetic
+from weather.pipeline import metrics, schedule, synthetic
 from weather.pipeline.hourly import EXPIRY, HourlyArchive
 from weather.pipeline.intake import ChunkIndex, Expected
+from weather.pipeline.output_grant import CameraOutputGrant
 from weather.publish import catalog as publish_catalog
 from weather.publish.model import EMBARGO, MEDIA_BUCKET, ORIGINALS_BUCKET, Product, ProductFile
 from weather.publish.objects import ObjectStore
@@ -730,5 +732,209 @@ def test_a_late_fallback_is_embargoed_from_its_capture_upper_bound(tmp_path: Pat
                 await store.aclose()
             for db in (admin, worker, api):
                 await db.dispose()
+
+    asyncio.run(check())
+
+
+TRANSFER = (
+    "SELECT weather.transfer_camera_output(:camera, :old_owner, :old_epoch, :new_owner)"
+)
+
+
+def test_camera_handoff_waits_for_commit_and_requires_the_expected_epoch() -> None:
+    async def check() -> None:
+        admin, worker = engine(), engine("weather_worker")
+        camera = "skycam_east"
+        outgoing = CameraOutputGrant(camera, "ordinary", 0)
+        incoming = CameraOutputGrant(camera, "recovery", 1)
+        args = dict(camera=camera, old_owner="ordinary", old_epoch=0, new_owner="recovery")
+        try:
+            async with admin.begin() as inspector:
+                privileges = list(
+                    await inspector.execute(text("""
+                    SELECT rolname,
+                        has_function_privilege(rolname,
+                            'weather.bind_camera_output(text,text,bigint)', 'EXECUTE'),
+                        has_function_privilege(rolname,
+                            'weather.transfer_camera_output(text,text,bigint,text)', 'EXECUTE'),
+                        has_table_privilege(rolname, 'weather.camera_output_grant', 'UPDATE')
+                    FROM pg_roles WHERE rolname IN
+                        ('weather_worker','weather_api','weather_editor','weather_ingest',
+                         'weather_migrator') ORDER BY rolname
+                    """))
+                )
+                assert [tuple(p) for p in privileges] == [
+                    ("weather_api", False, False, False),
+                    ("weather_editor", False, False, False),
+                    ("weather_ingest", False, False, False),
+                    ("weather_migrator", True, True, True),
+                    ("weather_worker", True, False, False),
+                ]
+            # Establish the legacy ordinary baseline, then keep a publication transaction open.
+            async with worker.begin() as writer:
+                await outgoing.guard(writer)
+            async with worker.begin() as writer, admin.begin() as operator:
+                await outgoing.guard(writer)
+                await operator.execute(text("SET LOCAL lock_timeout='150ms'"))
+                await rejected(operator, TRANSFER, "55P03", **args)
+                await rejected(writer, TRANSFER, "42501", **args)
+            # Positive stop: once the last publishing transaction finishes, handoff can commit.
+            async with admin.begin() as conn:
+                assert (await conn.execute(text(TRANSFER), args)).scalar_one() == 1
+            async with admin.begin() as conn:
+                await rejected(conn, TRANSFER, "WX001", **args)
+            async with worker.begin() as writer:
+                await incoming.guard(writer)
+            # A pooled connection's token is transaction-local: a client without the new
+            # binary cannot even mint a fresh intent or reach a preview content constraint.
+            for table, columns, values in (
+                ("camera_preview", "camera_id", ":camera"),
+                ("archival_still", "camera_id", ":camera"),
+                ("upload_intent", "camera_id,product", ":camera,'still'"),
+                ("publication", "camera_id,product", ":camera,'still'"),
+            ):
+                async with worker.begin() as writer:
+                    await rejected(
+                        writer,
+                        f"INSERT INTO weather.{table} ({columns}) VALUES ({values})",
+                        "WX001",
+                        camera=camera,
+                    )
+            async with worker.begin() as writer:
+                await CameraOutputGrant("skycam_west", "ordinary", 0).guard(writer)
+                await rejected(
+                    writer,
+                    "INSERT INTO weather.camera_preview (camera_id) VALUES (:camera)",
+                    "WX001",
+                    camera=camera,
+                )
+            async with admin.begin() as conn:
+                args.update(old_owner="recovery", old_epoch=1, new_owner="ordinary")
+                assert (await conn.execute(text(TRANSFER), args)).scalar_one() == 2
+            async with worker.begin() as writer:
+                for stale in (outgoing, incoming):
+                    with pytest.raises(DBAPIError) as error:
+                        async with writer.begin_nested():
+                            await stale.guard(writer)
+                    assert error.value.orig.sqlstate == "WX001"
+                await CameraOutputGrant(camera, "ordinary", 2).guard(writer)
+        finally:
+            await worker.dispose()
+            await admin.dispose()
+
+    asyncio.run(check())
+
+
+def test_partitioned_hourly_writer_cannot_replace_the_recovery_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    slot = slot_for(now - timedelta(hours=4))
+    camera = "skycam_east"
+    jpeg = camera_jpeg(57)
+    seal(tmp_path, camera, [(slot.start + timedelta(minutes=30), jpeg)])
+
+    async def check() -> None:
+        worker, admin = engine("weather_worker"), engine()
+        buckets = stores()
+        staged, resume = asyncio.Event(), asyncio.Event()
+        attempts = []
+
+        class Partitioned(Publisher):
+            async def commit(self, *args: Any, **kwargs: Any) -> Any:
+                attempts.append(args[0])
+                staged.set()  # intent, upload and readback all succeeded before the partition
+                await resume.wait()
+                return await super().commit(*args, **kwargs)
+
+        task = None
+        try:
+            async with worker.begin() as conn:
+                await schedule.freeze(conn, SITE, [cycle_around(slot.start + timedelta(hours=2))])
+            ordinary = archive_for(worker, Partitioned(worker, buckets), tmp_path, camera)
+            choice = ordinary.select(slot.start)
+            assert choice.winner is not None
+            task = asyncio.create_task(ordinary.archive(slot, choice, now))
+            await asyncio.wait_for(staged.wait(), timeout=45)
+            async with admin.begin() as conn:
+                assert (
+                    await conn.execute(text(TRANSFER), {
+                        "camera": camera, "old_owner": "ordinary", "old_epoch": 0,
+                        "new_owner": "recovery",
+                    })
+                ).scalar_one() == 1
+            monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_OWNER", "recovery")
+            monkeypatch.setenv("WEATHER_CAMERA_OUTPUT_EPOCH", "1")
+            recovery = archive_for(worker, Publisher(worker, buckets), tmp_path, camera)
+            selected = metrics.STILL_SLOTS.labels(camera, choice.state)
+            missing = metrics.STILL_SLOTS.labels(camera, "missing")
+            selected_before, missing_before = selected._value.get(), missing._value.get()
+            await recovery.archive(slot, choice, now)
+            await recovery.archive(slot, choice, now)  # retry of the acknowledged selection
+            assert selected._value.get() - selected_before == 1
+            resume.set()
+            with pytest.raises(DBAPIError) as stale:
+                await task
+            assert stale.value.orig.sqlstate == "WX001"
+            with pytest.raises(DBAPIError) as stale_missing:
+                await ordinary.archive(slot, Choice("missing", "no_capture", None, None, 0), now)
+            assert stale_missing.value.orig.sqlstate == "WX001"
+            # A late automatic negative decision at the current epoch also cannot retire a
+            # completed slot; explicit operator corrections still use catalog.record.
+            await recovery.archive(slot, Choice("missing", "selection_expired", None, None, 0), now)
+            assert missing._value.get() == missing_before
+            (active,) = await rows(admin, "SELECT * FROM weather.archival_still")
+            assert active.active and active.revision == 1 and active.retired_at is None
+            async with worker.begin() as unmodified:
+                await rejected(
+                    unmodified,
+                    "UPDATE weather.archival_still SET active=false,retired_at=now() WHERE id=:id",
+                    "WX001",
+                    id=active.id,
+                )
+            assert active.sha256 == hashlib.sha256(jpeg).hexdigest()
+            assert active.retain_until == catalog.retain_until(slot)
+            _, _, stored = await buckets[ORIGINALS_BUCKET].read(
+                f"original/{active.sha256}.jpg", keep=True
+            )
+            assert stored == jpeg
+            assert len(await rows(admin, "SELECT id FROM weather.publication")) == 1
+            assert len(await rows(admin, "SELECT id FROM weather.upload_intent")) == 2
+            derivatives = await rows(admin, "SELECT state FROM weather.still_derivative")
+            assert len(derivatives) == 6 and all(d.state == "published" for d in derivatives)
+
+            # An old retry may already have identical verified bytes, but a stale expected
+            # revision. Its shortcut only updates the intent; it inserts no new publication.
+            staged_copy = attempts[0]
+            async with worker.begin() as conn:
+                await recovery.grant.guard(conn)
+                intent_id, fence = await publish_catalog.register_intent(
+                    conn, staged_copy.product, staged_copy.objects,
+                    expected_revision=0, deadline=now + timedelta(hours=1),
+                )
+            retried = replace(staged_copy, intent_id=intent_id, fence=fence, expected_revision=0)
+            async with admin.begin() as conn:
+                await conn.execute(text(TRANSFER), {
+                    "camera": camera, "old_owner": "recovery", "old_epoch": 1,
+                    "new_owner": "ordinary",
+                })
+            async with worker.begin() as legacy:
+                with pytest.raises(DBAPIError) as denied:
+                    async with legacy.begin_nested():
+                        await publish_catalog.gate(legacy, retried)
+                assert denied.value.orig.sqlstate == "WX001"
+            recovered = await reconcile(worker, buckets, older_than=timedelta(0))
+            assert recovered["orphaned"] == 2 and recovered["committed"] == 0
+            (abandoned,) = await rows(
+                admin, "SELECT state,reason FROM weather.upload_intent WHERE id=:id", id=intent_id
+            )
+            assert (abandoned.state, abandoned.reason) == ("orphan", "still_selection")
+            assert len(await rows(admin, "SELECT id FROM weather.publication")) == 1
+        finally:
+            resume.set()
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            await worker.dispose()
+            await admin.dispose()
 
     asyncio.run(check())

@@ -51,13 +51,17 @@ async def reconcile(
         try:
             # Cheap checks first: a superseded or expired intent needs no readback.
             async with engine.begin() as connection:
-                _, done = await catalog.gate(connection, staged)
-            if done is not None:
-                continue
+                # Only the camera writer can acknowledge a still, even when its content
+                # already exists. An abandoned identical retry remains eligible for orphaning.
+                _, done = await catalog.gate(
+                    connection, staged, resolve_retry=staged.product.kind != "still"
+                )
             if staged.product.kind == "still":
                 # A still commits only with its selection row (#38), which the pipeline's
                 # hourly rerun writes in the same transaction; never commit it bare.
                 counts["orphaned"] += await _orphan(engine, staged.intent_id, "still_selection")
+                continue
+            if done is not None:
                 continue
             sidecar = None
             for item in staged.objects:
