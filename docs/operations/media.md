@@ -237,8 +237,9 @@ camera's sealed input read-only, its own per-camera preview output read-write, a
 capture settings, archive access and worker database role used for those two products. It
 does not collect frames, render, advance release points or remove sealed input. Its preview
 cleanup expires only derivative rows and bytes. Accumulating sealed data still needs free
-space until the ordinary renderer completes. This release defines no recovery workload or
-automatic takeover.
+space until the ordinary renderer completes. The two-hour timelapse deadline still depends
+on rendering and a playable commit. This release defines no recovery workload or automatic
+takeover.
 
 Migration `0020_camera_output_grant` gives each camera an owner and a monotonically increasing
 epoch. At first use, ordinary writers use `ordinary` at epoch zero. Later starts require both
