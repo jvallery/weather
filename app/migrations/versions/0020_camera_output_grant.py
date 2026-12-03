@@ -104,6 +104,13 @@ def upgrade() -> None:
     op.execute(
         "GRANT EXECUTE ON FUNCTION weather.bind_camera_output(text,text,bigint) TO weather_worker"
     )
+    # A retry with identical already-published bytes only updates its intent. It must still
+    # hold a grant; a stale writer must not acknowledge success by way of this shortcut.
+    op.execute("""
+        CREATE TRIGGER fence_camera_output_commit BEFORE UPDATE OF state ON weather.upload_intent
+        FOR EACH ROW WHEN (NEW.product='still' AND NEW.state='committed' AND OLD.state='pending')
+        EXECUTE FUNCTION weather.fence_camera_output_row()
+    """)
     # The editor's privacy withdrawal, read access and the reconciler's orphan marking are
     # independent of producer ownership. These triggers cover the legacy writer's actual DML.
     for table, event, condition in (

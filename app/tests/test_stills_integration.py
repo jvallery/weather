@@ -13,6 +13,7 @@ import json
 import os
 import tarfile
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -837,9 +838,11 @@ def test_partitioned_hourly_writer_cannot_replace_the_recovery_selection(
         worker, admin = engine("weather_worker"), engine()
         buckets = stores()
         staged, resume = asyncio.Event(), asyncio.Event()
+        attempts = []
 
         class Partitioned(Publisher):
             async def commit(self, *args: Any, **kwargs: Any) -> Any:
+                attempts.append(args[0])
                 staged.set()  # intent, upload and readback all succeeded before the partition
                 await resume.wait()
                 return await super().commit(*args, **kwargs)
@@ -894,6 +897,34 @@ def test_partitioned_hourly_writer_cannot_replace_the_recovery_selection(
             assert len(await rows(admin, "SELECT id FROM weather.upload_intent")) == 2
             derivatives = await rows(admin, "SELECT state FROM weather.still_derivative")
             assert len(derivatives) == 6 and all(d.state == "published" for d in derivatives)
+
+            # An old retry may already have identical verified bytes, but a stale expected
+            # revision. Its shortcut only updates the intent; it inserts no new publication.
+            staged_copy = attempts[0]
+            async with worker.begin() as conn:
+                await recovery.grant.guard(conn)
+                intent_id, fence = await publish_catalog.register_intent(
+                    conn, staged_copy.product, staged_copy.objects,
+                    expected_revision=0, deadline=now + timedelta(hours=1),
+                )
+            retried = replace(staged_copy, intent_id=intent_id, fence=fence, expected_revision=0)
+            async with admin.begin() as conn:
+                await conn.execute(text(TRANSFER), {
+                    "camera": camera, "old_owner": "recovery", "old_epoch": 1,
+                    "new_owner": "ordinary",
+                })
+            async with worker.begin() as legacy:
+                with pytest.raises(DBAPIError) as denied:
+                    async with legacy.begin_nested():
+                        await publish_catalog.gate(legacy, retried)
+                assert denied.value.orig.sqlstate == "WX001"
+            recovered = await reconcile(worker, buckets, older_than=timedelta(0))
+            assert recovered["orphaned"] == 2 and recovered["committed"] == 0
+            (abandoned,) = await rows(
+                admin, "SELECT state,reason FROM weather.upload_intent WHERE id=:id", id=intent_id
+            )
+            assert (abandoned.state, abandoned.reason) == ("orphan", "still_selection")
+            assert len(await rows(admin, "SELECT id FROM weather.publication")) == 1
         finally:
             resume.set()
             if task is not None:
