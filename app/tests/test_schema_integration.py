@@ -133,7 +133,7 @@ def test_baseline_head_roles_and_least_privilege() -> None:
             async with admin.begin() as connection:
                 assert await scalar(
                     connection, "SELECT version_num FROM public.alembic_version"
-                ) == ("0019_preview_generation_paths")
+                ) == ("0020_camera_output_grant")
                 # Slice-1 relations, the observations view, the API's views (0002), the
                 # publication catalog (0003), search (0004), events (0005), the render
                 # schedule (0006), stills (0009), previews (0007), cleanup (0010), keograms
@@ -215,6 +215,8 @@ def test_baseline_head_roles_and_least_privilege() -> None:
                     "public_api.imported_history",
                     # 0018_visible_asset
                     "weather.visible_asset",
+                    # 0020_camera_output_grant
+                    "weather.camera_output_grant",
                 }
                 # A public view that joins another barrier view per row cannot push the join
                 # key into it: the catalog re-read every asset per video and timed out

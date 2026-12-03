@@ -37,6 +37,7 @@ from weather.timemodel._instant import epoch_seconds
 from . import metrics
 from .ffmpeg import decode_capture
 from .intake import Candidate, ChunkIndex, Expected, IntakeError, read_frame, utc
+from .output_grant import CameraOutputGrant
 from .render import SEAL_MARGIN
 
 LOG = logging.getLogger("weather.pipeline")
@@ -59,6 +60,10 @@ LOOP_SECONDS = 10
 MICROSECOND = Fraction(1, 1_000_000)
 
 
+class SlotComplete(RuntimeError):
+    """Another producer already committed this slot's terminal selection."""
+
+
 class Unbound(RuntimeError):
     """No current #15 segment contains the winner yet (schedule not frozen); retried."""
 
@@ -73,6 +78,7 @@ class HourlyArchive:
     chunk_seconds: int = 60
 
     def __post_init__(self) -> None:
+        self.grant = CameraOutputGrant.from_environment(self.camera)
         self.backoff: dict[datetime, tuple[int, datetime]] = {}
 
     @property
@@ -132,10 +138,7 @@ class HourlyArchive:
         for slot in [s for s in candidates if s not in done and s not in recent]:
             # Failed or unprocessed for the whole lookback: never silently dropped.
             expired = Choice("missing", "selection_expired", None, None, 0)
-            async with self.engine.begin() as connection:
-                await catalog.record(
-                    connection, camera=self.camera, slot=slot_for(slot), choice=expired
-                )
+            await self._missing(slot_for(slot), expired)
             metrics.STILL_SLOTS.labels(self.camera, "missing").inc()
         slots = sorted(recent)
         pending = [slot for slot in slots if slot not in done]
@@ -186,10 +189,7 @@ class HourlyArchive:
                     redo.append(slot)
                     continue
                 unbound = Choice("missing", "no_segment", None, None, 0)
-                async with self.engine.begin() as connection:
-                    await catalog.record(
-                        connection, camera=self.camera, slot=slot_for(slot), choice=unbound
-                    )
+                await self._missing(slot_for(slot), unbound)
                 metrics.STILL_SLOTS.labels(self.camera, "missing").inc()
         BACKLOG.labels(self.camera).set(len(redo))
         waiting_set = set(redo)
@@ -220,11 +220,21 @@ class HourlyArchive:
             delay = min(MAX_BACKOFF, LOOP_SECONDS * 2 ** min(failures - 1, 10))
             self.backoff[slot] = (failures, now + timedelta(seconds=delay))
 
+    async def _pending(self, connection: AsyncConnection, slot: HourSlot) -> bool:
+        # A separate producer may have finished this slot after step() read the queue.
+        await self.grant.guard(connection)
+        await catalog.lock(connection, self.camera, slot)
+        return slot.start in await catalog.reselectable(connection, self.camera, [slot.start])
+
+    async def _missing(self, slot: HourSlot, choice: Choice) -> None:
+        async with self.engine.begin() as connection:
+            if await self._pending(connection, slot):
+                await catalog.record(connection, camera=self.camera, slot=slot, choice=choice)
+
     async def archive(self, slot: HourSlot, choice: Choice, now: datetime) -> None:
         winner = choice.winner
         if winner is None:
-            async with self.engine.begin() as connection:
-                await catalog.record(connection, camera=self.camera, slot=slot, choice=choice)
+            await self._missing(slot, choice)
             return
         assert winner.upper is not None and choice.jpeg is not None and choice.rgb is not None
         source = utc(winner.time)
@@ -236,7 +246,9 @@ class HourlyArchive:
             public_not_before=slot.end + EMBARGO,
             files=(),
         )
-        async with self.engine.connect() as connection:
+        async with self.engine.begin() as connection:
+            if not await self._pending(connection, slot):
+                return
             segment = await catalog.segment_for(connection, self.camera, source)
             current = await publish_catalog.current(connection, product_identity)
         if segment is None:
@@ -283,6 +295,10 @@ class HourlyArchive:
                 files=tuple(files),
             )
 
+            async def guard_pending(connection: AsyncConnection) -> None:
+                if not await self._pending(connection, slot):
+                    raise SlotComplete
+
             async def then(connection: AsyncConnection, committed: Committed) -> None:
                 await catalog.record(
                     connection,
@@ -300,14 +316,14 @@ class HourlyArchive:
                     expected_revision=current.revision,
                     deadline=now + PUBLISH_DEADLINE,
                     then=then,
+                    guard=guard_pending,
                 )
+            except SlotComplete:
+                return
             except publish_catalog.Withdrawn:
                 # A withdrawn still is never republished; its slot says so.
                 LOG.warning("Hourly still was withdrawn; not republished (%s)", self.camera)
                 withdrawn = Choice("missing", "withdrawn", None, None, choice.eligible)
-                async with self.engine.begin() as connection:
-                    await catalog.record(
-                        connection, camera=self.camera, slot=slot, choice=withdrawn
-                    )
+                await self._missing(slot, withdrawn)
                 return
         metrics.STILL_ARCHIVED.labels(self.camera).inc()
