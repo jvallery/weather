@@ -20,7 +20,7 @@ from the bytes, never taken from an ETag. Public URLs are same-origin
 Each bucket has its own key. The pipeline reads them from
 `$GARAGE_CREDENTIAL_DIRECTORY/<bucket>/access_key_id` and `secret_access_key`
 (default `/var/run/weather-garage`). `GARAGE_ENDPOINT` defaults to
-`https://s3-hdd.vallery.net` and `GARAGE_REGION` to `garage`. Never print or
+`https://s3.vallery.net` and `GARAGE_REGION` to `garage`. Never print or
 log a key, request header or signed URL.
 
 ## How a publish works
@@ -224,7 +224,7 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl -n weather get secret weather-media-s3-reader`; check `store` upstream errors and the traefik-apps route to `s3-hdd.vallery.net` |
+| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl -n weather get secret weather-media-s3-reader`; check `store` upstream errors and the traefik-apps route to `s3.vallery.net` |
 | GET and HEAD 503 | `weather-pg` unreachable or slow | `kubectl cnpg status weather-pg -n weather` |
 | 404 for a listed asset | Embargo not yet over, or withdrawn | Compare `public_not_before` and `withdrawn` in `weather.media_asset` |
 
@@ -780,7 +780,7 @@ Alert rules and the scrape belong to monitoring-stack at #49.
 ## Network
 
 `deploy/k8s/pipeline/network-policy.yaml` gives pipeline pods DNS, CNPG and
-HTTPS to the traefik-apps pods that serve `s3-hdd.vallery.net`, plus metrics
+HTTPS to the traefik-apps pods that serve `s3.vallery.net`, plus metrics
 ingress from `observability`. It is not in the root kustomization. Enable it
 with the pipeline Deployments once the bucket keys exist.
 

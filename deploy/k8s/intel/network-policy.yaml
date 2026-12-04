@@ -1,5 +1,5 @@
 # intel egress: CNPG and DNS come from weather-database-clients; this adds only Cortex
-# (cortex.vallery.net) and Garage (s3-hdd.vallery.net), which both resolve to the traefik-apps
+# (cortex.vallery.net) and Garage (s3.vallery.net), which both resolve to the traefik-apps
 # VIP. Depending on where kube-router evaluates the translated connection it sees the VIP or a
 # traefik pod, so admit both (the api-cortex-egress pattern). Ingress: metrics only.
 apiVersion: networking.k8s.io/v1

@@ -95,7 +95,7 @@ spec:
           value: https://weather.vallery.net
         # Media origin (#20): the weather-media reader key, mounted optionally below.
         - name: GARAGE_ENDPOINT
-          value: https://s3-hdd.vallery.net
+          value: https://s3.vallery.net
         - name: GARAGE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-garage
         resources:

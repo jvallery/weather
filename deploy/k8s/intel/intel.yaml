@@ -52,7 +52,7 @@ spec:
         - name: WEATHER_CORTEX_BASE_URL
           value: https://cortex.vallery.net/v1
         - name: GARAGE_ENDPOINT
-          value: https://s3-hdd.vallery.net
+          value: https://s3.vallery.net
         - name: GARAGE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-garage
         - name: TMPDIR

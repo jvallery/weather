@@ -27,7 +27,7 @@ DEFAULT_PART = 16 * 1024 * 1024
 DEFAULT_THRESHOLD = 64 * 1024 * 1024
 MIN_PART = 5 * 1024 * 1024
 CREDENTIAL_ROOT = Path("/var/run/weather-garage")
-DEFAULT_ENDPOINT = "https://s3-hdd.vallery.net"
+DEFAULT_ENDPOINT = "https://s3.vallery.net"
 
 
 class StoreError(RuntimeError):

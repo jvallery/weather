@@ -69,6 +69,8 @@ spec:
         env:
         - name: DATABASE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-db
+        - name: GARAGE_ENDPOINT
+          value: https://s3.vallery.net
         - name: GARAGE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-garage
         - name: WEATHER_STAGING
@@ -253,6 +255,8 @@ spec:
         env:
         - name: DATABASE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-db
+        - name: GARAGE_ENDPOINT
+          value: https://s3.vallery.net
         - name: GARAGE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-garage
         - name: WEATHER_STAGING
@@ -437,6 +441,8 @@ spec:
         env:
         - name: DATABASE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-db
+        - name: GARAGE_ENDPOINT
+          value: https://s3.vallery.net
         - name: GARAGE_CREDENTIAL_DIRECTORY
           value: /var/run/weather-garage
         - name: WEATHER_STAGING
