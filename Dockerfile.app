@@ -35,13 +35,21 @@ COPY scripts/weather /usr/local/bin/weather
 RUN chmod 0755 /usr/local/bin/weather
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY docs/operations/ffmpeg.md ./FFMPEG.md
-# The pinned base still ships zlib1g 1:1.3.dfsg+really1.3.1-1+b1 (CVE-2026-85091, HIGH, fixed in +deb13u1).
-# Upgrade only that package and fail the build unless the fixed version is installed (#213).
+# The pinned base still ships zlib1g 1:1.3.dfsg+really1.3.1-1+b1 (CVE-2026-85091, HIGH, fixed in +deb13u1)
+# and OpenSSL 3.5.7-1~deb13u3 (CVE-2026-107494 and CVE-2026-124709, HIGH, fixed in 3.5.10-1~deb13u1 in trixie-security).
+# Upgrade only those packages (apt skips the ones the base does not install) and fail the build unless the fixed
+# versions are installed (#213).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends --only-upgrade zlib1g libzstd1 \
+ && apt-get install -y --no-install-recommends --only-upgrade zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
- && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1'
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge '3.5.10-1~deb13u1' \
+ && for pkg in openssl openssl-provider-legacy; do \
+      if dpkg-query -W "$pkg" >/dev/null 2>&1; then \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge '3.5.10-1~deb13u1' || exit 1; \
+      fi; \
+    done
 # pip is build-time only; its vendored urllib3/msgpack/setuptools carried fixable Highs at runtime (#213).
 RUN rm -rf /usr/local/lib/python3.14/site-packages/pip /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
     /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.14
