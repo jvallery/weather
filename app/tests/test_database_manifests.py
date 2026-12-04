@@ -3,9 +3,10 @@
 
 import datetime as dt
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import yaml
 
@@ -243,6 +244,57 @@ class DatabaseManifestTests(unittest.TestCase):
         self.assertEqual(drill.compare(rows, dict(rows)), [])
         self.assertEqual(len(drill.compare(rows, {**rows, "public_api.obs_st": 1439})), 1)
         self.assertEqual(len(drill.compare({}, rows)), 3)
+
+    def test_drill_checks_installed_vector_against_the_restored_images_default(self):
+        rows = {"public_api.station": 1, "public_api.obs_st": 1440, "public_api.rapid_wind": 28800}
+        for installed, available, expected in (
+            ("0.8.7", "0.8.7", True),
+            ("0.9.0", "0.9.0", True),
+            ("0.8.6", "0.8.7", False),
+            (None, "0.8.7", False),
+            (None, None, False),
+        ):
+            with self.subTest(installed=installed, available=available):
+                runner = drill.Drill.__new__(drill.Drill)
+                runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
+                runner.receipt, runner.max_rpo = {}, 93600
+                runner.get_copy = Mock(return_value=None)
+                runner.create, runner.delete = Mock(), Mock()
+                point = drill.now() - dt.timedelta(minutes=5)
+                runner.wait_healthy = Mock(return_value=point)
+                copy = {
+                    "rows": rows,
+                    "in_recovery": False,
+                    "vector": installed,
+                    "vector_default": available,
+                    "newest_rapid_wind": point,
+                }
+                # Production's version cannot mask a stale restored extension.
+                source = {**copy, "vector": "0.8.7", "vector_default": "0.8.7"}
+                with (
+                    patch.object(drill, "counts", AsyncMock(side_effect=[copy, copy, source])),
+                    patch.object(drill.ssl, "create_default_context"),
+                    patch("builtins.print"),
+                ):
+                    self.assertEqual(runner.run(), expected)
+                self.assertEqual(runner.receipt["vector"], installed)
+                self.assertEqual(runner.receipt["vector_default"], available)
+                self.assertEqual(runner.receipt["vector_matches"], expected)
+                self.assertEqual(runner.delete.called, expected)
+
+    def test_counts_reads_the_available_version_from_the_same_connection(self):
+        conn = AsyncMock()
+        point = drill.now()
+        conn.fetchval.side_effect = [1, 1440, 28800, False, "0.8.7", "0.9.0", point]
+        client = Mock(connect=AsyncMock(return_value=conn))
+        with patch.dict(sys.modules, {"asyncpg": client}):
+            result = drill.asyncio.run(drill.counts({"host": "copy"}, point))
+        self.assertEqual((result["vector"], result["vector_default"]), ("0.8.7", "0.9.0"))
+        conn.execute.assert_awaited_once_with("SET default_transaction_read_only = on")
+        conn.fetchval.assert_any_await(
+            "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
+        )
+        conn.close.assert_awaited_once()
 
     def test_cronjob_runs_the_drill_weekly(self):
         base = ROOT / "deploy/k8s/restore-drill"
