@@ -62,12 +62,15 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
+          # weather#376: memory request is the 14-day working-set peak (238Mi) x 1.15, rounded
+          # up to 64Mi. The limit is twice the request so the measured peak keeps headroom; it
+          # moved from 256Mi only to admit the request.
           requests:
             cpu: 50m
-            memory: 96Mi
+            memory: 320Mi
           limits:
             cpu: 500m
-            memory: 256Mi
+            memory: 640Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
