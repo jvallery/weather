@@ -13,8 +13,9 @@ spec:
     # about 11.6. 15 covers the window where Argo has rolled the pipelines but CNPG has not yet
     # rolled every weather-pg instance, so a Recreate pipeline pod is never refused by quota.
     requests.cpu: '15'
-    # weather#358: the three pipelines request 8Gi each (24Gi); the rest of the namespace about
-    # 4.6Gi. 40Gi leaves room for restore drills and a weather-pg roll.
+    # weather#358: the three pipelines requested 8Gi each (24Gi); weather#375 sizes each to its
+    # measured peak, so they request at most 24Gi. The rest of the namespace is about 4.6Gi.
+    # 40Gi leaves room for restore drills and a weather-pg roll.
     requests.memory: 40Gi
     limits.cpu: '40'
     limits.memory: 64Gi
