@@ -5,8 +5,9 @@
 # fixes land (perl 5.40.1-6+deb13u1, libbrotli1 1.1.0-2+deb13u1; the 20261118 snapshot brings openexr 3.2.12-1~deb13u2,
 # published 2026-11-17, for CVE-2026-42216 and CVE-2026-42217, weather#293; the 20261201 snapshot brings krb5 1.21.3-5+deb13u2
 # and libzstd1 1.5.7+dfsg-1+deb13u1 from trixie-security, weather#364; the 20261204T190000Z snapshot brings OpenSSL
-# 3.5.10-1~deb13u1 for CVE-2026-107494 and CVE-2026-124709, and the build fails below it). PostgreSQL comes from PGDG,
-# whose source is dropped.
+# 3.5.10-1~deb13u1 for CVE-2026-107494 and CVE-2026-124709, and the build fails below it; the 20261206T030000Z snapshot
+# brings FFmpeg 7:7.1.6-0+deb13u1 (DSA-6684-1, CVE-2026-135736) for the libav* libraries the Playwright browser
+# dependencies install, weather#416, and the build fails below it). PostgreSQL comes from PGDG, whose source is dropped.
 # git: estate-ci quota-fit.py runs in this image and renders its N-1 baseline from the merge commit's first parent.
 FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
@@ -17,9 +18,9 @@ RUN mkdir -p /usr/share/doc/weather-ci \
  && dpkg-query -W -f='${Package} ${Version}\n' tzdata > /usr/share/doc/weather-ci/production-tzdata.txt \
  && sha256sum /usr/share/zoneinfo/America/Denver > /usr/share/doc/weather-ci/production-denver.sha256 \
  && printf '%s\n' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261204T190000Z trixie main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261204T190000Z trixie-updates main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261204T190000Z trixie-security main' > /etc/apt/sources.list \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261206T030000Z trixie main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261206T030000Z trixie-updates main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261206T030000Z trixie-security main' > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
@@ -55,6 +56,13 @@ COPY ci/browser/package.json ci/browser/pnpm-lock.yaml ci/browser/.npmrc /opt/we
 RUN cd /opt/weather-browser-tools \
  && pnpm install --frozen-lockfile --ignore-scripts \
  && pnpm exec playwright install --with-deps chromium webkit firefox \
+ && for pkg in libavcodec61 libavfilter10 libavformat61 libavutil59 libpostproc58 libswresample5 libswscale8 libavdevice61 ffmpeg; do \
+      if dpkg-query -W "$pkg" >/dev/null 2>&1; then \
+        echo "$pkg $(dpkg-query -W -f='${Version}' "$pkg") (floor 7:7.1.6-0+deb13u1)"; \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge '7:7.1.6-0+deb13u1' || exit 1; \
+      fi; \
+    done \
+ && dpkg-query -W libavcodec61 >/dev/null \
  && chmod -R a+rX /opt/weather-browser-tools /opt/ms-playwright \
  && rm -rf /var/lib/apt/lists/*
 RUN curl --fail --location https://files.pythonhosted.org/packages/3a/ad/3c2a81d66d1839063662e5b6c0002ec31f8ee987dbc5295747627ca6160a/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl -o /tmp/uv.whl \
