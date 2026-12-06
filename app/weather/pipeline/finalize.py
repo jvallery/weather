@@ -13,6 +13,11 @@ import io
 import json
 import logging
 import os
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -34,7 +39,6 @@ from .ffmpeg import (
     MezzanineReader,
     RenditionSpec,
     ValidationError,
-    concat_list,
     damaged_frame,
     encode_renditions,
     extract_frame,
@@ -216,6 +220,160 @@ def verify_rate(
     return max(cap, remaining_bytes / seconds_left)
 
 
+class HashedBlocks:
+    """Finalize's single read of the mezzanine (`ffmpeg.PipedBlocks`).
+
+    Each block reaches the encoding FFmpeg through its own pipe and is hashed as it is fed, so
+    the staging share serves every mezzanine byte once per finalize instead of twice (a hash
+    pass, then the encode). The read is paced like the former hash pass: `rate(remaining
+    bytes)` is the rate for the next block, None for unpaced. A block whose digest differs from
+    its recorded `mkv_sha256` stops the feed and kills FFmpeg; `changed` names it, and the
+    caller discards whatever FFmpeg wrote. If FFmpeg stops reading early (it failed, or needed
+    no more bytes) every remaining byte is still hashed, so a changed block is always found."""
+
+    def __init__(
+        self,
+        blocks: Sequence[Path],
+        expected: Sequence[str],
+        *,
+        rate: Callable[[int], float | None] = lambda remaining: None,
+        on_read: Callable[[int, float], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] | None = None,
+    ) -> None:
+        if len(blocks) != len(expected):
+            raise ValueError("Every block needs its recorded hash")
+        self.blocks, self.expected = list(blocks), list(expected)
+        self.rate, self.on_read, self.clock = rate, on_read, clock
+        self._stop = threading.Event()
+        # The feeder's waits end at once on abort; a later `verdict` paces with a plain sleep.
+        self.sleep = sleep if sleep is not None else self._stop.wait
+        self._verdict_sleep = sleep if sleep is not None else time.sleep
+        self.changed: int | None = None
+        self.error: BaseException | None = None
+        self.hashed = 0
+        pipes = [os.pipe() for _ in self.blocks]
+        self.fds = tuple(read for read, _ in pipes)
+        self._reads = set(self.fds)
+        self._writes = [write for _, write in pipes]
+        self._open = set(self._writes)
+        listing = "".join(f"file 'pipe:{fd}'\n" for fd in self.fds)
+        # Pipe numbers belong to this process, so the listing goes to local scratch, not staging.
+        with tempfile.NamedTemporaryFile("w", suffix=".ffconcat", delete=False) as handle:
+            handle.write("ffconcat version 1.0\n" + listing)
+        self.listing = Path(handle.name)
+        self._process: subprocess.Popen[bytes] | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self, process: subprocess.Popen[bytes]) -> None:
+        self._process = process
+        # The child holds the read ends now; without the parent's copies a dead child is EPIPE.
+        self._close_reads()
+        self._thread = threading.Thread(target=self._feed, name="mezzanine-feed", daemon=True)
+        self._thread.start()
+
+    def abort(self) -> None:
+        self._stop.set()
+
+    def close(self) -> None:
+        if self._thread is not None:
+            self._thread.join()
+        self._close_reads()
+        for write in list(self._open):
+            self._close_write(write)
+        self.listing.unlink(missing_ok=True)
+
+    def _close_reads(self) -> None:
+        for read in list(self._reads):
+            self._reads.discard(read)
+            os.close(read)
+
+    def _close_write(self, write: int) -> None:
+        if write in self._open:
+            self._open.discard(write)
+            os.close(write)
+
+    def _kill(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            self._process.kill()
+
+    def _feed(self) -> None:
+        try:
+            remaining = sum(block.stat().st_size for block in self.blocks)
+            alive = True
+            for index, (block, write) in enumerate(zip(self.blocks, self._writes, strict=True)):
+                rate = self.rate(remaining)
+                digest = hashlib.sha256()
+                start, done = self.clock(), 0
+                with block.open("rb") as handle:
+                    while chunk := handle.read(1 << 20):
+                        if self._stop.is_set():
+                            return
+                        digest.update(chunk)
+                        done += len(chunk)
+                        if alive:
+                            alive = self._write(write, chunk)
+                        slept = 0.0
+                        if rate:
+                            ahead = start + done / rate - self.clock()
+                            if ahead > 0:
+                                self.sleep(ahead)
+                                slept = ahead
+                        if self.on_read is not None:
+                            self.on_read(len(chunk), slept)
+                self._close_write(write)
+                remaining -= done
+                self.hashed = index + 1
+                if digest.hexdigest() != self.expected[index]:
+                    self.changed = index
+                    self._kill()
+                    return
+        except BaseException as error:  # handed to the caller by `verdict`
+            self.error = error
+            self._kill()
+        finally:
+            for write in list(self._open):
+                self._close_write(write)
+
+    def _write(self, fd: int, chunk: bytes) -> bool:
+        view = memoryview(chunk)
+        try:
+            while view:
+                view = view[os.write(fd, view) :]
+        except BrokenPipeError:
+            return False  # FFmpeg stopped reading; keep hashing the rest
+        return True
+
+    def verdict(self, discard: Sequence[Path] = ()) -> None:
+        """After `close`: re-raise a read error, or raise BlocksChanged (removing `discard`, the
+        outputs FFmpeg wrote from the changed bytes) if a block differs from its record. A feed
+        stopped early (its FFmpeg was killed after another failure) first hashes the blocks it
+        had not finished, at the same pace."""
+        if self.error is None and self.changed is None and self.hashed < len(self.blocks):
+            rest = self.blocks[self.hashed :]
+            remaining = sum(block.stat().st_size for block in rest)
+            for index, block in enumerate(rest, start=self.hashed):
+                size = block.stat().st_size
+                digest = file_sha256(
+                    block,
+                    bytes_per_second=self.rate(remaining),
+                    clock=self.clock,
+                    sleep=self._verdict_sleep,
+                    on_read=self.on_read,
+                )
+                remaining -= size
+                self.hashed = index + 1
+                if digest != self.expected[index]:
+                    self.changed = index
+                    break
+        if self.error is not None:
+            raise self.error
+        if self.changed is not None:
+            for path in discard:
+                path.unlink(missing_ok=True)
+            raise BlocksChanged("Mezzanine block changed on the staging share")
+
+
 def prepare(
     renderer: SegmentRenderer,
     *,
@@ -226,9 +384,10 @@ def prepare(
 ) -> Prepared:
     """Everything up to the catalog: deterministic, CPU-bound, resumable.
 
-    Before encoding, every mezzanine block is read back to check its hash. That read is the
-    largest single read of the day (the whole daytime mezzanine at the dusk boundary), so it
-    runs at `verify_bytes_per_second`, raised as needed to finish by `verify_until`
+    The encode reads the mezzanine once, through `HashedBlocks`, which checks every block's
+    hash on the way; a changed block discards the encode and raises BlocksChanged. That read
+    is the largest single read of the day (the whole daytime mezzanine at the dusk boundary),
+    so it runs at `verify_bytes_per_second`, raised as needed to finish by `verify_until`
     (`verify_rate`); None reads at full speed."""
     path = renderer.directory / RESULT
     if path.exists():
@@ -294,69 +453,83 @@ def prepare(
             if slept:
                 paced.inc(slept)
 
-        remaining = sum(block.stat().st_size for block in blocks)
-        for meta, block in zip(metas, blocks, strict=True):
+        def rate(remaining: int) -> float | None:
             left = (
                 (verify_until - datetime.now(UTC)).total_seconds()
                 if verify_until is not None
                 else None
             )
-            rate = verify_rate(verify_bytes_per_second, remaining, left)
-            digest = file_sha256(block, bytes_per_second=rate, on_read=counted)
-            remaining -= block.stat().st_size
-            if digest != meta["mkv_sha256"]:
-                raise BlocksChanged("Mezzanine block changed on the staging share")
-        concat = concat_list(renderer.blocks_dir, blocks)
+            return verify_rate(verify_bytes_per_second, remaining, left)
+
+        source = HashedBlocks(
+            blocks, [str(meta["mkv_sha256"]) for meta in metas], rate=rate, on_read=counted
+        )
         specs = rendition_specs(expected.width, expected.height)
         temporary = [(spec, out / f".tmp-{spec.role}.mp4") for spec in specs]
+        outputs = [tmp for _, tmp in temporary]
         try:
-            if gaps:
-                # #144: renditions never show a slate; the mezzanine and `gaps` keep them.
-                fill_runs = gapfill.plan(slates)
-                stats = gapfill.Stats()
-                step = job.frame_map.source_step
+            try:
+                if gaps:
+                    # #144: renditions never show a slate; the mezzanine and `gaps` keep them.
+                    fill_runs = gapfill.plan(slates)
+                    stats = gapfill.Stats()
+                    step = job.frame_map.source_step
 
-                def span(first: int, last: int) -> tuple[datetime, datetime]:
-                    return (
-                        job.starts_at + timedelta(seconds=float(first * step)),
-                        job.starts_at + timedelta(seconds=float(last * step)),
-                    )
+                    def span(first: int, last: int) -> tuple[datetime, datetime]:
+                        return (
+                            job.starts_at + timedelta(seconds=float(first * step)),
+                            job.starts_at + timedelta(seconds=float(last * step)),
+                        )
 
-                reader = MezzanineReader(concat, expected.width, expected.height)
-                try:
-                    encode_renditions(
-                        concat,
-                        job.frames,
-                        temporary,
-                        raw=(expected.width, expected.height),
-                        feed=gapfill.fill(
-                            reader, slates, (expected.height, expected.width), span, stats
-                        ),
+                    reader = MezzanineReader(
+                        source.listing, expected.width, expected.height, source=source
                     )
-                finally:
-                    reader.close()
-                for mode, count in (("interpolated", stats.interpolated), ("held", stats.held)):
-                    metrics.FRAMES.labels(job.camera, mode).inc(count)
-            else:
-                encode_renditions(concat, job.frames, temporary)
-        except FFmpegError as error:
-            # Name the damaged block and frame instead of only "the segment does not decode"
-            # (one frame of one block once stalled a whole night). Fixed names and frame
-            # numbers only, never paths or ffmpeg text.
-            damaged = damaged_blocks(metas, blocks)
-            for first, frame in damaged:
-                event(
-                    LOG,
-                    "mezzanine_block_damaged",
-                    logging.ERROR,
-                    camera=job.camera,
-                    block_first_frame=first,
-                    frame=frame,
-                    failed_stage=error.stage,
-                )
-            if damaged:
-                raise FFmpegError("mezzanine_block_damaged") from error
-            raise
+                    try:
+                        encode_renditions(
+                            source.listing,
+                            job.frames,
+                            temporary,
+                            raw=(expected.width, expected.height),
+                            feed=gapfill.fill(
+                                reader, slates, (expected.height, expected.width), span, stats
+                            ),
+                        )
+                    finally:
+                        reader.close()
+                    for mode, count in (
+                        ("interpolated", stats.interpolated),
+                        ("held", stats.held),
+                    ):
+                        metrics.FRAMES.labels(job.camera, mode).inc(count)
+                else:
+                    encode_renditions(source.listing, job.frames, temporary, source=source)
+            except FFmpegError as error:
+                # A changed block (FFmpeg was killed, or failed on the changed bytes) is
+                # BlocksChanged, as when the hashes were checked before the encode.
+                source.close()
+                source.verdict(discard=outputs)
+                # Name the damaged block and frame instead of only "the segment does not
+                # decode" (one frame of one block once stalled a whole night). Fixed names and
+                # frame numbers only, never paths or ffmpeg text.
+                damaged = damaged_blocks(metas, blocks)
+                for first, frame in damaged:
+                    event(
+                        LOG,
+                        "mezzanine_block_damaged",
+                        logging.ERROR,
+                        camera=job.camera,
+                        block_first_frame=first,
+                        frame=frame,
+                        failed_stage=error.stage,
+                    )
+                if damaged:
+                    raise FFmpegError("mezzanine_block_damaged") from error
+                raise
+            source.close()
+            source.verdict(discard=outputs)
+        finally:
+            source.abort()
+            source.close()
         timing = None
         for spec, tmp in temporary:
             decoded = validate_rendition(tmp, Expect(job.frames, spec.width, spec.height))

@@ -17,7 +17,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import IO
+from typing import IO, Protocol
 
 TIMESCALE = 60000
 TICKS = 1000
@@ -253,6 +253,28 @@ class BlockEncoder:
         self._errors.close()
 
 
+class PipedBlocks(Protocol):
+    """Mezzanine blocks that reach FFmpeg through one inherited pipe each (`pipe:<fd>` entries in
+    the concat list `listing`), so the caller sees every byte FFmpeg reads. `start` runs once the
+    child holds the pipes; `abort` stops feeding when the child was killed; `close` waits for
+    the feeder and releases the pipes."""
+
+    listing: Path
+    fds: tuple[int, ...]
+
+    def start(self, process: subprocess.Popen[bytes]) -> None: ...
+
+    def abort(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def _concat_input(concat: Path, source: PipedBlocks | None) -> list[str]:
+    # A concat list read from a file allows only file entries; piped blocks also need `pipe`.
+    allow = ["-protocol_whitelist", "file,pipe"] if source is not None else []
+    return [*allow, "-f", "concat", "-safe", "0", "-i", str(concat)]
+
+
 def concat_list(directory: Path, blocks: Sequence[Path]) -> Path:
     path = directory / "mezzanine.ffconcat"
     lines = ["ffconcat version 1.0"] + [f"file '{block.name}'" for block in blocks]
@@ -374,11 +396,15 @@ def encode_renditions(
     *,
     raw: tuple[int, int] | None = None,
     feed: Iterable[bytes] | None = None,
+    source: PipedBlocks | None = None,
 ) -> None:
     """One FFmpeg: decode the mezzanine once, split, scale and encode every rendition.
 
     With `feed`, the input is RGB24 frames of size `raw` (width, height) on stdin instead of
-    the mezzanine concat list (the #144 gap fill streams the mezzanine through Python)."""
+    the mezzanine concat list (the #144 gap fill streams the mezzanine through Python). With
+    `source`, `concat` is its piped listing and the blocks arrive through its pipes."""
+    if feed is not None and source is not None:
+        raise ValueError("A raw feed and piped blocks are two different inputs")
     labels = [f"r{index}" for index in range(len(outputs))]
     graph = f"[0:v]setpts=N/(60*TB),split={len(outputs)}" + "".join(
         f"[s{label}]" for label in labels
@@ -391,8 +417,7 @@ def encode_renditions(
             f"[{label}]"
         )
     if feed is None:
-        command = [*_base(), "-y", "-threads", DECODE_THREADS, "-f", "concat", "-safe", "0"]
-        command += ["-i", str(concat)]
+        command = [*_base(), "-y", "-threads", DECODE_THREADS, *_concat_input(concat, source)]
     else:
         if raw is None:
             raise ValueError("Raw input needs its frame size")
@@ -440,7 +465,7 @@ def encode_renditions(
             "mp4",
             str(path),
         ]
-    if feed is None:
+    if feed is None and source is None:
         try:
             result = subprocess.run(
                 command, capture_output=True, timeout=RENDITION_SECONDS, env=_env()
@@ -450,6 +475,33 @@ def encode_renditions(
         if result.returncode or result.stderr.strip():
             raise FFmpegError("renditions")
         return
+    if source is not None:
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+                env=_env(),
+                pass_fds=source.fds,
+            )
+            try:
+                source.start(process)
+                code = process.wait(timeout=RENDITION_SECONDS)
+            except BaseException as error:
+                source.abort()
+                process.kill()
+                process.wait()
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise FFmpegError("renditions") from None
+                raise
+            finally:
+                source.close()
+            errors.seek(0)
+            if code or errors.read().strip():
+                raise FFmpegError("renditions")
+        return
+    assert feed is not None
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors, env=_env()
@@ -475,19 +527,24 @@ def encode_renditions(
 class MezzanineReader:
     """Decodes the concatenated mezzanine to RGB24 frames, one at a time (#144)."""
 
-    def __init__(self, concat: Path, width: int, height: int) -> None:
+    def __init__(
+        self, concat: Path, width: int, height: int, *, source: PipedBlocks | None = None
+    ) -> None:
         self.frame_bytes = width * height * 3
+        self._source = source
         self._errors: IO[bytes] = tempfile.TemporaryFile()
-        command = [*_base(), "-threads", DECODE_THREADS, "-f", "concat", "-safe", "0"]
-        command += ["-i", str(concat), "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24"]
-        command += ["pipe:1"]
+        command = [*_base(), "-threads", DECODE_THREADS, *_concat_input(concat, source)]
+        command += ["-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
         self._process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
             stderr=self._errors,
             stdin=subprocess.DEVNULL,
             env=_env(),
+            pass_fds=source.fds if source is not None else (),
         )
+        if source is not None:
+            source.start(self._process)
 
     def __iter__(self) -> Iterator[bytes]:
         assert self._process.stdout is not None
@@ -514,8 +571,13 @@ class MezzanineReader:
 
     def close(self) -> None:
         if self._process.poll() is None:
+            # Stopped early: the piped blocks are no longer needed, so stop feeding them.
+            if self._source is not None:
+                self._source.abort()
             self._process.kill()
             self._process.wait()
+        if self._source is not None:
+            self._source.close()
         if self._process.stdout is not None:
             self._process.stdout.close()
         self._errors.close()
