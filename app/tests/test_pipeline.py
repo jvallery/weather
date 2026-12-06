@@ -1062,6 +1062,52 @@ def test_slow_grid_and_default_cadence() -> None:
     assert config.expected.max_lag == 6
 
 
+def test_mezzanine_hash_check_is_paced_to_its_read_cap(tmp_path: Path) -> None:
+    import hashlib
+
+    data = bytes(range(256)) * (4 * 4096 + 17)  # just over 4 MiB: five 1 MiB reads
+    path = tmp_path / "block.mkv"
+    path.write_bytes(data)
+    now = [100.0]
+    sleeps: list[float] = []
+    reads: list[tuple[int, float]] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    rate = 2 * (1 << 20)  # 2 MiB/s: each 1 MiB read must end 0.5 s after the previous one
+    digest = file_sha256(
+        path,
+        bytes_per_second=rate,
+        clock=lambda: now[0],
+        sleep=sleep,
+        on_read=lambda size, slept: reads.append((size, slept)),
+    )
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert sum(size for size, _ in reads) == len(data)
+    # The clock only moves while sleeping, so the mean rate from the first byte is exactly the cap.
+    assert now[0] - 100.0 == pytest.approx(len(data) / rate)
+    assert [slept for _, slept in reads] == pytest.approx(sleeps)
+    # Unpaced: the same digest and no wait.
+    sleeps.clear()
+    assert file_sha256(path, sleep=sleep) == digest and sleeps == []
+
+
+def test_verify_read_cap_configuration() -> None:
+    from weather.pipeline.worker import DEFAULT_VERIFY_READ_MIBPS, PipelineConfig
+
+    assert PipelineConfig.from_environment("skycam_west", {}).verify_read_mibps == 32
+    assert DEFAULT_VERIFY_READ_MIBPS == 32
+    env = {"WEATHER_PIPELINE_VERIFY_READ_MIBPS": "0"}
+    assert PipelineConfig.from_environment("skycam_west", env).verify_read_mibps == 0
+    for bad in ("-1", "1025", "fast"):
+        with pytest.raises(ValueError):
+            PipelineConfig.from_environment(
+                "skycam_west", {"WEATHER_PIPELINE_VERIFY_READ_MIBPS": bad}
+            )
+
+
 @needs_ffmpeg
 @CADENCES
 def test_hour_straddling_segment_off_the_hour_renders_every_frame(

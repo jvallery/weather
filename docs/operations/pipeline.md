@@ -100,7 +100,7 @@ the watermark checks and the hourly pass keep running while a backlog catches up
 ## Finalize and publish
 
 When the last block is durable the pipeline sets `mezzanine_durable_at`,
-moves the segment to `processing` and, in one FFmpeg run, concatenates the
+moves the segment to `processing`, reads every block back to check its hash, and, in one FFmpeg run, concatenates the
 blocks and encodes `native` (source geometry, CRF 20), `web` (≤1920 wide, CRF
 21) and `mobile` (≤1280 wide, CRF 23): H.264 High, yuv420p, BT.709 tags, even
 dimensions, no upscaling, `setsar=1`, CFR 60, exactly N frames, no audio,
@@ -112,6 +112,15 @@ decoded from the validated native rendition, as JPEG and WebP at 1920, 960
 and 480 wide (roles `poster`, `poster_960`, `poster_480`, `poster_webp`,
 `poster_webp960`, `poster_webp480`); a poster is never a slate (known exactly
 from the block metadata).
+
+The hash check reads the whole mezzanine, the largest read of the day from the staging share: a
+daytime segment is tens of GB, and the three cameras reach their dusk boundary within minutes of
+each other. Unpaced, the three checks read 50 to 75 MB/s each at once, which slowed other writers
+on the same storage. The check is therefore paced at `WEATHER_PIPELINE_VERIFY_READ_MIBPS` (32 MiB/s
+per camera): a December daytime segment's check takes about 22 minutes instead of 12, and the
+finalize still ends well inside the two-hour publication deadline. Only the rate changes; the
+check, its hour and the encoded bytes do not. `weather_pipeline_verify_read_bytes_total` and
+`weather_pipeline_verify_paced_seconds_total` show its rate and how long it waited.
 
 Finalize is the pipeline's memory peak: the rendition FFmpeg (about 2.6 GiB, mostly the three
 x264 encoders) plus, for a segment with gaps, the mezzanine reader that feeds the gap fill.
@@ -253,6 +262,7 @@ before changing the renderer or removing any previously committed blocks.
 | `WEATHER_IMAGE_DIGEST` | `unpinned` | Recorded in every RenderResult; deployed value is the `weather-app` pin, copied by a kustomize replacement (weather#223) |
 | `WEATHER_FFMPEG` | `ffmpeg` on PATH | Tests only |
 | `WEATHER_PREVIEW_SKEW_SECONDS` | 30 | Preview skew margin, 30–600 ([clock offset](media.md#clock-offset)) |
+| `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 32 | Read-rate cap of the mezzanine hash check before encoding, 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
 | `WEATHER_CLEANUP_*` | dry run | Staging cleanup; see [media operations](media.md#staging-cleanup-and-pressure) |
 
 Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer` and
@@ -297,6 +307,7 @@ it on a workstation.
 | `weather_pipeline_slot_coverage_ratio{camera}` | Last finalized segment's slot coverage |
 | `weather_pipeline_segments_total{camera,state}` | Finalized segments by state |
 | `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |
+| `weather_pipeline_verify_read_bytes_total{camera}`, `weather_pipeline_verify_paced_seconds_total{camera}` | Mezzanine bytes read back by the pre-encode hash check, and the seconds it waited under `WEATHER_PIPELINE_VERIFY_READ_MIBPS`; `rate()` of the first is the check's read rate |
 | `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; the segment retries every 10 s |
 | `weather_pipeline_keograms_total{camera,state}` | Final keogram statuses; compare with segments for expected vs published. `failed` needs the log's stage and type |
 | `weather_pipeline_keogram_missing_bins{camera}` | Gap columns in the last published keogram |

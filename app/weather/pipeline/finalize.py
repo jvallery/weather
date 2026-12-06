@@ -206,8 +206,13 @@ def prepare(
     *,
     weather: dict[str, Any] | None,
     expected_revision: int,
+    verify_bytes_per_second: float | None = None,
 ) -> Prepared:
-    """Everything up to the catalog: deterministic, CPU-bound, resumable."""
+    """Everything up to the catalog: deterministic, CPU-bound, resumable.
+
+    Before encoding, every mezzanine block is read back to check its hash. That read is the
+    largest single read of the day (the whole daytime mezzanine at the dusk boundary), so
+    `verify_bytes_per_second` caps its rate; None reads at full speed."""
     path = renderer.directory / RESULT
     if path.exists():
         return Prepared.load(path)
@@ -264,8 +269,17 @@ def prepare(
     out.mkdir(exist_ok=True)
     if state != "unavailable":
         blocks = renderer.block_paths()
+        read = metrics.VERIFY_READ.labels(job.camera)
+        paced = metrics.VERIFY_PACED.labels(job.camera)
+
+        def counted(size: int, slept: float) -> None:
+            read.inc(size)
+            if slept:
+                paced.inc(slept)
+
         for meta, block in zip(metas, blocks, strict=True):
-            if file_sha256(block) != meta["mkv_sha256"]:
+            digest = file_sha256(block, bytes_per_second=verify_bytes_per_second, on_read=counted)
+            if digest != meta["mkv_sha256"]:
                 raise BlocksChanged("Mezzanine block changed on the staging share")
         concat = concat_list(renderer.blocks_dir, blocks)
         specs = rendition_specs(expected.width, expected.height)
