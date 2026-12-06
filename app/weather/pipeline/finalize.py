@@ -201,13 +201,35 @@ def damaged_blocks(metas: list[dict[str, Any]], blocks: list[Path]) -> list[tupl
     return damaged
 
 
+def verify_rate(
+    cap: float | None, remaining_bytes: int, seconds_left: float | None
+) -> float | None:
+    """The read rate for the rest of the hash check: `cap`, raised just enough to finish the
+    remaining bytes by the check's budget (`seconds_left`), so pacing never pushes the encode
+    past the publication deadline. None (unpaced) without a cap or once the budget is spent."""
+    if cap is None:
+        return None
+    if seconds_left is None:
+        return cap
+    if seconds_left <= 0:
+        return None
+    return max(cap, remaining_bytes / seconds_left)
+
+
 def prepare(
     renderer: SegmentRenderer,
     *,
     weather: dict[str, Any] | None,
     expected_revision: int,
+    verify_bytes_per_second: float | None = None,
+    verify_until: datetime | None = None,
 ) -> Prepared:
-    """Everything up to the catalog: deterministic, CPU-bound, resumable."""
+    """Everything up to the catalog: deterministic, CPU-bound, resumable.
+
+    Before encoding, every mezzanine block is read back to check its hash. That read is the
+    largest single read of the day (the whole daytime mezzanine at the dusk boundary), so it
+    runs at `verify_bytes_per_second`, raised as needed to finish by `verify_until`
+    (`verify_rate`); None reads at full speed."""
     path = renderer.directory / RESULT
     if path.exists():
         return Prepared.load(path)
@@ -264,8 +286,25 @@ def prepare(
     out.mkdir(exist_ok=True)
     if state != "unavailable":
         blocks = renderer.block_paths()
+        read = metrics.VERIFY_READ.labels(job.camera)
+        paced = metrics.VERIFY_PACED.labels(job.camera)
+
+        def counted(size: int, slept: float) -> None:
+            read.inc(size)
+            if slept:
+                paced.inc(slept)
+
+        remaining = sum(block.stat().st_size for block in blocks)
         for meta, block in zip(metas, blocks, strict=True):
-            if file_sha256(block) != meta["mkv_sha256"]:
+            left = (
+                (verify_until - datetime.now(UTC)).total_seconds()
+                if verify_until is not None
+                else None
+            )
+            rate = verify_rate(verify_bytes_per_second, remaining, left)
+            digest = file_sha256(block, bytes_per_second=rate, on_read=counted)
+            remaining -= block.stat().st_size
+            if digest != meta["mkv_sha256"]:
                 raise BlocksChanged("Mezzanine block changed on the staging share")
         concat = concat_list(renderer.blocks_dir, blocks)
         specs = rendition_specs(expected.width, expected.height)

@@ -96,11 +96,32 @@ def durable_write(path: Path, data: bytes) -> None:
     fsync_dir(path.parent)
 
 
-def file_sha256(path: Path) -> str:
+def file_sha256(
+    path: Path,
+    *,
+    bytes_per_second: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    on_read: Callable[[int, float], None] | None = None,
+) -> str:
+    """SHA-256 of a file read in 1 MiB chunks. With `bytes_per_second`, the read is paced so
+    that its mean rate from the first byte stays at or under that rate; `on_read(bytes,
+    slept_seconds)` is called after every chunk."""
     digest = hashlib.sha256()
+    start = clock()
+    done = 0
     with path.open("rb") as handle:
         while chunk := handle.read(1 << 20):
             digest.update(chunk)
+            done += len(chunk)
+            slept = 0.0
+            if bytes_per_second:
+                ahead = start + done / bytes_per_second - clock()
+                if ahead > 0:
+                    sleep(ahead)
+                    slept = ahead
+            if on_read is not None:
+                on_read(len(chunk), slept)
     return digest.hexdigest()
 
 

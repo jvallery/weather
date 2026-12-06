@@ -1062,6 +1062,76 @@ def test_slow_grid_and_default_cadence() -> None:
     assert config.expected.max_lag == 6
 
 
+def test_mezzanine_hash_check_is_paced_to_its_read_cap(tmp_path: Path) -> None:
+    import hashlib
+
+    data = bytes(range(256)) * (4 * 4096 + 17)  # just over 4 MiB: five 1 MiB reads
+    path = tmp_path / "block.mkv"
+    path.write_bytes(data)
+    now = [100.0]
+    sleeps: list[float] = []
+    reads: list[tuple[int, float]] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    rate = 2 * (1 << 20)  # 2 MiB/s: each 1 MiB read must end 0.5 s after the previous one
+    digest = file_sha256(
+        path,
+        bytes_per_second=rate,
+        clock=lambda: now[0],
+        sleep=sleep,
+        on_read=lambda size, slept: reads.append((size, slept)),
+    )
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert sum(size for size, _ in reads) == len(data)
+    # The clock only moves while sleeping, so the mean rate from the first byte is exactly the cap.
+    assert now[0] - 100.0 == pytest.approx(len(data) / rate)
+    assert [slept for _, slept in reads] == pytest.approx(sleeps)
+    # Unpaced: the same digest and no wait.
+    sleeps.clear()
+    assert file_sha256(path, sleep=sleep) == digest and sleeps == []
+
+
+def test_verify_read_cap_configuration() -> None:
+    from weather.pipeline.worker import PipelineConfig
+
+    config = PipelineConfig.from_environment("skycam_west", {})
+    assert (config.verify_read_mibps, config.verify_budget_minutes) == (16, 45)
+    env = {
+        "WEATHER_PIPELINE_VERIFY_READ_MIBPS": "0",
+        "WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES": "30",
+    }
+    config = PipelineConfig.from_environment("skycam_west", env)
+    assert (config.verify_read_mibps, config.verify_budget_minutes) == (0, 30)
+    for name, bad in (
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "-1"),
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "1025"),
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "fast"),
+        ("WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES", "5"),
+        ("WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES", "91"),
+    ):
+        with pytest.raises(ValueError):
+            PipelineConfig.from_environment("skycam_west", {name: bad})
+
+
+def test_verify_rate_holds_the_cap_until_the_budget_needs_more() -> None:
+    from weather.pipeline.finalize import verify_rate
+
+    cap = 16 * (1 << 20)
+    # A December skycam check (25 GB, 40 min left) stays at the cap.
+    assert verify_rate(cap, 25 * 10**9, 2400) == cap
+    # A 45 GB check with 40 min left needs 18.75 MB/s: raised just enough.
+    assert verify_rate(cap, 45 * 10**9, 2400) == pytest.approx(45 * 10**9 / 2400)
+    # Past its budget (a late finalize after a restart) the check runs unpaced.
+    assert verify_rate(cap, 45 * 10**9, 0) is None
+    assert verify_rate(cap, 1, -5) is None
+    # No cap: unpaced; no budget: the cap alone.
+    assert verify_rate(None, 45 * 10**9, 2400) is None
+    assert verify_rate(cap, 45 * 10**9, None) == cap
+
+
 @needs_ffmpeg
 @CADENCES
 def test_hour_straddling_segment_off_the_hour_renders_every_frame(
