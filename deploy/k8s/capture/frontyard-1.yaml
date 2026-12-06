@@ -14,7 +14,7 @@ metadata:
     argocd.argoproj.io/sync-wave: '2'
 spec:
   # Pause or stop this camera by setting 0 here (docs/operations/capture.md).
-  replicas: 1
+  replicas: 0
   revisionHistoryLimit: 3
   podManagementPolicy: OrderedReady
   updateStrategy:
