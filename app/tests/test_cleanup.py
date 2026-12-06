@@ -1094,3 +1094,239 @@ def test_only_reasons_that_prove_no_input_finalize_an_hour() -> None:
     # outage (`selection_expired`) or a withdrawal never releases the hour's raw chunks.
     assert set(cleanup_module.NO_INPUT) == {"no_capture", "no_eligible_capture", "no_segment"}
     assert not {"selection_expired", "withdrawn"} & set(cleanup_module.NO_INPUT)
+
+
+# Abandoned render directories and orphan files -------------------------------------------------
+
+
+def aged(path: Path, when: datetime) -> None:
+    """Set the mtime of `path` and everything under it (deepest first) to `when`."""
+    stamp = when.timestamp()
+    for root, dirs, files in os.walk(path, topdown=False):
+        for name in (*files, *dirs):
+            os.utime(os.path.join(root, name), (stamp, stamp), follow_symlinks=False)
+    os.utime(path, (stamp, stamp))
+
+
+def test_abandoned_render_rule_never_names_a_directory_the_pipeline_can_still_open() -> None:
+    from weather.scheduler.cleanup import abandoned, render_live
+
+    now = at(24 * 60)
+    late = now - timedelta(days=30)
+
+    def state(**kw: object) -> RenderState:
+        base = RenderState(uuid.uuid4(), True, "processing", late, False, False, True, "v1")
+        return replace(base, **kw)  # type: ignore[arg-type]
+
+    # A current started segment stays selected until it finalizes, however late: never.
+    for kept in ("scheduled", "processing", "unavailable", "published", "partial"):
+        assert render_live(state(state=kept), "v1", now)
+        assert abandoned(state(state=kept), "v1", now) is None
+    # Scheduled or processing is selected whether or not it finalized or started.
+    assert abandoned(state(state="scheduled", finalized=True, started=False), "v1", now) is None
+    # Not started and within LATE_RENDER plus the clock margin of its end: still selectable.
+    recent = state(
+        state="unavailable",
+        started=False,
+        recipe=None,
+        ends_at=now - timedelta(hours=12, minutes=59),
+    )
+    assert abandoned(recent, "v1", now) is None
+    # No release point yet: any recipe directory may be the one it resumes.
+    assert abandoned(state(recipe=None), "other", now) is None
+    # Never selected again.
+    assert abandoned(None, "v1", now) == "no_segment"
+    assert abandoned(state(current=False), "v1", now) == "superseded"
+    assert abandoned(state(), "v0", now) == "other_recipe"
+    withdrawn = state(state="published", finalized=True, published=False)
+    assert abandoned(withdrawn, "v1", now) == "unpublished"
+    # What the release rule already deletes is not abandoned.
+    assert abandoned(replace(withdrawn, published=True), "v1", now) is None
+    assert abandoned(state(state="unavailable", finalized=True), "v1", now) is None
+
+
+def test_stale_settings_default_to_dry_run_and_never_shorten_the_abandoned_age() -> None:
+    defaults = CleanupSettings.from_environment({})
+    assert defaults.stale_enabled is False
+    assert (defaults.abandoned_idle_hours, defaults.abandoned_grace_hours) == (13, 24)
+    assert (defaults.orphan_days, defaults.stale_max_per_pass) == (2, 20)
+    with pytest.raises(ValueError):
+        CleanupSettings(abandoned_idle_hours=12)
+    with pytest.raises(ValueError):
+        CleanupSettings(orphan_days=0)
+    with pytest.raises(ValueError):
+        CleanupSettings.from_environment({"WEATHER_CLEANUP_STALE_MAX_PER_PASS": "0"})
+
+
+def render_tree(root: Path, name: str, when: datetime, size: int = 10) -> Path:
+    directory = root / name
+    (directory / "blocks").mkdir(parents=True)
+    (directory / "blocks" / "00000.mkv").write_bytes(b"m" * size)
+    aged(directory, when)
+    return directory
+
+
+def test_abandoned_render_directories_go_only_after_idle_and_grace(tmp_path: Path) -> None:
+    from weather.scheduler.cleanup import ABANDONED_BYTES, ABANDONED_DIRS
+
+    now = at(60 * 24 * 10)
+    root = tmp_path / "render" / CAMERA
+    old = now - timedelta(hours=40)
+    seg = uuid.uuid4()
+    live = RenderState(seg, True, "unavailable", now - timedelta(days=5), False, False, True, "v1")
+    dirs = {
+        # Current and started: the pipeline keeps selecting it. Kept however idle.
+        "live": render_tree(root, "2026-10-28_daytime_r1-v1", old),
+        # The same segment's directory for a recipe its release point does not name.
+        "recipe": render_tree(root, "2026-10-28_daytime_r1-v0", old),
+        "superseded": render_tree(root, "2026-10-29_daytime_r1-v1", old),
+        "no_row": render_tree(root, "2026-10-30_daytime_r1-v1", old),
+        # Abandoned but idle only 20 h: in its grace period.
+        "grace": render_tree(root, "2026-10-31_daytime_r1-v1", now - timedelta(hours=20)),
+        # Abandoned by the catalog but written 2 h ago: not idle, so not abandoned.
+        "busy": render_tree(root, "2026-11-01_daytime_r1-v1", now - timedelta(hours=2)),
+    }
+    catalog = FakeCatalog(now)
+    superseded = replace(live, segment_id=uuid.uuid4(), current=False)
+    catalog.render_states = {
+        (date(2026, 10, 28), "daytime", 1): live,
+        (date(2026, 10, 29), "daytime", 1): superseded,
+        (date(2026, 10, 31), "daytime", 1): superseded,
+        (date(2026, 11, 1), "daytime", 1): superseded,
+    }
+    # Dry run (stale sweeps off): reported and exported, nothing decided or removed.
+    report = run(make(tmp_path, catalog).run())
+    assert report["render_abandoned"] == 4 and report["render_abandoned_due"] == 3
+    assert report["render_abandoned_bytes"] == 40 and "deleted_render" not in report
+    assert all(path.exists() for path in dirs.values()) and not catalog.deletions
+    assert ABANDONED_DIRS.labels(CAMERA)._value.get() == 4
+    # Enabled: only the three past idle plus grace go, each with an audit row.
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["deleted_render"] == 2 and report["deleted_orphan"] == 1
+    gone = {"recipe", "superseded", "no_row"}
+    assert {k for k, path in dirs.items() if not path.exists()} == gone
+    assert ABANDONED_DIRS.labels(CAMERA)._value.get() == 1
+    assert ABANDONED_BYTES.labels(CAMERA)._value.get() == 10
+    recipe = catalog.deletions[f"render/{CAMERA}/{dirs['recipe'].name}"]
+    assert recipe.kind == "render" and recipe.reason == "abandoned_other_recipe"
+    assert recipe.segment_id == seg
+    orphan = catalog.deletions[f"render/{CAMERA}/{dirs['no_row'].name}"]
+    assert orphan.kind == "orphan" and orphan.reason == "abandoned_no_segment"
+    assert orphan.segment_id is None
+    # A write under the grace directory restarts its idle age: 20 h later it is back in grace
+    # (idle 20 h), as is the busy one (idle 22 h). Neither is due.
+    (dirs["grace"] / "blocks" / "00060.mkv").write_bytes(b"n")
+    aged(dirs["grace"], now)
+    catalog.clock = now + timedelta(hours=20)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["render_abandoned"] == 2 and "render_abandoned_due" not in report
+    assert dirs["grace"].exists() and dirs["busy"].exists()
+    # Past idle plus grace: an explicit dry run, or a disabled cleanup, still deletes nothing.
+    catalog.clock = now + timedelta(days=5)
+    run(make(tmp_path, catalog, stale_enabled=True).run(dry_run=True))
+    run(make(tmp_path, catalog, enabled=False, stale_enabled=True).run())
+    assert dirs["grace"].exists() and dirs["busy"].exists()
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["deleted_render"] == 2 and dirs["live"].exists()
+    assert {p.name for p in root.iterdir()} == {dirs["live"].name}
+
+
+def orphan_fixture(staging: Path, now: datetime) -> dict[str, Path]:
+    """An old sealed hour and the tmp directory with every kind of file the sweep must judge."""
+    old = now - timedelta(days=3)
+    hour = staging / "sealed" / CAMERA / "2026-10-23T15Z"
+    hour.mkdir(parents=True)
+    tmp = staging / "tmp" / CAMERA
+    tmp.mkdir(parents=True)
+    synthetic.write_chunks(
+        staging / "other", "skycam_west", frames(T0, range(0, 60, 2)), geometry=(W, H),
+        cadence_ms=2000,
+    )
+    [foreign] = (staging / "other").rglob("*.tar")
+    files = {
+        "junk": hour / "notes.txt",
+        "garbage": hour / "garbage.tar",
+        "foreign": hour / "foreign.tar",  # another camera's well-formed chunk: evidence
+        "dot": hour / ".nfs0001",
+        "stray": tmp / "core.1234",
+        "young": tmp / "fresh.bin",
+    }
+    os.rename(foreign, files["foreign"])
+    for key, path in files.items():
+        if not path.exists():
+            path.write_bytes(key.encode() * 10)
+    (hour / "link.txt").symlink_to(files["junk"])
+    for key, path in files.items():
+        stamp = (now - timedelta(hours=1) if key == "young" else old).timestamp()
+        os.utime(path, (stamp, stamp))
+    return files
+
+
+def test_orphan_files_go_after_the_orphan_age_and_chunks_never_do(tmp_path: Path) -> None:
+    from weather.scheduler.cleanup import ORPHAN_FILES
+
+    now = at(60 * 24 * 5)
+    files = orphan_fixture(tmp_path, now)
+    catalog = FakeCatalog(now)
+    report = run(make(tmp_path, catalog).run())
+    assert report["orphan"] == 3 and report["orphan_bytes"] == sum(
+        files[k].stat().st_size for k in ("junk", "garbage", "stray")
+    )
+    assert ORPHAN_FILES.labels(CAMERA)._value.get() == 3 and not catalog.deletions
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["deleted_orphan"] == 3 and ORPHAN_FILES.labels(CAMERA)._value.get() == 0
+    assert {k for k, path in files.items() if not path.exists()} == {"junk", "garbage", "stray"}
+    assert (tmp_path / "sealed" / CAMERA / "2026-10-23T15Z" / "link.txt").is_symlink()
+    for key in ("junk", "garbage", "stray"):
+        decision = catalog.deletions[str(files[key].relative_to(tmp_path))]
+        assert decision.kind == "orphan" and decision.reason == "orphan"
+        assert decision.chunk_id is None and decision.segment_id is None
+    # The foreign chunk stays unindexed evidence, as before.
+    assert report["unindexed"] >= 2
+    # A catalogued chunk is never an orphan, however old its hour.
+    corpus(tmp_path)
+    for path in (tmp_path / "sealed" / CAMERA).rglob("*.tar"):
+        os.utime(path, ((now - timedelta(days=4)).timestamp(),) * 2)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert "orphan" not in report and len(sealed(tmp_path)) == 11
+
+
+def test_stale_deletions_are_bounded_per_pass(tmp_path: Path) -> None:
+    now = at(60 * 24 * 5)
+    tmp = tmp_path / "tmp" / CAMERA
+    tmp.mkdir(parents=True)
+    for n in range(5):
+        (tmp / f"stray-{n}").write_bytes(b"s")
+        os.utime(tmp / f"stray-{n}", ((now - timedelta(days=3)).timestamp(),) * 2)
+    catalog = FakeCatalog(now)
+    report = run(make(tmp_path, catalog, stale_enabled=True, stale_max_per_pass=2).run())
+    assert report["deleted_orphan"] == 2 and report["stale_deferred"] == 3
+    assert len(list(tmp.iterdir())) == 3
+    report = run(make(tmp_path, catalog, stale_enabled=True, stale_max_per_pass=2).run())
+    assert report["deleted_orphan"] == 2 and len(list(tmp.iterdir())) == 1
+
+
+def test_orphan_targets_are_revalidated_and_a_chunk_is_never_unlinked(tmp_path: Path) -> None:
+    from weather.scheduler.cleanup import UnsafeTarget
+
+    [chunk, *_] = corpus(tmp_path)
+    name = str(chunk.relative_to(tmp_path))
+    # A row naming a well-formed chunk as an orphan: kept (counted as an identity mismatch).
+    assert not remove(tmp_path, Deletion(kind="orphan", camera=CAMERA, name=name, bytes=0,
+                                         reason="orphan"))
+    assert chunk.exists()
+    bad = [
+        f"sealed/{CAMERA}/{chunk.parent.name}",  # a directory under the sealed pattern
+        f"sealed/{CAMERA}/{chunk.parent.name}/.nfs0001",
+        f"sealed/skycam_west/{chunk.parent.name}/x.txt",  # another camera
+        f"previews/{CAMERA}/x",
+        f"tmp/{CAMERA}/../sealed",
+    ]
+    (tmp_path / "tmp" / CAMERA).mkdir(parents=True, exist_ok=True)
+    os.symlink(tmp_path / "sealed" / CAMERA, tmp_path / "tmp" / CAMERA / "sealed")
+    bad.append(f"tmp/{CAMERA}/sealed")  # a symlink to sealed input
+    for target in bad:
+        with pytest.raises(UnsafeTarget):
+            remove(tmp_path, Deletion(kind="orphan", camera=CAMERA, name=target, bytes=0,
+                                      reason="orphan"))
+    assert chunk.exists() and (tmp_path / "sealed" / CAMERA).is_dir()

@@ -517,6 +517,81 @@ def test_reconcile_marks_a_deleted_object_unavailable_and_the_api_reports_it(
     asyncio.run(check())
 
 
+def test_stale_sweeps_audit_rows_and_the_recipe_against_the_real_schema(tmp_path: Path) -> None:
+    """Migration 0021: `orphan` rows are admitted only inside their camera's sealed hour, tmp
+    or render directory, and never for a dot file; the render query returns the segment's
+    recipe, so a directory of another recipe, past idle and grace, is deleted with a `render`
+    row although its segment is current, started and unfinalized."""
+
+    async def check() -> None:
+        worker = engine("weather_worker")
+        catalog = SqlCatalog(worker)
+        day = (NOW - timedelta(days=5)).date()
+        try:
+            async with worker.begin() as connection:
+                await schedule.freeze(connection, SITE, [cycle_for(day)])
+            [seg] = await rows(
+                worker,
+                "SELECT id FROM weather.segment WHERE camera_id=:c AND cycle_date=:d "
+                "AND kind='daytime'",
+                c=CAMERA,
+                d=day,
+            )
+            for name in (
+                f"sealed/{CAMERA}/2026-10-23T15Z/notes.txt",
+                f"tmp/{CAMERA}/core.1234",
+                f"render/{CAMERA}/2026-10-21_daytime_r1-v1",
+            ):
+                orphan = Deletion(kind="orphan", camera=CAMERA, name=name, bytes=1, reason="orphan")
+                assert await catalog.decide(orphan) is not None
+            for name in (
+                f"sealed/{CAMERA}/2026-10-23T15Z/.nfs0001",
+                "sealed/skycam_west/2026-10-23T15Z/notes.txt",
+                f"tmp/{CAMERA}/a/b",
+                f"previews/{CAMERA}/x",
+            ):
+                with pytest.raises(DBAPIError):
+                    await catalog.decide(
+                        Deletion(kind="orphan", camera=CAMERA, name=name, bytes=1, reason="x")
+                    )
+            # A current, started, unfinalized segment whose release point names another recipe:
+            # the renderer opens only `<key>-v2`, so the `-v1` directory can never be read.
+            async with worker.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE weather.segment SET mezzanine_through=starts_at,"
+                        "mezzanine_recipe='v2' WHERE id=:id"
+                    ),
+                    {"id": seg.id},
+                )
+            directory = tmp_path / "render" / CAMERA / f"{day.isoformat()}_daytime_r1-v1"
+            (directory / "blocks").mkdir(parents=True)
+            (directory / "blocks" / "00000.mkv").write_bytes(b"m" * 64)
+            stamp = (NOW - timedelta(hours=40)).timestamp()
+            for path in (directory / "blocks" / "00000.mkv", directory / "blocks", directory):
+                os.utime(path, (stamp, stamp))
+            key = (day, "daytime", 1)
+            assert (await catalog.renders(CAMERA, [key]))[key].recipe == "v2"
+            cleanup = Cleanup(
+                CAMERA,
+                tmp_path,
+                catalog,
+                CleanupSettings(enabled=True, stale_enabled=True),
+                lag=LAG,
+                expected=(2000, 0, W, H),
+            )
+            report = await cleanup.run()
+            assert report["deleted_render"] == 1 and not directory.exists()
+            [audit] = await rows(
+                worker, "SELECT * FROM weather.staging_deletion WHERE class='render'"
+            )
+            assert audit.segment_id == seg.id and audit.reason == "abandoned_other_recipe"
+        finally:
+            await worker.dispose()
+
+    asyncio.run(check())
+
+
 async def lifecycle_fixtures(worker: AsyncEngine, buckets: dict[str, ObjectStore], tmp: Path
                              ) -> dict[str, Any]:
     publisher = Publisher(worker, buckets)
