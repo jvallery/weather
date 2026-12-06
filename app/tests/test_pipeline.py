@@ -1095,17 +1095,41 @@ def test_mezzanine_hash_check_is_paced_to_its_read_cap(tmp_path: Path) -> None:
 
 
 def test_verify_read_cap_configuration() -> None:
-    from weather.pipeline.worker import DEFAULT_VERIFY_READ_MIBPS, PipelineConfig
+    from weather.pipeline.worker import PipelineConfig
 
-    assert PipelineConfig.from_environment("skycam_west", {}).verify_read_mibps == 32
-    assert DEFAULT_VERIFY_READ_MIBPS == 32
-    env = {"WEATHER_PIPELINE_VERIFY_READ_MIBPS": "0"}
-    assert PipelineConfig.from_environment("skycam_west", env).verify_read_mibps == 0
-    for bad in ("-1", "1025", "fast"):
+    config = PipelineConfig.from_environment("skycam_west", {})
+    assert (config.verify_read_mibps, config.verify_budget_minutes) == (16, 45)
+    env = {
+        "WEATHER_PIPELINE_VERIFY_READ_MIBPS": "0",
+        "WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES": "30",
+    }
+    config = PipelineConfig.from_environment("skycam_west", env)
+    assert (config.verify_read_mibps, config.verify_budget_minutes) == (0, 30)
+    for name, bad in (
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "-1"),
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "1025"),
+        ("WEATHER_PIPELINE_VERIFY_READ_MIBPS", "fast"),
+        ("WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES", "5"),
+        ("WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES", "91"),
+    ):
         with pytest.raises(ValueError):
-            PipelineConfig.from_environment(
-                "skycam_west", {"WEATHER_PIPELINE_VERIFY_READ_MIBPS": bad}
-            )
+            PipelineConfig.from_environment("skycam_west", {name: bad})
+
+
+def test_verify_rate_holds_the_cap_until_the_budget_needs_more() -> None:
+    from weather.pipeline.finalize import verify_rate
+
+    cap = 16 * (1 << 20)
+    # A December skycam check (25 GB, 40 min left) stays at the cap.
+    assert verify_rate(cap, 25 * 10**9, 2400) == cap
+    # A 45 GB check with 40 min left needs 18.75 MB/s: raised just enough.
+    assert verify_rate(cap, 45 * 10**9, 2400) == pytest.approx(45 * 10**9 / 2400)
+    # Past its budget (a late finalize after a restart) the check runs unpaced.
+    assert verify_rate(cap, 45 * 10**9, 0) is None
+    assert verify_rate(cap, 1, -5) is None
+    # No cap: unpaced; no budget: the cap alone.
+    assert verify_rate(None, 45 * 10**9, 2400) is None
+    assert verify_rate(cap, 45 * 10**9, None) == cap
 
 
 @needs_ffmpeg

@@ -64,10 +64,12 @@ MAX_BACKOFF = 1800
 WEATHER_PATIENCE = timedelta(hours=1)
 # The read-back of a segment's mezzanine before encoding is the day's largest read from the
 # staging share: every camera reaches its dusk boundary within minutes, and unpaced the three
-# hash checks read 50-75 MB/s each at once. 32 MiB/s per camera keeps their sum near 100 MB/s;
-# a December daytime mezzanine (about 45 GB) then takes about 22 minutes instead of 12, and the
-# finalize still ends well inside the two-hour publication deadline. 0 reads unpaced.
-DEFAULT_VERIFY_READ_MIBPS = 32
+# hash checks read 50-75 MB/s each at once. At 16 MiB/s per camera the three read about 50 MB/s
+# together, about what their encodes read afterwards. The cap is raised for a large segment just
+# enough to finish the check by its budget (45 min after the boundary), so the encode still ends
+# inside the two-hour publication deadline; a check already past its budget runs unpaced.
+DEFAULT_VERIFY_READ_MIBPS = 16
+DEFAULT_VERIFY_BUDGET_MINUTES = 45
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,8 @@ class PipelineConfig:
     region_error: bool = False
     # Read-rate cap of the mezzanine hash check before encoding, MiB/s; 0 is unpaced.
     verify_read_mibps: int = DEFAULT_VERIFY_READ_MIBPS
+    # Minutes after the segment boundary by which the paced hash check must finish.
+    verify_budget_minutes: int = DEFAULT_VERIFY_BUDGET_MINUTES
 
     @classmethod
     def from_environment(
@@ -122,6 +126,12 @@ class PipelineConfig:
                 verify_read_mibps=int(
                     env.get("WEATHER_PIPELINE_VERIFY_READ_MIBPS", str(DEFAULT_VERIFY_READ_MIBPS))
                 ),
+                verify_budget_minutes=int(
+                    env.get(
+                        "WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES",
+                        str(DEFAULT_VERIFY_BUDGET_MINUTES),
+                    )
+                ),
             )
         except ValueError, OSError:
             raise ValueError("Invalid pipeline configuration") from None
@@ -131,6 +141,7 @@ class PipelineConfig:
             or not 1 <= config.chunk_seconds <= 300
             or not 30 <= config.skew_seconds <= 600
             or not 0 <= config.verify_read_mibps <= 1024
+            or not 10 <= config.verify_budget_minutes <= 90
             or not 1000 <= expected.cadence_ms <= 3_600_000
             or not 0 <= expected.phase_ms < expected.cadence_ms
             or not (0 < width <= 16384 and 0 < height <= 16384)
@@ -300,6 +311,8 @@ class Worker:
             weather=weather,
             expected_revision=revision,
             verify_bytes_per_second=rate * (1 << 20) if rate else None,
+            verify_until=row.job.ends_at
+            + timedelta(minutes=self.config.verify_budget_minutes),
         )
         progress[0] = "publish"
         outcome = await self._publish(row, renderer, prepared)

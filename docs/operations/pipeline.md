@@ -115,12 +115,18 @@ from the block metadata).
 
 The hash check reads the whole mezzanine, the largest read of the day from the staging share: a
 daytime segment is tens of GB, and the three cameras reach their dusk boundary within minutes of
-each other. Unpaced, the three checks read 50 to 75 MB/s each at once, which slowed other writers
-on the same storage. The check is therefore paced at `WEATHER_PIPELINE_VERIFY_READ_MIBPS` (32 MiB/s
-per camera): a December daytime segment's check takes about 22 minutes instead of 12, and the
-finalize still ends well inside the two-hour publication deadline. Only the rate changes; the
-check, its hour and the encoded bytes do not. `weather_pipeline_verify_read_bytes_total` and
-`weather_pipeline_verify_paced_seconds_total` show its rate and how long it waited.
+each other. Unpaced, the three checks read 50 to 76 MB/s each at once (about 180 MB/s together),
+which slowed other writers on the same storage. The check is therefore paced at
+`WEATHER_PIPELINE_VERIFY_READ_MIBPS` (16 MiB/s per camera, so the three read about 50 MB/s together,
+about what their encodes read afterwards). Before each block the rate is raised just enough to finish
+the remaining bytes by `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` (45) after the segment boundary, so
+the encode that follows still ends inside the two-hour publication deadline; a check already past its
+budget runs unpaced. That happens whenever the finalize starts late: after a restart, or after a
+weather-source outage, since a failed telemetry read is retried for up to an hour past the boundary
+before the check begins. A December daytime check of about 45 GB takes
+about 40 minutes instead of 12. Only the rate changes; the check, its hour and the encoded bytes do
+not. `weather_pipeline_verify_read_bytes_total` and `weather_pipeline_verify_paced_seconds_total` show
+its rate and how long it waited.
 
 Finalize is the pipeline's memory peak: the rendition FFmpeg (about 2.6 GiB, mostly the three
 x264 encoders) plus, for a segment with gaps, the mezzanine reader that feeds the gap fill.
@@ -262,7 +268,8 @@ before changing the renderer or removing any previously committed blocks.
 | `WEATHER_IMAGE_DIGEST` | `unpinned` | Recorded in every RenderResult; deployed value is the `weather-app` pin, copied by a kustomize replacement (weather#223) |
 | `WEATHER_FFMPEG` | `ffmpeg` on PATH | Tests only |
 | `WEATHER_PREVIEW_SKEW_SECONDS` | 30 | Preview skew margin, 30–600 ([clock offset](media.md#clock-offset)) |
-| `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 32 | Read-rate cap of the mezzanine hash check before encoding, 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
+| `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 16 | Read rate of the mezzanine hash check before encoding, 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
+| `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 | Minutes after the segment boundary by which the paced check must finish, 10–90; the rate rises to meet it |
 | `WEATHER_CLEANUP_*` | dry run | Staging cleanup; see [media operations](media.md#staging-cleanup-and-pressure) |
 
 Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer` and
