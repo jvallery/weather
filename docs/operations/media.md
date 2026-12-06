@@ -577,6 +577,41 @@ leaves at most an empty directory, removed 13 h after its end (12 h plus an hour
 clock). Empty sealed hour directories go when both the hour and the directory are older than
 the tmp age.
 
+**Abandoned render directories and orphan files.** Two stale sweeps run after the rules above,
+behind their own switch `WEATHER_CLEANUP_STALE_ENABLED` (default `false`: every pass evaluates,
+logs and exports them and deletes nothing; deletion also needs `WEATHER_CLEANUP_ENABLED`).
+
+- *Abandoned render directory.* No render job can ever open it again: its segment row does
+  not exist (`no_segment`), the segment is superseded (`superseded`: `current` is never set
+  back to true, so `active()` never selects it), its release point names another recipe
+  (`other_recipe`: the renderer opens only `<key>-<mezzanine_recipe>`), or the segment is
+  finalized without three committed renditions (`unpublished`, for example a withdrawn video,
+  which never publishes again). A current segment that `active()` still selects (scheduled,
+  processing, started, or within 13 h of its end) is never abandoned, however idle: resolve
+  it as a stuck segment above. It is counted once nothing under it (directories and files)
+  has changed for `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` (13, and never less: `LATE_RENDER`
+  12 h plus the 1 h clock margin, against a longest write-free pipeline step of about 80
+  minutes, a finalize encode), and deleted `WEATHER_CLEANUP_ABANDONED_GRACE_HOURS` (24)
+  later, 37 h after its last write. Its audit row has class `render` and reason
+  `abandoned_<reason>`, or class `orphan` when no segment row exists. A segment row left
+  unfinalized keeps `WeatherStagingSegmentStuck` firing until it is abandoned as above.
+- *Orphan file.* A regular file that no catalog row can ever cover, older than
+  `WEATHER_CLEANUP_ORPHAN_DAYS` (2) by mtime and, under `sealed/`, by hour directory name: in
+  a sealed hour, a name that is not a chunk name, or a `.tar` that the inventory read and
+  rejected in this pass and that has no chunk header at all; in `tmp/<camera>/`, a name that
+  is not a collector's tmp file (those follow the tmp age). A well-formed chunk is never an
+  orphan, whatever its camera or schema (it stays unindexed evidence), nor is a dot file
+  (`.nfs*` belongs to an open handle), a symlink or a directory. The collector writes in
+  `tmp/` and renames into `sealed/` only after the fsync, and the inventory reads every
+  uncatalogued name on every pass, so a just-sealed chunk is never a candidate. The header is
+  checked again just before the unlink. Audit class `orphan`, reason `orphan`.
+
+At most `WEATHER_CLEANUP_STALE_MAX_PER_PASS` (20) targets are deleted per pass across both
+sweeps; the rest wait for the next pass (`stale_deferred`). Each candidate logs one
+`staging_abandoned_render` line (camera, directory, reason, bytes, idle hours, action) or
+`staging_orphan` line (camera, area, bytes, action), where action is `grace`, `dry_run`,
+`deferred`, `deleted` or `kept`.
+
 Mezzanine bytes per released input byte are not yet measured; the throughput Job
 ([pipeline](pipeline.md#throughput-check)) is where to record them. Watch
 `weather_staging_bytes{class="render"}` against `{class="sealed"}` and
@@ -589,7 +624,8 @@ component may be a symlink; an unsafe row is refused and counted (`unsafe_target
 deletion a crash left; an already-gone file is a no-op. A chunk is re-identified (manifest
 sha256 and size) before the decision and again before the unlink, and is never deleted if
 either differs. Files without a catalog row (unreadable, invalid, another camera's, unknown
-names) are never touched; `weather_staging_unindexed_files` counts them. `staging_chunk` rows
+names) are never touched by the chunk rule; `weather_staging_unindexed_files` counts them, and
+only the orphan sweep above may remove the ones that are not chunks at all. `staging_chunk` rows
 stay as metadata (`deleted`, or `missing` when a file vanished without a decision). An I/O
 error on the soft mount aborts the pass (nothing is ever inferred from a failed listing) and
 the next pass retries.
@@ -603,6 +639,11 @@ the next pass retries.
 | `WEATHER_CLEANUP_TMP_HOURS` | 6 | Age of another incarnation's tmp file before removal |
 | `WEATHER_CLEANUP_KEOGRAM`, `_HOURLY` | `required` | `vacuous` waives an unwired feature's condition; both queries are registered, so `vacuous` fails start-up |
 | `WEATHER_CLEANUP_BATCH` | 2000 | New chunks inventoried per pass |
+| `WEATHER_CLEANUP_STALE_ENABLED` | `false` | Delete abandoned render directories and orphan files; otherwise they are only reported |
+| `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` | 13 (minimum 13) | Idle age after which a render directory no job can open is abandoned |
+| `WEATHER_CLEANUP_ABANDONED_GRACE_HOURS` | 24 | Further wait before an abandoned directory is deleted |
+| `WEATHER_CLEANUP_ORPHAN_DAYS` | 2 | Age of an orphan file before removal |
+| `WEATHER_CLEANUP_STALE_MAX_PER_PASS` | 20 | Stale deletions per pass, both sweeps together |
 
 **Watermarks** (`scheduler/pressure.py`): `statvfs` on `/staging/sealed/<camera>` (the
 share's quota), the same ratio the collectors compute.
@@ -632,7 +673,8 @@ kubectl --context vallery -n weather exec deploy/pipeline-skycam-east -- \
 ```
 
 It prints counts: `inventoried`, `eligible`, `pinned_<condition>`, `unindexed`, `tmp_stale`,
-`render_eligible`, and `deleted_*` when enabled. Without `--dry-run` it deletes only if
+`render_eligible`, `render_abandoned` (`_due`, `_bytes`), `orphan` (`orphan_bytes`),
+`stale_deferred`, and `deleted_*` when enabled. Without `--dry-run` it deletes only if
 `WEATHER_CLEANUP_ENABLED` is true. Never delete sealed input by hand: a chunk pinned by
 `mezzanine` is renderer input. When `unindexed` grows, list the files in the camera's sealed
 directory and investigate (an invalid chunk is kept as evidence); remove one only on Jason's
@@ -648,7 +690,10 @@ instruction.
 | `weather_staging_pinned_bytes{camera,condition}` | Bytes kept by each condition: alert on its growth before the 90 % stop |
 | `weather_staging_oldest_unfinalized_segment_seconds{camera}`, `weather_staging_unfinalized_render_bytes{camera}` | A started segment that has not finalized (see stuck segments); `WeatherStagingSegmentStuck` above 24 h |
 | `weather_staging_unindexed_files{camera}` | Sealed files no row covers; never deleted |
-| `weather_staging_deletions_total{camera,class}` | `chunk`, `tmp`, `render` deletions |
+| `weather_staging_deletions_total{camera,class}` | `chunk`, `tmp`, `render`, `orphan` deletions |
+| `weather_staging_abandoned_render_dirs{camera}`, `weather_staging_abandoned_render_bytes{camera}` | Abandoned render directories still present (in grace, due, or waiting for the switch) |
+| `weather_staging_orphan_files{camera}`, `weather_staging_orphan_bytes{camera}` | Orphan files past the orphan age still present |
+| `weather_staging_stale_cleanup_enabled{camera}` | 1 when the stale sweeps delete |
 | `weather_staging_cleanup_failures_total{camera,stage}` | `scan`, `identity`, `unlink`, `unsafe_target`, `statvfs`, `pass`. A `statvfs` failure also logs `staging_statvfs_failed` (camera, `error` type, `errno` name; `TimeoutError` with no errno is the 30 s wait), at most once per camera per 5 minutes: `{namespace="weather"} \|= "staging_statvfs_failed"` in Loki |
 | `weather_staging_cleanup_last_success_timestamp_seconds{camera}`, `weather_staging_cleanup_enabled{camera}` | Pass freshness and mode |
 

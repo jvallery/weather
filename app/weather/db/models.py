@@ -1086,7 +1086,8 @@ staging_deletion = Table(
     ),
     _instant("unlinked_at", True),
     CheckConstraint(
-        "class IN ('chunk','tmp','render') AND (class = 'chunk') = (chunk_id IS NOT NULL) "
+        "class IN ('chunk','tmp','render','orphan') "
+        "AND (class = 'chunk') = (chunk_id IS NOT NULL) "
         "AND (class = 'render') = (segment_id IS NOT NULL)",
         name="target",
     ),

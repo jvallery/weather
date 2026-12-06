@@ -29,8 +29,25 @@ Every deletion is two-phase and idempotent: a `staging_deletion` row (name, hash
 reason) commits first, then the file is unlinked and `unlinked_at` set. A crash in between is
 finished by the next pass; a file that is already gone is a no-op; a chunk whose manifest hash
 or size no longer matches its row is never deleted. Files without a catalog row (unreadable or
-invalid chunks, unknown names) are never touched. With `WEATHER_CLEANUP_ENABLED` false (the
-default) a pass inventories, evaluates and exports metrics but deletes nothing.
+invalid chunks, unknown names) are never touched by that rule. With `WEATHER_CLEANUP_ENABLED`
+false (the default) a pass inventories, evaluates and exports metrics but deletes nothing.
+
+Two stale sweeps run behind their own switch, `WEATHER_CLEANUP_STALE_ENABLED` (default false:
+they are evaluated, logged and exported, and nothing is deleted):
+
+- An abandoned render directory: no render job can ever write or read it again (no segment row,
+  a superseded revision, another recipe than the segment's release point names, or a finalized
+  segment without committed renditions) and nothing under it has changed for
+  `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` (13: LATE_RENDER plus the clock margin). It is deleted
+  `WEATHER_CLEANUP_ABANDONED_GRACE_HOURS` (24) later. A segment the pipeline still selects is
+  never abandoned, however idle.
+- An orphan file: a regular file under `sealed/<camera>/<hour>/` or `tmp/<camera>/` that no
+  catalog row can ever cover (not a chunk at all, or a `.tar` without a chunk header) and whose
+  hour and mtime are older than `WEATHER_CLEANUP_ORPHAN_DAYS` (2). A well-formed chunk is never
+  an orphan, whatever its camera or schema: the inventory registers it or keeps it as evidence.
+
+Both delete through the same audit row and at most `WEATHER_CLEANUP_STALE_MAX_PER_PASS` (20)
+targets per pass between them.
 """
 
 import asyncio
@@ -84,6 +101,14 @@ RENDER_DIR = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})_(daytime|overnight)_r([0-9]{1,9})-([A-Za-z0-9._-]{1,80})\Z"
 )
 CLASSES = ("sealed", "tmp", "render")
+# A render directory is written only while `pipeline.schedule.active` selects its segment. An
+# unstarted segment leaves that list LATE_RENDER after its end, and the longest pipeline step
+# that writes nothing new is a finalize encode (about 80 minutes). A directory no job can select
+# and untouched this long is abandoned; the setting can be raised, never lowered below it.
+ABANDONED_IDLE = LATE_RENDER + CLOCK_MARGIN
+# A name the stale sweeps may act on: one path component, never a dot file (an NFS silly-rename
+# `.nfs*` file belongs to an open handle; a renderer's `.tmp-*` lives inside a render directory).
+STRAY_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,149}\Z")
 
 BYTES = Gauge(
     "weather_staging_bytes",
@@ -147,6 +172,30 @@ LAST_SUCCESS = Gauge(
 ENABLED = Gauge(
     "weather_staging_cleanup_enabled", "1 when cleanup deletes; 0 in dry-run", ["camera"]
 )
+STALE_ENABLED = Gauge(
+    "weather_staging_stale_cleanup_enabled",
+    "1 when abandoned render directories and orphan files are deleted; 0 in dry-run",
+    ["camera"],
+)
+ABANDONED_DIRS = Gauge(
+    "weather_staging_abandoned_render_dirs",
+    "Render directories no job can write again and idle past the abandoned age (in grace or"
+    " due)",
+    ["camera"],
+)
+ABANDONED_BYTES = Gauge(
+    "weather_staging_abandoned_render_bytes",
+    "Bytes of abandoned render directories still present",
+    ["camera"],
+)
+ORPHAN_FILES = Gauge(
+    "weather_staging_orphan_files",
+    "Staging files no catalog row can cover, older than the orphan age, still present",
+    ["camera"],
+)
+ORPHAN_BYTES = Gauge(
+    "weather_staging_orphan_bytes", "Bytes of orphan staging files still present", ["camera"]
+)
 
 
 class Mode(StrEnum):
@@ -172,6 +221,11 @@ class CleanupSettings:
         default_factory=lambda: dict.fromkeys(CONFIGURABLE, Mode.REQUIRED)
     )
     batch: int = 2000
+    stale_enabled: bool = False
+    abandoned_idle_hours: int = 13
+    abandoned_grace_hours: int = 24
+    orphan_days: int = 2
+    stale_max_per_pass: int = 20
 
     def __post_init__(self) -> None:
         if (
@@ -180,6 +234,10 @@ class CleanupSettings:
             or not 0 <= self.preview_refresh_seconds <= 3600
             or not 1 <= self.batch <= 100_000
             or set(self.modes) != set(CONFIGURABLE)
+            or not ABANDONED_IDLE <= timedelta(hours=self.abandoned_idle_hours) <= timedelta(30)
+            or not 0 <= self.abandoned_grace_hours <= 720
+            or not 1 <= self.orphan_days <= 90
+            or not 1 <= self.stale_max_per_pass <= 10_000
         ):
             raise ValueError("Invalid cleanup configuration")
 
@@ -199,6 +257,13 @@ class CleanupSettings:
                     for name in CONFIGURABLE
                 },
                 batch=int(env.get("WEATHER_CLEANUP_BATCH", "2000")),
+                stale_enabled=_flag(env.get("WEATHER_CLEANUP_STALE_ENABLED", "false")),
+                abandoned_idle_hours=int(env.get("WEATHER_CLEANUP_ABANDONED_IDLE_HOURS", "13")),
+                abandoned_grace_hours=int(
+                    env.get("WEATHER_CLEANUP_ABANDONED_GRACE_HOURS", "24")
+                ),
+                orphan_days=int(env.get("WEATHER_CLEANUP_ORPHAN_DAYS", "2")),
+                stale_max_per_pass=int(env.get("WEATHER_CLEANUP_STALE_MAX_PER_PASS", "20")),
             )
         except ValueError:
             raise ValueError("Invalid cleanup configuration") from None
@@ -545,6 +610,7 @@ class RenderState:
     finalized: bool
     published: bool  # a committed publication with all three renditions (read back by #18)
     started: bool = False  # a release point exists: blocks whose input may already be gone
+    recipe: str | None = None  # segment.mezzanine_recipe: the only directory it resumes from
 
 
 def render_deletable(render: RenderState, now: datetime) -> bool:
@@ -561,6 +627,40 @@ def render_deletable(render: RenderState, now: datetime) -> bool:
     if render.started or render.ends_at + LATE_RENDER + CLOCK_MARGIN >= now:
         return False
     return not render.current or render.state in {"published", "partial", "unavailable"}
+
+
+def render_live(render: RenderState, recipe: str, now: datetime) -> bool:
+    """Could the pipeline still write or read this directory? `pipeline.schedule.active`
+    selects a current segment that is scheduled or processing, or unfinalized and either
+    started or within LATE_RENDER of its end (here plus the pod-clock margin), and its renderer
+    opens only `<key>-<mezzanine_recipe>` once a release point names a recipe
+    (`pipeline.worker.renderer`). Nothing else opens a render directory. `segment.current` is
+    never set back to true, so a superseded revision is never selected again."""
+    if not render.current:
+        return False
+    if render.recipe is not None and render.recipe != recipe:
+        return False
+    if render.state in {"scheduled", "processing"}:
+        return True
+    return not render.finalized and (
+        render.started or render.ends_at + LATE_RENDER + CLOCK_MARGIN >= now
+    )
+
+
+def abandoned(render: RenderState | None, recipe: str, now: datetime) -> str | None:
+    """Why no render job can write or read this directory again, or None when one still can
+    or `render_deletable` already releases it. The caller adds the idle and grace guards."""
+    if render is None:
+        return "no_segment"
+    if render_deletable(render, now) or render_live(render, recipe, now):
+        return None
+    if not render.current:
+        return "superseded"
+    if render.recipe is not None and render.recipe != recipe:
+        return "other_recipe"
+    # Finalized without three committed renditions (a withdrawn video never publishes again),
+    # or a terminal state the release rule does not name.
+    return "unpublished" if render.finalized else "not_selected"
 
 
 # Catalog --------------------------------------------------------------------------------------
@@ -842,7 +942,7 @@ class SqlCatalog:
             rows = await connection.execute(
                 text("""
                 SELECT s.cycle_date,s.kind,s.revision,s.id,s.current,s.state,s.ends_at,
-                  s.finalized_at IS NOT NULL AS done,
+                  s.mezzanine_recipe,s.finalized_at IS NOT NULL AS done,
                   (s.mezzanine_through IS NOT NULL OR s.mezzanine_durable_at IS NOT NULL)
                     AS started,
                   EXISTS (
@@ -876,6 +976,7 @@ class SqlCatalog:
                     finalized=bool(row.done),
                     published=bool(row.published),
                     started=bool(row.started),
+                    recipe=row.mezzanine_recipe,
                 )
         return result
 
@@ -931,6 +1032,103 @@ def tree_bytes(path: Path) -> int:
     return total
 
 
+def tree_stats(path: Path) -> tuple[int, float]:
+    """Bytes of every file under `path` and the newest mtime of the directory, its
+    subdirectories and its files (seconds since the epoch)."""
+    total = 0
+    newest = os.lstat(path).st_mtime
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            with contextlib.suppress(FileNotFoundError):
+                info = os.lstat(os.path.join(root, name))
+                newest = max(newest, info.st_mtime)
+                if not stat.S_ISDIR(info.st_mode):
+                    total += info.st_size
+    return total, newest
+
+
+def looks_like_chunk(path: Path) -> bool:
+    """A TAR with a `manifest.jsonl` whose first record is a chunk header, of any camera or
+    schema. Such a file is evidence (another camera's chunk, a newer collector's schema) and
+    never an orphan. A file that vanished counts as a chunk, so nothing acts on it; any other
+    read error propagates, so a failing share is never read as junk."""
+    try:
+        with path.open("rb") as raw, tarfile.open(fileobj=raw, mode="r:") as archive:
+            for member in archive:
+                if member.name != "manifest.jsonl":
+                    continue
+                if not 0 < member.size <= MAX_MANIFEST_BYTES:
+                    return False
+                source = archive.extractfile(member)
+                first = source.readline() if source is not None else b""
+                header = json.loads(first)
+                return isinstance(header, dict) and header.get("record_type") == "chunk_header"
+    except FileNotFoundError:
+        return True
+    except tarfile.TarError, EOFError, ValueError:
+        return False
+    return False
+
+
+def scan_orphans(
+    staging: Path, camera: str, before: datetime, invalid: set[str]
+) -> list[tuple[str, int]]:
+    """Regular files no catalog row can ever cover, older than `before` by mtime (and, under
+    `sealed/`, by hour directory name): in an old sealed hour, a non-chunk name or one of
+    `invalid` (names the inventory read and rejected this pass) that has no chunk header; in
+    `tmp/<camera>/`, a name that is not a collector's tmp file (those follow `tmp_hours`).
+    Dot files, symlinks, directories and names outside STRAY_NAME are never listed. A listing
+    error other than a missing root propagates."""
+    cutoff = before.timestamp()
+    found: list[tuple[str, int]] = []
+
+    def regular(entry: os.DirEntry[str]) -> os.stat_result | None:
+        if not STRAY_NAME.fullmatch(entry.name):
+            return None
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_mtime >= cutoff:
+            return None
+        return info
+
+    root = staging / "sealed" / camera
+    try:
+        with os.scandir(root) as entries:
+            hours = sorted(e.name for e in entries if e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        hours = []
+    for hour in hours:
+        if not HOUR_DIR.fullmatch(hour):
+            continue
+        started = datetime.strptime(hour, "%Y-%m-%dT%HZ").replace(tzinfo=UTC)
+        if started + HOUR >= before:
+            continue
+        with os.scandir(root / hour) as entries:
+            listed = list(entries)
+        for entry in listed:
+            info = regular(entry)
+            if info is None:
+                continue
+            name = f"sealed/{camera}/{hour}/{entry.name}"
+            if SEALED_FILE.fullmatch(entry.name) and (
+                name not in invalid or looks_like_chunk(root / hour / entry.name)
+            ):
+                continue
+            found.append((name, info.st_size))
+    try:
+        with os.scandir(staging / "tmp" / camera) as entries:
+            listed = list(entries)
+    except FileNotFoundError:
+        listed = []
+    for entry in listed:
+        info = regular(entry)
+        if info is not None and not TMP_FILE.fullmatch(entry.name):
+            found.append((f"tmp/{camera}/{entry.name}", info.st_size))
+    return found
+
+
 def scan_tmp(staging: Path, camera: str, before: datetime) -> tuple[list[tuple[str, int]], int]:
     """Other incarnations' tmp files: both the name's slot-window end and the mtime are older
     than `before`. A live writer seals within its <= 300 s window and appends every cadence,
@@ -957,9 +1155,10 @@ def scan_tmp(staging: Path, camera: str, before: datetime) -> tuple[list[tuple[s
     return stale, total
 
 
-def scan_render(staging: Path, camera: str) -> list[tuple[str, tuple[date, str, int]]]:
+def scan_render(staging: Path, camera: str) -> list[tuple[str, tuple[date, str, int], str]]:
+    """Render directories as (name, segment key, recipe id)."""
     root = staging / "render" / camera
-    found: list[tuple[str, tuple[date, str, int]]] = []
+    found: list[tuple[str, tuple[date, str, int], str]] = []
     try:
         entries = list(os.scandir(root))
     except FileNotFoundError:
@@ -972,7 +1171,7 @@ def scan_render(staging: Path, camera: str) -> list[tuple[str, tuple[date, str, 
             key = (date.fromisoformat(match[1]), match[2], int(match[3]))
         except ValueError:
             continue
-        found.append((f"render/{camera}/{entry.name}", key))
+        found.append((f"render/{camera}/{entry.name}", key, match[4]))
     return found
 
 
@@ -983,6 +1182,16 @@ TARGETS = {
     "tmp": re.compile(r"tmp/(?P<camera>[a-z0-9_]+)/" + TMP_FILE.pattern),
     "render": re.compile(r"render/(?P<camera>[a-z0-9_]+)/" + RENDER_DIR.pattern),
 }
+# An orphan is a file in a sealed hour or tmp directory, or a render directory with no segment
+# row (abandoned renders of a known segment use the `render` class). Mirrored by the table's
+# CHECK (migration 0021).
+ORPHAN_TARGETS = (
+    re.compile(
+        r"sealed/(?P<camera>[a-z0-9_]+)/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}Z/" + STRAY_NAME.pattern
+    ),
+    re.compile(r"tmp/(?P<camera>[a-z0-9_]+)/" + STRAY_NAME.pattern),
+    TARGETS["render"],
+)
 
 
 class UnsafeTarget(ValueError):
@@ -993,8 +1202,12 @@ def target_path(staging: Path, deletion: Deletion) -> Path:
     """Re-validate a deletion taken from the database before touching the share: the name must
     match its class's pattern for its own camera, and every component below the staging root
     must be a real directory (no symlinks), so a bad row can never reach raw input."""
-    pattern = TARGETS.get(deletion.kind)
-    match = pattern.fullmatch(deletion.name) if pattern is not None else None
+    if deletion.kind == "orphan":
+        patterns: tuple[re.Pattern[str], ...] = ORPHAN_TARGETS
+    else:
+        pattern = TARGETS.get(deletion.kind)
+        patterns = () if pattern is None else (pattern,)
+    match = next((m for p in patterns if (m := p.fullmatch(deletion.name)) is not None), None)
     if match is None or match["camera"] != deletion.camera or deletion.camera not in CAMERAS:
         raise UnsafeTarget("Deletion target does not match its class")
     path = staging
@@ -1018,9 +1231,14 @@ def remove(staging: Path, deletion: Deletion) -> bool:
         info = os.lstat(path)
     except FileNotFoundError:
         return True
-    expected_dir = deletion.kind == "render"
+    expected_dir = deletion.kind == "render" or (
+        deletion.kind == "orphan" and deletion.name.startswith("render/")
+    )
     if stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode) != expected_dir:
         raise UnsafeTarget("Deletion target has the wrong type")
+    if deletion.kind == "orphan" and not expected_dir and looks_like_chunk(path):
+        # Re-checked at the unlink: a file that now carries a chunk header is kept.
+        return False
     if deletion.kind == "chunk":
         try:
             found = chunk_identity(staging, deletion.name, deletion.camera)
@@ -1079,6 +1297,9 @@ class Cleanup:
         self.healthy = True
         self._sizes: dict[str, tuple[tuple[int, ...], int]] = {}
         ENABLED.labels(camera).set(int(settings.enabled))
+        STALE_ENABLED.labels(camera).set(int(settings.enabled and settings.stale_enabled))
+        for gauge in (ABANDONED_DIRS, ABANDONED_BYTES, ORPHAN_FILES, ORPHAN_BYTES):
+            gauge.labels(camera)
         OLDEST_UNFINALIZED.labels(camera)
         UNFINALIZED_BYTES.labels(camera)
         for name in CONDITIONS:
@@ -1086,7 +1307,7 @@ class Cleanup:
             PINNED_BYTES.labels(camera, name)
             CHUNKS.labels(camera, name)
         CHUNKS.labels(camera, "eligible")
-        for kind in ("chunk", "tmp", "render"):
+        for kind in ("chunk", "tmp", "render", "orphan"):
             DELETIONS.labels(camera, kind)
 
     def _render_bytes(self, name: str) -> int:
@@ -1126,7 +1347,7 @@ class Cleanup:
         LAST_SUCCESS.labels(self.camera).set(datetime.now(UTC).timestamp())
         return report.as_dict()
 
-    async def _execute(self, deletion: Deletion, report: Report) -> None:
+    async def _execute(self, deletion: Deletion, report: Report) -> bool:
         try:
             done = await self._thread(self.remover, self.staging, deletion)
         except UnsafeTarget:
@@ -1134,7 +1355,7 @@ class Cleanup:
             FAILURES.labels(self.camera, "unsafe_target").inc()
             report.add("unsafe_target")
             LOG.error("Refused an unsafe staging deletion target (%s)", self.camera)
-            return
+            return False
         except OSError:
             FAILURES.labels(self.camera, "unlink").inc()
             raise
@@ -1142,11 +1363,12 @@ class Cleanup:
             # Never delete a chunk whose content no longer matches its decision.
             FAILURES.labels(self.camera, "identity").inc()
             report.add("identity_mismatch")
-            return
+            return False
         await self.catalog.unlinked(deletion)
         DELETIONS.labels(self.camera, deletion.kind).inc()
         report.add(f"deleted_{deletion.kind}")
         report.add("deleted_bytes", deletion.bytes)
+        return True
 
     async def _same(self, row: ChunkRow, report: Report) -> bool:
         """Re-identify a chunk before deciding: a changed file is never deleted."""
@@ -1185,6 +1407,8 @@ class Cleanup:
             raise
         known = await self.catalog.known(names)
         fresh: list[ChunkRow] = []
+        # Names read and rejected this pass: the only `.tar` names the orphan sweep considers.
+        invalid: set[str] = set()
         for name in names:
             if name in known:
                 continue
@@ -1193,8 +1417,12 @@ class Cleanup:
                 continue
             try:
                 fresh.append(await self._thread(chunk_identity, self.staging, name, camera))
-            except FileNotFoundError, ValueError:
-                # Not a well-formed chunk of this camera: it gets no row and is never touched.
+            except FileNotFoundError:
+                continue
+            except ValueError:
+                # Not a well-formed chunk of this camera: it gets no row and the P3 rule never
+                # touches it; the orphan sweep acts only once it has no chunk header at all.
+                invalid.add(name)
                 continue
             except OSError:
                 FAILURES.labels(camera, "identity").inc()
@@ -1288,15 +1516,19 @@ class Cleanup:
         BYTES.labels(camera, "tmp").set(max(0, tmp_bytes))
         # 6. Render directories of finished segments.
         found = await self._thread(scan_render, self.staging, camera)
-        states = await self.catalog.renders(camera, [key for _, key in found])
+        states = await self.catalog.renders(camera, [key for _, key, _ in found])
         render_bytes = stuck_bytes = 0
-        for name, key in found:
+        candidates: list[tuple[str, str, RenderState | None]] = []
+        for name, key, recipe in found:
             size = await self._thread(self._render_bytes, name)
             state = states.get(key)
             if state is not None and state.started and not state.finalized:
                 stuck_bytes += size
             if state is None or not render_deletable(state, now):
                 render_bytes += size
+                reason = abandoned(state, recipe, now)
+                if reason is not None:
+                    candidates.append((name, reason, state))
                 continue
             report.add("render_eligible")
             if not apply:
@@ -1316,7 +1548,12 @@ class Cleanup:
                 await self._execute(decision, report)
             else:
                 render_bytes += size
-        BYTES.labels(camera, "render").set(render_bytes)
+        # 7. Abandoned render directories and orphan files, bounded per pass.
+        budget = [settings.stale_max_per_pass]
+        stale_apply = apply and settings.stale_enabled
+        render_bytes -= await self._abandoned(candidates, now, stale_apply, budget, report)
+        await self._orphans(invalid, now, stale_apply, budget, report)
+        BYTES.labels(camera, "render").set(max(0, render_bytes))
         UNFINALIZED_BYTES.labels(camera).set(stuck_bytes)
         oldest = await self.catalog.oldest_unfinalized(camera, now)
         OLDEST_UNFINALIZED.labels(camera).set(oldest)
@@ -1330,6 +1567,120 @@ class Cleanup:
             seconds=round(seconds, 1),
             **report.as_dict(),
         )
+
+
+    async def _stale(
+        self, deletion: Deletion, apply: bool, budget: list[int], report: Report
+    ) -> str:
+        """Decide and delete one stale target within the pass's budget; returns the action."""
+        if not apply:
+            return "dry_run"
+        if budget[0] <= 0:
+            report.add("stale_deferred")
+            return "deferred"
+        budget[0] -= 1
+        decision = await self.catalog.decide(deletion)
+        if decision is None:
+            return "already_decided"
+        return "deleted" if await self._execute(decision, report) else "kept"
+
+    async def _abandoned(
+        self,
+        candidates: Sequence[tuple[str, str, RenderState | None]],
+        now: datetime,
+        apply: bool,
+        budget: list[int],
+        report: Report,
+    ) -> int:
+        """Render directories no job can open again: counted once idle past the abandoned age,
+        deleted after the grace period. Returns the bytes deleted."""
+        settings, camera = self.settings, self.camera
+        idle_after = timedelta(hours=settings.abandoned_idle_hours)
+        due_after = idle_after + timedelta(hours=settings.abandoned_grace_hours)
+        dirs = present_bytes = freed = 0
+        for name, reason, state in candidates:
+            try:
+                # Walked fresh, never from the size cache: any write under it resets the age.
+                size, newest = await self._thread(tree_stats, self.staging / name)
+            except FileNotFoundError:
+                continue
+            idle = now - datetime.fromtimestamp(newest, UTC)
+            if idle < idle_after:
+                continue
+            report.add("render_abandoned")
+            action = "grace"
+            if idle >= due_after:
+                report.add("render_abandoned_due")
+                action = await self._stale(
+                    Deletion(
+                        kind="render" if state is not None else "orphan",
+                        camera=camera,
+                        name=name,
+                        bytes=size,
+                        reason=f"abandoned_{reason}",
+                        segment_id=state.segment_id if state is not None else None,
+                    ),
+                    apply,
+                    budget,
+                    report,
+                )
+            if action == "deleted":
+                freed += size
+            else:
+                dirs += 1
+                present_bytes += size
+            event(
+                LOG,
+                "staging_abandoned_render",
+                camera=camera,
+                directory=name.rsplit("/", 1)[1],
+                reason=reason,
+                bytes=size,
+                idle_hours=round(idle.total_seconds() / 3600, 1),
+                action=action,
+            )
+        if present_bytes:
+            report.add("render_abandoned_bytes", present_bytes)
+        ABANDONED_DIRS.labels(camera).set(dirs)
+        ABANDONED_BYTES.labels(camera).set(present_bytes)
+        return freed
+
+    async def _orphans(
+        self, invalid: set[str], now: datetime, apply: bool, budget: list[int], report: Report
+    ) -> None:
+        """Files no catalog row can cover, older than the orphan age."""
+        camera = self.camera
+        before = now - timedelta(days=self.settings.orphan_days)
+        try:
+            orphans = await self._thread(scan_orphans, self.staging, camera, before, invalid)
+        except OSError:
+            FAILURES.labels(camera, "scan").inc()
+            raise
+        count = present_bytes = 0
+        for name, size in orphans:
+            report.add("orphan")
+            action = await self._stale(
+                Deletion(kind="orphan", camera=camera, name=name, bytes=size, reason="orphan"),
+                apply,
+                budget,
+                report,
+            )
+            if action != "deleted":
+                count += 1
+                present_bytes += size
+            # The area only: names under sealed/ and tmp/ are not logged.
+            event(
+                LOG,
+                "staging_orphan",
+                camera=camera,
+                area=name.split("/", 1)[0],
+                bytes=size,
+                action=action,
+            )
+        if present_bytes:
+            report.add("orphan_bytes", present_bytes)
+        ORPHAN_FILES.labels(camera).set(count)
+        ORPHAN_BYTES.labels(camera).set(present_bytes)
 
 
 class Housekeeping:
