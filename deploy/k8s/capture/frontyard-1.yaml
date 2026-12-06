@@ -62,12 +62,14 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
-          # weather#376: memory request is the 14-day working-set peak (238Mi) x 1.15, rounded
-          # up to 64Mi. The limit is twice the request so the measured peak keeps headroom; it
-          # moved from 256Mi only to admit the request.
+          # The 14-day working-set peak reached 586Mi on 2026-12-05 against the 640Mi limit, and
+          # all of it was page cache (RSS stayed near 60Mi), so the working set is bound by the
+          # limit. The memory request equals the limit: the working set can never exceed it, so
+          # the request covers the measured peak of every window; a higher limit would only
+          # give the cache more room. (Earlier: weather#376 set 320Mi from a 238Mi peak.)
           requests:
             cpu: 50m
-            memory: 320Mi
+            memory: 640Mi
           limits:
             cpu: 500m
             memory: 640Mi
