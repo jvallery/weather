@@ -1359,3 +1359,156 @@ def test_damaged_blocks_reports_segment_frames_once_per_block(
     monkeypatch.setattr(finalize_module, "damaged_frame", counting)
     assert finalize_module.damaged_blocks(metas, [good, bad]) == damaged
     assert calls == []  # cached per (block, recorded sha256)
+
+
+# Finalize reads the mezzanine once: each block is hashed as it is fed to FFmpeg. A stand-in
+# consumer (a Python child that reads the `pipe:<fd>` entries of the listing like FFmpeg's
+# concat demuxer, one after another) exercises the feed without FFmpeg.
+_CONSUMER = r"""
+import os, sys
+limit = int(sys.argv[2])
+entries = [l.split("'")[1] for l in open(sys.argv[1]) if l.startswith("file ")]
+out = sys.stdout.buffer
+for number, entry in enumerate(entries):
+    if number >= limit:
+        break
+    fd = int(entry.split(":")[1])
+    while data := os.read(fd, 1 << 16):
+        out.write(data)
+out.flush()
+"""
+
+
+def _feed_blocks(tmp_path: Path, sizes: tuple[int, ...]) -> tuple[list[Path], list[str]]:
+    blocks, digests = [], []
+    for index, size in enumerate(sizes):
+        path = tmp_path / f"{index * 60:05d}.mkv"
+        path.write_bytes(bytes((index * 31 + k) % 251 for k in range(size)))
+        blocks.append(path)
+        digests.append(hashlib.sha256(path.read_bytes()).hexdigest())
+    return blocks, digests
+
+
+def _consume(source: object, limit: int = 1 << 30) -> bytes:
+    from weather.pipeline.finalize import HashedBlocks
+
+    assert isinstance(source, HashedBlocks)
+    import sys
+
+    process = subprocess.Popen(
+        [sys.executable, "-c", _CONSUMER, str(source.listing), str(limit)],
+        stdout=subprocess.PIPE,
+        pass_fds=source.fds,
+    )
+    source.start(process)  # type: ignore[arg-type]
+    output, _ = process.communicate(timeout=60)
+    source.close()
+    return output
+
+
+def test_finalize_hashes_each_block_as_it_feeds_it_and_accepts_matching_blocks(
+    tmp_path: Path,
+) -> None:
+    from weather.pipeline.finalize import HashedBlocks
+
+    blocks, digests = _feed_blocks(tmp_path, (3 << 20, 5, 1 << 20, 70_000))
+    reads: list[int] = []
+    source = HashedBlocks(blocks, digests, on_read=lambda size, _: reads.append(size))
+    listing = source.listing
+    assert listing.parent != tmp_path  # pipe numbers stay off the staging share
+    output = _consume(source)
+    assert output == b"".join(block.read_bytes() for block in blocks)
+    source.verdict()
+    # Every byte was read from staging exactly once.
+    assert sum(reads) == sum(block.stat().st_size for block in blocks)
+    assert source.hashed == len(blocks) and source.changed is None
+    assert not listing.exists()
+
+
+def test_finalize_feed_stops_and_discards_outputs_when_a_block_hash_differs(
+    tmp_path: Path,
+) -> None:
+    from weather.pipeline.finalize import BlocksChanged, HashedBlocks
+
+    blocks, digests = _feed_blocks(tmp_path, (1 << 20, 1 << 20, 1 << 20))
+    digests[1] = "0" * 64  # the record no longer matches the bytes on the share
+    partial = tmp_path / ".tmp-native.mp4"
+    partial.write_bytes(b"encoded from changed bytes")
+    source = HashedBlocks(blocks, digests)
+    output = _consume(source)
+    # The feed stopped at the changed block: nothing after it reached the encoder.
+    assert len(output) <= 2 << 20
+    assert source.changed == 1
+    with pytest.raises(BlocksChanged):
+        source.verdict(discard=[partial])
+    assert not partial.exists()
+
+
+def test_finalize_feed_still_hashes_blocks_the_encoder_did_not_read(tmp_path: Path) -> None:
+    from weather.pipeline.finalize import BlocksChanged, HashedBlocks
+
+    blocks, digests = _feed_blocks(tmp_path, (1 << 20, 1 << 20, 1 << 20))
+    # The consumer stops after one block (an encoder that failed early): the rest is hashed.
+    source = HashedBlocks(blocks, digests)
+    assert len(_consume(source, limit=1)) == 1 << 20
+    source.verdict()
+    assert source.hashed == 3
+    digests[2] = "f" * 64
+    source = HashedBlocks(blocks, digests)
+    _consume(source, limit=1)
+    with pytest.raises(BlocksChanged):
+        source.verdict()
+    # An aborted feed (its encoder was killed) is finished by the verdict itself.
+    source = HashedBlocks(blocks, digests)
+    source.abort()
+    _consume(source)
+    assert source.hashed == 0
+    with pytest.raises(BlocksChanged):
+        source.verdict()
+    assert source.changed == 2
+
+
+def test_finalize_feed_is_paced_to_the_verify_read_cap(tmp_path: Path) -> None:
+    from weather.pipeline.finalize import HashedBlocks
+
+    blocks, digests = _feed_blocks(tmp_path, (2 << 20, 2 << 20))
+    now = [100.0]
+    sleeps: list[float] = []
+    asked: list[int] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def rate(remaining: int) -> float:
+        asked.append(remaining)
+        return 2 * (1 << 20)
+
+    source = HashedBlocks(blocks, digests, rate=rate, clock=lambda: now[0], sleep=sleep)
+    _consume(source)
+    source.verdict()
+    # The rate is asked per block with the bytes still to read, as for the former hash pass.
+    assert asked == [4 << 20, 2 << 20]
+    assert now[0] - 100.0 == pytest.approx(2.0)  # 4 MiB at 2 MiB/s
+    assert sum(sleeps) == pytest.approx(2.0)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("skip", [range(0), range(150, 152)], ids=["no_gaps", "gaps"])
+def test_finalize_with_a_changed_block_publishes_nothing(tmp_path: Path, skip: range) -> None:
+    from weather.pipeline.finalize import BlocksChanged
+
+    _corpus(tmp_path, 240, skip=skip)
+    renderer = _renderer(tmp_path, _job(240, 120))
+    renderer.advance(FAR_FUTURE)
+    good = [meta["mkv_sha256"] for meta in renderer.metas]
+    renderer.metas[1]["mkv_sha256"] = "0" * 64
+    with pytest.raises(BlocksChanged):
+        prepare(renderer, weather=None, expected_revision=0)
+    out = renderer.directory / "out"
+    assert not (renderer.directory / RESULT).exists()
+    assert not list(out.glob("*.mp4")) and not list(out.glob(".tmp-*"))
+    # The same blocks with their true hashes finalize normally.
+    for meta, digest in zip(renderer.metas, good, strict=True):
+        meta["mkv_sha256"] = digest
+    assert prepare(renderer, weather=None, expected_revision=0).result.frames == 120

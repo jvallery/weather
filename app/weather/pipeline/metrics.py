@@ -44,12 +44,12 @@ LATENCY = Histogram(
 )
 VERIFY_READ = Counter(
     "weather_pipeline_verify_read_bytes_total",
-    "Mezzanine bytes read back to check their hashes before a segment is encoded",
+    "Mezzanine bytes read once at finalize, hashed as they are fed to the encoder",
     ["camera"],
 )
 VERIFY_PACED = Counter(
     "weather_pipeline_verify_paced_seconds_total",
-    "Seconds the mezzanine hash check waited to stay under its read-rate cap",
+    "Seconds the finalize mezzanine read waited to stay under its read-rate cap",
     ["camera"],
 )
 FAILURES = Counter(

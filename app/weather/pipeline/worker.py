@@ -62,12 +62,13 @@ LOOP_SECONDS = 10
 RENDER_BUDGET_SECONDS = 30
 MAX_BACKOFF = 1800
 WEATHER_PATIENCE = timedelta(hours=1)
-# The read-back of a segment's mezzanine before encoding is the day's largest read from the
-# staging share: every camera reaches its dusk boundary within minutes, and unpaced the three
-# hash checks read 50-75 MB/s each at once. At 16 MiB/s per camera the three read about 50 MB/s
-# together, about what their encodes read afterwards. The cap is raised for a large segment just
-# enough to finish the check by its budget (45 min after the boundary), so the encode still ends
-# inside the two-hour publication deadline; a check already past its budget runs unpaced.
+# Finalize's read of a segment's mezzanine (hashed as it is fed to the encoder, read once) is
+# the day's largest read from the staging share: every camera reaches its dusk boundary within
+# minutes, and an unpaced read once reached 50-75 MB/s per camera. At 16 MiB/s per camera the
+# three read about 50 MB/s together, about what their encodes consume. The cap is raised for a
+# large segment just enough to finish the read by its budget (45 min after the boundary), so the
+# encode ends inside the two-hour publication deadline; a read already past its budget runs
+# unpaced.
 DEFAULT_VERIFY_READ_MIBPS = 16
 DEFAULT_VERIFY_BUDGET_MINUTES = 45
 
