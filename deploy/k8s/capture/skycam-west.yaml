@@ -62,15 +62,15 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
-          # weather#376: memory request is the 14-day working-set peak (207Mi) x 1.15, rounded
-          # up to 64Mi. The limit is twice the request so the measured peak keeps headroom; it
-          # moved from 256Mi only to admit the request.
+          # weather#376: memory request 256Mi (the 14-day working-set peak was 207Mi then).
+          # weather#430: the 14-day working-set peak is now 462Mi, so the limit is that peak
+          # x 1.15, rounded up to 64Mi (576Mi), keeping headroom above the measured peak.
           requests:
             cpu: 50m
             memory: 256Mi
           limits:
             cpu: 500m
-            memory: 512Mi
+            memory: 576Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
