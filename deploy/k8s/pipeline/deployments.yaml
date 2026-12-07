@@ -95,16 +95,17 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
-          # weather#375: memory request is the working-set peak since the #373 release (6.10 GiB,
-          # 2026-12-02 to 2026-12-05, normal and gap-fill finalizes, no OOM kill on record)
-          # x 1.15, rounded up to 64Mi. The limit stays 8Gi; a finalize above the request makes
-          # this pod an earlier eviction candidate under node memory pressure, not an OOM kill.
+          # weather#430: memory request is the larger of the 14-day median working set (1.97 GiB) and
+          # half the 14-day peak (7.55 GiB), rounded up to 64Mi: 3904Mi. The limit is that peak
+          # x 1.15, rounded up to 64Mi (8896Mi), so a finalize can use free memory above the request
+          # without an OOM kill; above its request the pod is an earlier eviction candidate under
+          # node memory pressure.
           requests:
             cpu: 2500m
-            memory: 7232Mi
+            memory: 3904Mi
           limits:
             cpu: '4'
-            memory: 8Gi
+            memory: 8896Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
@@ -282,16 +283,17 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
-          # weather#375: memory request is the working-set peak since the #373 release (6.29 GiB,
-          # 2026-12-02 to 2026-12-05, normal and gap-fill finalizes, no OOM kill on record)
-          # x 1.15, rounded up to 64Mi. The limit stays 8Gi; a finalize above the request makes
-          # this pod an earlier eviction candidate under node memory pressure, not an OOM kill.
+          # weather#430: memory request is the larger of the 14-day median working set (1.85 GiB) and
+          # half the 14-day peak (7.94 GiB), rounded up to 64Mi: 4096Mi. The limit is that peak
+          # x 1.15, rounded up to 64Mi (9408Mi), so a finalize can use free memory above the request
+          # without an OOM kill; above its request the pod is an earlier eviction candidate under
+          # node memory pressure.
           requests:
             cpu: 2500m
-            memory: 7424Mi
+            memory: 4096Mi
           limits:
             cpu: '4'
-            memory: 8Gi
+            memory: 9408Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
@@ -469,15 +471,18 @@ spec:
         resources:
           # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
           # scheduler and the N-1 survivor budget count it.
-          # weather#358 (STD-HA-14): memory request equals the 8Gi limit. The 14-day working-set
-          # peaks were 7.2-7.9 GiB (RSS 6.4-7.2 GiB) and the limit caps the working set, so no
-          # reachable peak exceeds the request.
+          # weather#430: memory request is the larger of the 14-day median working set (2.24 GiB) and
+          # half the 14-day peak (8 GiB, the level of its one OOM kill at the old 8Gi limit), rounded
+          # up to 64Mi: 4096Mi. The limit is that peak x 1.15, rounded up to 64Mi (9472Mi), so a
+          # finalize can use free memory above the request
+          # without an OOM kill; above its request the pod is an earlier eviction candidate under
+          # node memory pressure.
           requests:
             cpu: 2500m
-            memory: 8Gi
+            memory: 4096Mi
           limits:
             cpu: '4'
-            memory: 8Gi
+            memory: 9472Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
