@@ -457,9 +457,9 @@
   {
     "ecosystem": "npm",
     "name": "@react-router/express",
-    "version": "8.5.2",
+    "version": "8.5.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fexpress/8.5.2"
+    "source": "https://registry.npmjs.org/%40react-router%2Fexpress/8.5.3"
   },
   {
     "ecosystem": "npm",
@@ -471,9 +471,9 @@
   {
     "ecosystem": "npm",
     "name": "@react-router/node",
-    "version": "8.5.2",
+    "version": "8.5.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fnode/8.5.2"
+    "source": "https://registry.npmjs.org/%40react-router%2Fnode/8.5.3"
   },
   {
     "ecosystem": "npm",
@@ -632,16 +632,16 @@
   {
     "ecosystem": "npm",
     "name": "@tanstack/query-core",
-    "version": "5.108.2",
+    "version": "5.108.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.108.2"
+    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.108.4"
   },
   {
     "ecosystem": "npm",
     "name": "@tanstack/react-query",
-    "version": "5.108.2",
+    "version": "5.108.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.108.2"
+    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.108.4"
   },
   {
     "ecosystem": "npm",
@@ -2333,9 +2333,9 @@
   {
     "ecosystem": "npm",
     "name": "react-router",
-    "version": "8.5.2",
+    "version": "8.5.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/react-router/8.5.2"
+    "source": "https://registry.npmjs.org/react-router/8.5.3"
   },
   {
     "ecosystem": "npm",
