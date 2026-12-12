@@ -1136,7 +1136,10 @@ def test_abandoned_render_rule_never_names_a_directory_the_pipeline_can_still_op
     assert abandoned(state(recipe=None), "other", now) is None
     # Never selected again.
     assert abandoned(None, "v1", now) == "no_segment"
-    assert abandoned(state(current=False), "v1", now) == "superseded"
+    # Supersession stops scheduling, but never releases the only copy of input frames.
+    assert abandoned(state(current=False), "v1", now) is None
+    assert abandoned(state(current=False, recipe=None), "v1", now) is None
+    assert abandoned(state(current=False), "v0", now) == "superseded"
     assert abandoned(state(), "v0", now) == "other_recipe"
     withdrawn = state(state="published", finalized=True, published=False)
     assert abandoned(withdrawn, "v1", now) == "unpublished"
@@ -1187,7 +1190,8 @@ def test_abandoned_render_directories_go_only_after_idle_and_grace(tmp_path: Pat
         "busy": render_tree(root, "2026-11-01_daytime_r1-v1", now - timedelta(hours=2)),
     }
     catalog = FakeCatalog(now)
-    superseded = replace(live, segment_id=uuid.uuid4(), current=False)
+    # Each superseded segment's release point names v2, so these v1 trees are disposable.
+    superseded = replace(live, segment_id=uuid.uuid4(), current=False, recipe="v2")
     catalog.render_states = {
         (date(2026, 10, 28), "daytime", 1): live,
         (date(2026, 10, 29), "daytime", 1): superseded,
@@ -1640,3 +1644,34 @@ def test_restart_with_new_area_parent_requires_review_even_for_same_camera_mount
     assert "stale_absent" not in report and report["stale_refused"] == 1
     assert not catalog.unlinked_names and catalog.deletions[row.name] == row
     assert target.exists() != absent
+
+
+@pytest.mark.parametrize("recipe", ["v1", None])
+def test_superseded_release_point_protects_blocks_on_decision_and_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipe: str | None
+) -> None:
+    now = at(60 * 24 * 5)
+    catalog = FakeCatalog(now)
+    directory = render_tree(tmp_path / "render" / CAMERA, "2026-10-23_daytime_r1-v1", at(0))
+    key = (date(2026, 10, 23), "daytime", 1)
+    started = RenderState(uuid.uuid4(), False, "processing", at(0), False, False, True, recipe)
+    catalog.render_states[key] = started
+    run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert directory.exists() and not catalog.deletions
+
+    # Initially a known, different recipe. The same segment may need v1 by execution time.
+    catalog.render_states[key] = replace(started, recipe="v2")
+    decide_row = catalog.decide
+
+    async def change_at_commit(candidate: Deletion) -> Deletion | None:
+        decision = await decide_row(candidate)
+        catalog.render_states[key] = started
+        return decision
+
+    monkeypatch.setattr(catalog, "decide", change_at_commit)
+    for _ in range(2):
+        report = run(make(tmp_path, catalog, stale_enabled=True).run())
+        assert report["stale_refused"] == 1 and not catalog.unlinked_names
+        assert (directory / "blocks" / "00000.mkv").read_bytes() == b"m" * 10
+    [pending] = catalog.deletions.values()
+    assert pending.reason == "abandoned_superseded" and pending.segment_id == started.segment_id

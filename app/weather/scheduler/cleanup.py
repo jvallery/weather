@@ -36,11 +36,12 @@ Two stale sweeps run behind their own switch, `WEATHER_CLEANUP_STALE_ENABLED` (d
 they are evaluated, logged and exported, and nothing is deleted):
 
 - An abandoned render directory: no render job can ever write or read it again (no segment row,
-  a superseded revision, another recipe than the segment's release point names, or a finalized
+  a disposable superseded revision, another recipe than the release point names, or a finalized
   segment without committed renditions) and nothing under it has changed for
   `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` (13: LATE_RENDER plus the clock margin). It is deleted
   `WEATHER_CLEANUP_ABANDONED_GRACE_HOURS` (24) later. A segment the pipeline still selects is
-  never abandoned, however idle.
+  never abandoned, however idle. Even a superseded segment retains unfinished blocks
+  for the release point's recipe, or all recipes if that recipe is unknown.
 - An orphan file: a regular file under `sealed/<camera>/<hour>/` or `tmp/<camera>/` that no
   catalog row can ever cover (not a chunk at all, or a `.tar` without a chunk header) and whose
   hour and mtime are older than `WEATHER_CLEANUP_ORPHAN_DAYS` (2). A well-formed chunk is never
@@ -654,6 +655,10 @@ def abandoned(render: RenderState | None, recipe: str, now: datetime) -> str | N
     or `render_deletable` already releases it. The caller adds the idle and grace guards."""
     if render is None:
         return "no_segment"
+    # Supersession stops scheduling but does not release the only remaining copy of
+    # frames. Keep the release point's blocks until finalization or explicit abandonment.
+    if render.started and not render.finalized and render.recipe in (None, recipe):
+        return None
     if render_deletable(render, now) or render_live(render, recipe, now):
         return None
     if not render.current:

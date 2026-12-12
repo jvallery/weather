@@ -581,12 +581,15 @@ the tmp age.
 behind their own switch `WEATHER_CLEANUP_STALE_ENABLED` (default `false`: every pass evaluates,
 logs and exports them and deletes nothing; deletion also needs `WEATHER_CLEANUP_ENABLED`).
 
-- *Abandoned render directory.* No render job can ever open it again: its segment row does
-  not exist (`no_segment`), the segment is superseded (`superseded`: `current` is never set
-  back to true, so `active()` never selects it), its release point names another recipe
-  (`other_recipe`: the renderer opens only `<key>-<mezzanine_recipe>`), or the segment is
-  finalized without three committed renditions (`unpublished`, for example a withdrawn video,
-  which never publishes again). A current segment that `active()` still selects (scheduled,
+- *Abandoned render directory.* A started, unfinished segment keeps the directory for its
+  release point's recipe. If that recipe is unknown it keeps every recipe directory. This
+  protection also applies to a superseded revision until finalization or explicit abandonment
+  as described under stuck segments. Among the remaining directories, the sweep considers
+  only those no job can open again. The segment row may be absent (`no_segment`), the
+  revision superseded (`superseded`), the release point tied to another recipe
+  (`other_recipe`), or the segment finalized without three committed renditions
+  (`unpublished`, for example a withdrawn video, which never publishes again). A current
+  segment that `active()` still selects (scheduled,
   processing, started, or within 13 h of its end) is never abandoned, however idle: resolve
   it as a stuck segment above. It is counted once nothing under it (directories and files)
   has changed for `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` (13, and never less: `LATE_RENDER`
