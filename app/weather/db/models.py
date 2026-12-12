@@ -1076,6 +1076,7 @@ staging_deletion = Table(
     _ref("chunk_id", "staging_chunk", True),
     _ref("segment_id", "segment", True),
     Column("sha256", String(64)),
+    Column("stale_sha256", String(64)),
     Column("bytes", BigInteger, nullable=False),
     Column("reason", String(64), nullable=False),
     Column(

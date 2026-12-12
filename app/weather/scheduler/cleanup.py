@@ -27,7 +27,7 @@ the rule evaluates a wired condition regardless. The default is `required`.
 
 Every deletion is two-phase and idempotent: a `staging_deletion` row (name, hash, size,
 reason) commits first, then the file is unlinked and `unlinked_at` set. A crash in between is
-finished by the next pass; a file that is already gone is a no-op; a chunk whose manifest hash
+retried by the next pass; a file that is already gone is a no-op; a chunk whose manifest hash
 or size no longer matches its row is never deleted. Files without a catalog row (unreadable or
 invalid chunks, unknown names) are never touched by that rule. With `WEATHER_CLEANUP_ENABLED`
 false (the default) a pass inventories, evaluates and exports metrics but deletes nothing.
@@ -47,7 +47,8 @@ they are evaluated, logged and exported, and nothing is deleted):
   an orphan, whatever its camera or schema: the inventory registers it or keeps it as evidence.
 
 Both delete through the same audit row and at most `WEATHER_CLEANUP_STALE_MAX_PER_PASS` (20)
-targets per pass between them.
+targets per pass between them, retries included. A stale decision requires a separate
+identity digest. No legacy row is granted one retroactively.
 """
 
 import asyncio
@@ -63,12 +64,12 @@ import stat
 import tarfile
 import time
 from collections import Counter as Tally
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, BinaryIO, Protocol, cast
 from uuid import UUID
 
 from prometheus_client import Counter, Gauge
@@ -161,7 +162,8 @@ DELETIONS = Counter(
 )
 FAILURES = Counter(
     "weather_staging_cleanup_failures_total",
-    "Cleanup failures by stage (scan, identity, unlink, unsafe_target, statvfs, pass)",
+    "Cleanup failures by stage (scan, identity, unlink, unsafe_target, stale_refused,"
+    " statvfs, pass)",
     ["camera", "stage"],
 )
 LAST_SUCCESS = Gauge(
@@ -668,7 +670,7 @@ def abandoned(render: RenderState | None, recipe: str, now: datetime) -> str | N
 
 @dataclass(frozen=True)
 class Deletion:
-    kind: str  # chunk, tmp, render
+    kind: str  # chunk, tmp, render, orphan
     camera: str
     name: str
     bytes: int
@@ -677,6 +679,15 @@ class Deletion:
     segment_id: UUID | None = None
     sha256: str | None = None
     id: UUID | None = None
+    stale_sha256: str | None = None
+
+    @property
+    def stale(self) -> bool:
+        return (
+            self.kind == "orphan"
+            or self.reason.startswith("abandoned_")
+            or self.stale_sha256 is not None
+        )
 
 
 class Catalog(Protocol):
@@ -860,7 +871,8 @@ class SqlCatalog:
         async with self.engine.connect() as connection:
             rows = await connection.execute(
                 text("""
-                SELECT id,class,camera_id,name,bytes,reason,chunk_id,segment_id,sha256
+                SELECT id,class,camera_id,name,bytes,reason,chunk_id,segment_id,sha256,
+                  stale_sha256
                 FROM weather.staging_deletion WHERE camera_id=:camera AND unlinked_at IS NULL
                 ORDER BY decided_at
             """),
@@ -876,6 +888,7 @@ class SqlCatalog:
                     chunk_id=r.chunk_id,
                     segment_id=r.segment_id,
                     sha256=r.sha256,
+                    stale_sha256=r.stale_sha256,
                     id=r.id,
                 )
                 for r in rows
@@ -888,8 +901,8 @@ class SqlCatalog:
                 await connection.execute(
                     text("""
                 INSERT INTO weather.staging_deletion (class,camera_id,name,chunk_id,segment_id,
-                  sha256,bytes,reason)
-                VALUES (:kind,:camera,:name,:chunk,:segment,:sha,:bytes,:reason)
+                  sha256,bytes,reason,stale_sha256)
+                VALUES (:kind,:camera,:name,:chunk,:segment,:sha,:bytes,:reason,:proof)
                 ON CONFLICT (name) DO NOTHING RETURNING id
             """),
                     {
@@ -899,6 +912,7 @@ class SqlCatalog:
                         "chunk": deletion.chunk_id,
                         "segment": deletion.segment_id,
                         "sha": deletion.sha256,
+                        "proof": deletion.stale_sha256,
                         "bytes": deletion.bytes,
                         "reason": deletion.reason,
                     },
@@ -1053,18 +1067,26 @@ def looks_like_chunk(path: Path) -> bool:
     never an orphan. A file that vanished counts as a chunk, so nothing acts on it; any other
     read error propagates, so a failing share is never read as junk."""
     try:
-        with path.open("rb") as raw, tarfile.open(fileobj=raw, mode="r:") as archive:
+        with path.open("rb") as raw:
+            return _chunk_header(raw)
+    except FileNotFoundError:
+        return True
+
+
+def _chunk_header(raw: BinaryIO) -> bool:
+    try:
+        with tarfile.open(fileobj=raw, mode="r:") as archive:
             for member in archive:
                 if member.name != "manifest.jsonl":
                     continue
-                if not 0 < member.size <= MAX_MANIFEST_BYTES:
-                    return False
+                if not member.isfile() or not 0 < member.size <= MAX_MANIFEST_BYTES:
+                    return True  # uninspectable manifest, keep it
                 source = archive.extractfile(member)
-                first = source.readline() if source is not None else b""
-                header = json.loads(first)
-                return isinstance(header, dict) and header.get("record_type") == "chunk_header"
-    except FileNotFoundError:
-        return True
+                if source is None:
+                    return True
+                header = json.loads(source.readline())
+                if isinstance(header, dict) and header.get("record_type") == "chunk_header":
+                    return True
     except tarfile.TarError, EOFError, ValueError:
         return False
     return False
@@ -1202,6 +1224,16 @@ def target_path(staging: Path, deletion: Deletion) -> Path:
     """Re-validate a deletion taken from the database before touching the share: the name must
     match its class's pattern for its own camera, and every component below the staging root
     must be a real directory (no symlinks), so a bad row can never reach raw input."""
+    validate_name(deletion)
+    path = staging
+    for part in deletion.name.split("/")[:-1]:
+        path = path / part
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise UnsafeTarget("Deletion target crosses a non-directory")
+    return staging / deletion.name
+
+
+def validate_name(deletion: Deletion) -> None:
     if deletion.kind == "orphan":
         patterns: tuple[re.Pattern[str], ...] = ORPHAN_TARGETS
     else:
@@ -1210,16 +1242,208 @@ def target_path(staging: Path, deletion: Deletion) -> Path:
     match = next((m for p in patterns if (m := p.fullmatch(deletion.name)) is not None), None)
     if match is None or match["camera"] != deletion.camera or deletion.camera not in CAMERAS:
         raise UnsafeTarget("Deletion target does not match its class")
-    path = staging
-    parts = deletion.name.split("/")
-    for index, part in enumerate(parts):
-        path = path / part
-        if index == len(parts) - 1:
-            break
-        info = os.lstat(path)  # FileNotFoundError propagates: the target is gone
-        if not stat.S_ISDIR(info.st_mode):
-            raise UnsafeTarget("Deletion target crosses a non-directory")
-    return path
+
+
+# An atomic rename into an exclusive directory lets us check the object actually claimed
+# before deleting anything. Never unlink the public name after a check on an earlier lookup.
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+@contextlib.contextmanager
+def _directory(name: str | Path, parent: int | None = None) -> Iterator[int]:
+    try:
+        fd = os.open(name, _DIR, dir_fd=parent)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise UnsafeTarget("Not a real directory") from None
+        raise
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def _parent(staging: Path, deletion: Deletion) -> Iterator[tuple[int, str, list[tuple[int, int]]]]:
+    validate_name(deletion)
+    *parts, name = deletion.name.split("/")
+    with contextlib.ExitStack() as stack:
+        parent = stack.enter_context(_directory(staging))
+        ancestry = []
+        for part in parts:
+            parent = stack.enter_context(_directory(part, parent))
+            info = os.fstat(parent)
+            ancestry.append((info.st_dev, info.st_ino))
+        yield parent, name, ancestry
+
+
+@dataclass(frozen=True)
+class _Proof:
+    digest: str
+    metadata: str
+    newest: float
+    size: int
+    ctime: int
+    ancestry: tuple[tuple[int, int], ...] = ()
+
+
+def _proof(
+    parent: int,
+    name: str,
+    directory: bool,
+    *,
+    content: bool,
+    root_ctime: int | None = None,
+    verified: dict[str, os.stat_result] | None = None,
+) -> _Proof:
+    """One sorted, no-follow traversal. Bind every entry, including empty directories.
+    Tree contents are streamed once per attempt. Later comparisons include nanosecond
+    change times. Rename changes root ctime, so rehash a standalone file after claiming."""
+    metadata = hashlib.sha256()
+    data = hashlib.sha256()
+    newest = size = 0
+    ctime = 0
+
+    def visit(fd: int, leaf: str, relative: str) -> None:
+        nonlocal size, newest, ctime
+        info = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        if verified is not None:
+            verified[relative] = info
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if not relative:
+            ctime = info.st_ctime_ns if root_ctime is None else root_ctime
+            if directory != is_dir:
+                raise UnsafeTarget("Wrong target type")
+        newest = max(newest, info.st_mtime_ns)
+        stamp = (
+            relative, info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns if relative else ctime,
+        )
+        metadata.update(json.dumps(stamp).encode())
+        if is_dir:
+            with _directory(leaf, fd) as child:
+                if not os.path.samestat(info, os.fstat(child)):
+                    raise UnsafeTarget("Changed directory")
+                for entry in sorted(os.listdir(child)):
+                    if entry.startswith(".nfs"):
+                        raise UnsafeTarget("Open file")
+                    visit(child, entry, f"{relative}/{entry}")
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            size += info.st_size
+            if content:
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(leaf, flags, dir_fd=fd), "rb") as raw:
+                    if not os.path.samestat(info, os.fstat(raw.fileno())):
+                        raise UnsafeTarget("Changed file")
+                    if not relative:
+                        if _chunk_header(raw):
+                            raise UnsafeTarget("Possible chunk")
+                        raw.seek(0)
+                    data.update(hashlib.file_digest(raw, "sha256").digest())
+        else:
+            raise UnsafeTarget("Unexpected entry")
+
+    visit(parent, name, "")
+    data.update(metadata.digest())
+    return _Proof(data.hexdigest(), metadata.hexdigest(), newest / 1e9, size, ctime)
+
+
+def _claim_name(deletion: Deletion) -> str:
+    assert deletion.id is not None
+    return f".cleanup-{deletion.id.hex}"
+
+
+def _absent(staging: Path, deletion: Deletion) -> bool:
+    with _parent(staging, deletion) as (parent, name, _):
+        for entry in (name, _claim_name(deletion)):
+            try:
+                os.stat(entry, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+
+
+def _bind(proof: _Proof, name: str, ancestry: list[tuple[int, int]]) -> _Proof:
+    binding = json.dumps((name, ancestry, proof.digest)).encode()
+    return replace(proof, digest=hashlib.sha256(binding).hexdigest(), ancestry=tuple(ancestry))
+
+
+def _inspect(staging: Path, deletion: Deletion) -> _Proof | None:
+    with _parent(staging, deletion) as (parent, name, ancestry):
+        if deletion.id is not None:
+            try:
+                os.stat(_claim_name(deletion), dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise UnsafeTarget("Interrupted claim")
+        try:
+            os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None  # only a missing leaf, never a missing child in a partial walk
+        proof = _proof(parent, name, deletion.name.startswith("render/"), content=True)
+        return _bind(proof, deletion.name, ancestry)
+
+
+def _claim(staging: Path, deletion: Deletion, proof: _Proof) -> None:
+    directory = deletion.name.startswith("render/")
+    claim = _claim_name(deletion)
+    with _parent(staging, deletion) as (parent, name, ancestry):
+        if tuple(ancestry) != proof.ancestry:
+            raise UnsafeTarget("Changed parent")
+        if _proof(parent, name, directory, content=False).metadata != proof.metadata:
+            raise UnsafeTarget("Replaced before claim")
+        os.mkdir(claim, 0o700, dir_fd=parent)
+        with _directory(claim, parent) as private:
+            os.rename(name, "item", src_dir_fd=parent, dst_dir_fd=private)
+
+
+def _unlink_verified(
+    parent: int, name: str, verified: Mapping[str, os.stat_result], relative: str = ""
+) -> None:
+    """Remove only entries from the verified walk, even if a writer retained a handle."""
+    expected = verified.get(relative)
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if (
+        expected is None
+        or not os.path.samestat(expected, info)
+        or info.st_ctime_ns != expected.st_ctime_ns
+        or info.st_mtime_ns != expected.st_mtime_ns
+        or info.st_size != expected.st_size
+    ):
+        raise UnsafeTarget("Changed after claim")
+    if stat.S_ISDIR(info.st_mode):
+        with _directory(name, parent) as child:
+            if not os.path.samestat(info, os.fstat(child)):
+                raise UnsafeTarget("Changed directory")
+            for entry in os.listdir(child):
+                _unlink_verified(child, entry, verified, f"{relative}/{entry}")
+        os.rmdir(name, dir_fd=parent)
+    else:
+        os.unlink(name, dir_fd=parent)
+
+
+def _finish_claim(staging: Path, deletion: Deletion, proof: _Proof) -> None:
+    # No staging writer uses this private directory. Leave an interrupted or changed
+    # claim intact for inspection. Never restore by renaming over a possible successor.
+    directory = deletion.name.startswith("render/")
+    claim = _claim_name(deletion)
+    with _parent(staging, deletion) as (parent, name, ancestry):
+        if tuple(ancestry) != proof.ancestry:
+            raise UnsafeTarget("Changed parent")
+        with _directory(claim, parent) as private:
+            verified: dict[str, os.stat_result] = {}
+            current = _proof(
+                private, "item", directory, content=not directory, root_ctime=proof.ctime,
+                verified=verified,
+            )
+            if current.metadata != proof.metadata or (
+                not directory and _bind(current, deletion.name, ancestry).digest != proof.digest
+            ):
+                raise UnsafeTarget("Replaced during claim")
+            _unlink_verified(private, "item", verified)
+        os.rmdir(claim, dir_fd=parent)
 
 
 def remove(staging: Path, deletion: Deletion) -> bool:
@@ -1230,14 +1454,14 @@ def remove(staging: Path, deletion: Deletion) -> bool:
         path = target_path(staging, deletion)
         info = os.lstat(path)
     except FileNotFoundError:
-        return True
+        return not deletion.stale
     expected_dir = deletion.kind == "render" or (
         deletion.kind == "orphan" and deletion.name.startswith("render/")
     )
     if stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode) != expected_dir:
         raise UnsafeTarget("Deletion target has the wrong type")
-    if deletion.kind == "orphan" and not expected_dir and looks_like_chunk(path):
-        # Re-checked at the unlink: a file that now carries a chunk header is kept.
+    if deletion.stale:
+        # Only the guarded execution path can authorize a stale deletion.
         return False
     if deletion.kind == "chunk":
         try:
@@ -1271,6 +1495,12 @@ class Report:
 
     def as_dict(self) -> dict[str, int]:
         return dict(sorted(self.counts.items()))
+
+
+@dataclass
+class _Sweep:
+    remaining: int
+    pending: dict[str, Deletion] = field(default_factory=dict)
 
 
 class Cleanup:
@@ -1349,6 +1579,15 @@ class Cleanup:
 
     async def _execute(self, deletion: Deletion, report: Report) -> bool:
         try:
+            if (
+                deletion.camera != self.camera
+                or deletion.stale
+                or (
+                    deletion.kind == "render"
+                    and deletion.reason not in {"finalized", "late_render"}
+                )
+            ):
+                raise UnsafeTarget("Wrong camera or cleanup rule")
             done = await self._thread(self.remover, self.staging, deletion)
         except UnsafeTarget:
             # A row that names something outside its class's camera directory: never act.
@@ -1364,11 +1603,14 @@ class Cleanup:
             FAILURES.labels(self.camera, "identity").inc()
             report.add("identity_mismatch")
             return False
+        await self._record(deletion, report)
+        return True
+
+    async def _record(self, deletion: Deletion, report: Report) -> None:
         await self.catalog.unlinked(deletion)
         DELETIONS.labels(self.camera, deletion.kind).inc()
         report.add(f"deleted_{deletion.kind}")
         report.add("deleted_bytes", deletion.bytes)
-        return True
 
     async def _same(self, row: ChunkRow, report: Report) -> bool:
         """Re-identify a chunk before deciding: a changed file is never deleted."""
@@ -1394,9 +1636,13 @@ class Cleanup:
         camera, settings = self.camera, self.settings
         started = time.monotonic()
         now = await self.catalog.now()
-        # 1. Finish deletions a crash left between decision and unlink.
+        # 1. Resume ordinary cleanup. Stale retries must qualify again in step 7.
+        sweep = _Sweep(settings.stale_max_per_pass)
         if apply:
             for deletion in await self.catalog.pending(camera):
+                if deletion.stale:
+                    sweep.pending[deletion.name] = deletion
+                    continue
                 report.add("resumed")
                 await self._execute(deletion, report)
         # 2. Inventory: every well-formed chunk gets a row; nothing without one is touched.
@@ -1549,10 +1795,10 @@ class Cleanup:
             else:
                 render_bytes += size
         # 7. Abandoned render directories and orphan files, bounded per pass.
-        budget = [settings.stale_max_per_pass]
         stale_apply = apply and settings.stale_enabled
-        render_bytes -= await self._abandoned(candidates, now, stale_apply, budget, report)
-        await self._orphans(invalid, now, stale_apply, budget, report)
+        render_bytes -= await self._abandoned(candidates, now, stale_apply, sweep, report)
+        await self._orphans(invalid, now, stale_apply, sweep, report)
+        await self._unmatched(sweep, stale_apply, report)
         BYTES.labels(camera, "render").set(max(0, render_bytes))
         UNFINALIZED_BYTES.labels(camera).set(stuck_bytes)
         oldest = await self.catalog.oldest_unfinalized(camera, now)
@@ -1568,28 +1814,104 @@ class Cleanup:
             **report.as_dict(),
         )
 
+    def _refuse(self, report: Report) -> str:
+        FAILURES.labels(self.camera, "stale_refused").inc()
+        report.add("stale_refused")
+        return "kept"
+
+    async def _eligible(self, deletion: Deletion, proof: _Proof) -> bool:
+        settings = self.settings
+        if not (settings.enabled and settings.stale_enabled and deletion.camera == self.camera):
+            return False
+        now = await self.catalog.now()
+        area, _, *parts = deletion.name.split("/")
+        if area == "render":
+            match = RENDER_DIR.fullmatch(parts[0])
+            assert match is not None  # validate_name ran in _inspect
+            key = (date.fromisoformat(match[1]), match[2], int(match[3]))
+            state = (await self.catalog.renders(self.camera, [key])).get(key)
+            reason = abandoned(state, match[4], now)
+            hours = settings.abandoned_idle_hours + settings.abandoned_grace_hours
+            return (
+                reason is not None
+                and deletion.reason == f"abandoned_{reason}"
+                and deletion.segment_id == (state.segment_id if state else None)
+                and proof.newest <= (now - timedelta(hours=hours)).timestamp()
+            )
+        before = now - timedelta(days=settings.orphan_days)
+        if area == "sealed":
+            start = datetime.strptime(parts[0], "%Y-%m-%dT%HZ").replace(tzinfo=UTC)
+            if start + HOUR >= before:
+                return False
+        elif TMP_FILE.fullmatch(parts[0]):
+            return False
+        return proof.newest < before.timestamp() and not await self.catalog.known([deletion.name])
 
     async def _stale(
-        self, deletion: Deletion, apply: bool, budget: list[int], report: Report
+        self, candidate: Deletion, apply: bool, sweep: _Sweep, report: Report
     ) -> str:
-        """Decide and delete one stale target within the pass's budget; returns the action."""
+        """Replay only through a newly eligible candidate. Never replace a missing proof."""
         if not apply:
             return "dry_run"
-        if budget[0] <= 0:
+        pending = sweep.pending.pop(candidate.name, None)
+        if pending is not None and (
+            not pending.stale_sha256
+            or pending.id is None
+            or replace(pending, stale_sha256=None, id=None) != candidate
+        ):
+            return self._refuse(report)
+        if sweep.remaining <= 0:
             report.add("stale_deferred")
             return "deferred"
-        budget[0] -= 1
-        decision = await self.catalog.decide(deletion)
-        if decision is None:
-            return "already_decided"
-        return "deleted" if await self._execute(decision, report) else "kept"
+        sweep.remaining -= 1
+        try:
+            proof = await self._thread(_inspect, self.staging, pending or candidate)
+            if proof is None or proof.size != candidate.bytes:
+                return self._refuse(report)
+            if pending is None:
+                if not await self._eligible(candidate, proof):
+                    return self._refuse(report)
+                decision = await self.catalog.decide(replace(candidate, stale_sha256=proof.digest))
+                if decision is None:
+                    return "already_decided"
+            else:
+                decision = pending
+                report.add("resumed")
+            if (
+                decision.stale_sha256 != proof.digest
+                or decision.id is None
+                or replace(decision, stale_sha256=None, id=None) != candidate
+                or not await self._eligible(decision, proof)
+            ):
+                return self._refuse(report)
+            await self._thread(_claim, self.staging, decision, proof)
+            if not await self._eligible(decision, proof):
+                return self._refuse(report)
+            await self._thread(_finish_claim, self.staging, decision, proof)
+        except UnsafeTarget, FileNotFoundError:
+            return self._refuse(report)
+        await self._record(decision, report)
+        return "deleted"
+
+    async def _unmatched(self, sweep: _Sweep, apply: bool, report: Report) -> None:
+        """Not a candidate this pass. Only a proven, already absent leaf can be settled."""
+        for deletion in sweep.pending.values():
+            if apply and deletion.id and deletion.stale_sha256 and deletion.camera == self.camera:
+                try:
+                    if await self._thread(_absent, self.staging, deletion):
+                        await self.catalog.unlinked(deletion)
+                        report.add("stale_absent")
+                        continue
+                except UnsafeTarget, FileNotFoundError:
+                    pass
+            self._refuse(report)
 
     async def _abandoned(
         self,
         candidates: Sequence[tuple[str, str, RenderState | None]],
         now: datetime,
         apply: bool,
-        budget: list[int],
+        sweep: _Sweep,
         report: Report,
     ) -> int:
         """Render directories no job can open again: counted once idle past the abandoned age,
@@ -1621,7 +1943,7 @@ class Cleanup:
                         segment_id=state.segment_id if state is not None else None,
                     ),
                     apply,
-                    budget,
+                    sweep,
                     report,
                 )
             if action == "deleted":
@@ -1646,7 +1968,7 @@ class Cleanup:
         return freed
 
     async def _orphans(
-        self, invalid: set[str], now: datetime, apply: bool, budget: list[int], report: Report
+        self, invalid: set[str], now: datetime, apply: bool, sweep: _Sweep, report: Report
     ) -> None:
         """Files no catalog row can cover, older than the orphan age."""
         camera = self.camera
@@ -1662,7 +1984,7 @@ class Cleanup:
             action = await self._stale(
                 Deletion(kind="orphan", camera=camera, name=name, bytes=size, reason="orphan"),
                 apply,
-                budget,
+                sweep,
                 report,
             )
             if action != "deleted":

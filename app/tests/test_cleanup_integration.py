@@ -586,6 +586,22 @@ def test_stale_sweeps_audit_rows_and_the_recipe_against_the_real_schema(tmp_path
                 worker, "SELECT * FROM weather.staging_deletion WHERE class='render'"
             )
             assert audit.segment_id == seg.id and audit.reason == "abandoned_other_recipe"
+            assert len(audit.stale_sha256) == 64 and audit.sha256 is None and audit.unlinked_at
+            # Old writers can still insert rows, but these three unproven decisions stay
+            # pending, even though the corresponding files are absent.
+            legacy = await catalog.pending(CAMERA)
+            assert len(legacy) == report["stale_refused"] == 3
+            assert all(row.stale_sha256 is None for row in legacy)
+            retry = await catalog.decide(
+                Deletion(kind="orphan", camera=CAMERA, name=f"tmp/{CAMERA}/pending",
+                         bytes=1, reason="orphan", stale_sha256="a" * 64)
+            )
+            assert retry is not None and retry in await catalog.pending(CAMERA)
+            with pytest.raises(DBAPIError):
+                await catalog.decide(
+                    Deletion(kind="orphan", camera=CAMERA, name=f"tmp/{CAMERA}/invalid",
+                             bytes=1, reason="orphan", stale_sha256="bad")
+                )
         finally:
             await worker.dispose()
 
