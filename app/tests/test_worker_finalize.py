@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from datetime import UTC, date, datetime
 from fractions import Fraction
@@ -12,7 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from weather.pipeline import schedule
+from weather.pipeline import metrics, schedule
+from weather.pipeline.finalize import HashedBlocks
 from weather.pipeline.intake import Expected
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.render import SegmentJob
@@ -153,6 +155,85 @@ def test_a_changed_block_drops_the_cached_renderer_so_a_repair_reloads(tmp_path:
     asyncio.run(scenario())
     assert row.id not in worker.renderers
     assert worker.backoff[row.id][0] == 1
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_blocks_changed_unchanged_metadata_reads_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: str,
+) -> None:
+    worker = _worker(tmp_path)
+    row = _row()
+    rows = [row]
+    blocks = [tmp_path / "first", tmp_path / "second"]
+    for block in blocks:
+        block.write_bytes(b"x")
+    reads: list[int] = []
+
+    async def active(*_: object) -> list[schedule.SegmentRow]:
+        return rows
+
+    async def finalize(
+        segment: schedule.SegmentRow, renderer: Any, now: datetime, progress: list[str]
+    ) -> None:
+        progress[0] = "prepare"
+        # No encoder needed. The verdict reads the unfed bytes and rejects the first block.
+        source = HashedBlocks(blocks, ["0" * 64] * 2, on_read=lambda size, _: reads.append(size))
+        source.close()
+        source.verdict()
+
+    monkeypatch.setattr(schedule, "active", active)
+    monkeypatch.setattr(worker, "renderer", lambda _: _complete())
+    monkeypatch.setattr(worker, "_finalize", finalize)
+
+    async def attempt(when: datetime) -> None:
+        await worker.step(when)
+        await asyncio.gather(*worker.finalizing.values())
+
+    async def scenario() -> None:
+        await attempt(NOW)
+        await attempt(worker.backoff[row.id][1])
+        assert worker.backoff[row.id][0] == 2
+        assert reads == [1]
+
+        # Metadata-only retries still report a stuck prepare at maximum backoff.
+        failures = metrics.FAILURES.labels(CAMERA, "prepare")
+        before_count = failures._value.get()
+        worker.backoff[row.id] = (10, NOW)
+        await attempt(NOW)
+        assert failures._value.get() == before_count + 1
+        assert caplog.records[-1].message == "segment_stuck"
+        assert caplog.records[-1].fields["error"] == "BlocksChanged"
+        assert reads == [1]
+
+        # A failed stat cannot clear the mismatch or allow another read.
+        hidden = blocks[1].rename(tmp_path / "hidden")
+        await attempt(worker.backoff[row.id][1])
+        hidden.rename(blocks[1])
+        await attempt(worker.backoff[row.id][1])
+        assert reads == [1]
+
+        # Even a change to a later block must allow another complete verification.
+        second = blocks[1]
+        before = second.stat()
+        if change == "size":
+            second.write_bytes(b"xx")
+            os.utime(second, ns=(before.st_atime_ns, before.st_mtime_ns))
+        else:
+            os.utime(second, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        await attempt(worker.backoff[row.id][1])
+        await attempt(worker.backoff[row.id][1])
+        assert reads == [1, 1]
+
+        rows.clear()
+        await attempt(NOW)
+        rows.append(row)
+        await attempt(NOW)
+        assert reads == [1, 1, 1]
+
+    asyncio.run(scenario())
 
 
 def test_another_failure_keeps_the_cached_renderer(tmp_path: Path) -> None:

@@ -38,7 +38,16 @@ from weather.scheduler.pressure import Pressure
 from weather.timemodel._instant import epoch_seconds
 
 from . import ffmpeg, metrics, schedule
-from .finalize import RESULT, BlocksChanged, Prepared, prepare, publish, rebase
+from .finalize import (
+    RESULT,
+    BlocksChanged,
+    BlockStats,
+    Prepared,
+    block_stats,
+    prepare,
+    publish,
+    rebase,
+)
 from .hourly import HourlyArchive
 from .intake import ChunkIndex, Expected, utc
 from .keogram import Region, load_regions
@@ -202,6 +211,7 @@ class Worker:
         self.durable: set[UUID] = set()
         # Per-segment retry backoff: (consecutive failures, wall time of the next attempt).
         self.backoff: dict[UUID, tuple[int, datetime]] = {}
+        self.mismatches: dict[UUID, BlockStats] = {}
         # #146: finalize complete segments off the loop (production); tests can run it inline.
         self.background_finalize = background_finalize
         self.finalizing: dict[UUID, asyncio.Task[None]] = {}
@@ -351,9 +361,10 @@ class Worker:
         camera = self.config.camera
         metrics.FAILURES.labels(camera, stage).inc()
         if isinstance(error, BlocksChanged):
-            # The renderer caches block metadata across attempts; reload it from the durable
-            # json next time (an operator block repair otherwise needs a pod restart).
+            # Reload the durable JSON after a repair so verification uses fresh records.
             self.renderers.pop(row.id, None)
+            if error.stats is not None:
+                self.mismatches[row.id] = error.stats
         # Back off so a deterministic failure never re-reads gigabytes every loop or
         # starves the camera's live segment: 10 s doubling to 30 min.
         failures = self.backoff.get(row.id, (0, now))[0] + 1
@@ -414,6 +425,7 @@ class Worker:
         live = {row.id for row in rows}
         for stale in set(self.renderers) - live:
             del self.renderers[stale]
+        self.mismatches = {k: v for k, v in self.mismatches.items() if k in live}
         self.durable &= live
         self.backoff = {k: v for k, v in self.backoff.items() if k in live}
         current = epoch_seconds(now)
@@ -424,6 +436,15 @@ class Worker:
                 continue
             stage = "render"
             try:
+                if row.id in self.mismatches:
+                    # Check before reopening the renderer or indexing chunks. Keep the
+                    # failure visible through the usual prepare metrics and backoff.
+                    stage = "prepare"
+                    failed = self.mismatches[row.id]
+                    if await asyncio.to_thread(block_stats, failed) == failed:
+                        raise BlocksChanged("Unchanged since block mismatch", failed)
+                    del self.mismatches[row.id]
+                    stage = "render"
                 # A renderer created in this loop (after a restart) resumes from durable blocks;
                 # its first index refresh sees those blocks' chunks for the first time, and
                 # they are not late.
