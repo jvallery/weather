@@ -680,6 +680,7 @@ class Deletion:
     sha256: str | None = None
     id: UUID | None = None
     stale_sha256: str | None = None
+    stale_parent_sha256: str | None = None
 
     @property
     def stale(self) -> bool:
@@ -687,6 +688,7 @@ class Deletion:
             self.kind == "orphan"
             or self.reason.startswith("abandoned_")
             or self.stale_sha256 is not None
+            or self.stale_parent_sha256 is not None
         )
 
 
@@ -872,7 +874,7 @@ class SqlCatalog:
             rows = await connection.execute(
                 text("""
                 SELECT id,class,camera_id,name,bytes,reason,chunk_id,segment_id,sha256,
-                  stale_sha256
+                  stale_sha256,stale_parent_sha256
                 FROM weather.staging_deletion WHERE camera_id=:camera AND unlinked_at IS NULL
                 ORDER BY decided_at
             """),
@@ -889,6 +891,7 @@ class SqlCatalog:
                     segment_id=r.segment_id,
                     sha256=r.sha256,
                     stale_sha256=r.stale_sha256,
+                    stale_parent_sha256=r.stale_parent_sha256,
                     id=r.id,
                 )
                 for r in rows
@@ -901,8 +904,8 @@ class SqlCatalog:
                 await connection.execute(
                     text("""
                 INSERT INTO weather.staging_deletion (class,camera_id,name,chunk_id,segment_id,
-                  sha256,bytes,reason,stale_sha256)
-                VALUES (:kind,:camera,:name,:chunk,:segment,:sha,:bytes,:reason,:proof)
+                  sha256,bytes,reason,stale_sha256,stale_parent_sha256)
+                VALUES (:kind,:camera,:name,:chunk,:segment,:sha,:bytes,:reason,:proof,:parent)
                 ON CONFLICT (name) DO NOTHING RETURNING id
             """),
                     {
@@ -913,6 +916,7 @@ class SqlCatalog:
                         "segment": deletion.segment_id,
                         "sha": deletion.sha256,
                         "proof": deletion.stale_sha256,
+                        "parent": deletion.stale_parent_sha256,
                         "bytes": deletion.bytes,
                         "reason": deletion.reason,
                     },
@@ -1353,8 +1357,16 @@ def _claim_name(deletion: Deletion) -> str:
     return f".cleanup-{deletion.id.hex}"
 
 
+def _parent_digest(name: str, ancestry: Sequence[tuple[int, int]]) -> str:
+    return hashlib.sha256(json.dumps((name, ancestry)).encode()).hexdigest()
+
+
 def _absent(staging: Path, deletion: Deletion) -> bool:
-    with _parent(staging, deletion) as (parent, name, _):
+    with _parent(staging, deletion) as (parent, name, ancestry):
+        # A remount, a different container's area directory or a renamed hour may
+        # conceal both the original and a private claim. Only settle the same parent.
+        if _parent_digest(deletion.name, ancestry) != deletion.stale_parent_sha256:
+            return False
         for entry in (name, _claim_name(deletion)):
             try:
                 os.stat(entry, dir_fd=parent, follow_symlinks=False)
@@ -1857,7 +1869,8 @@ class Cleanup:
         if pending is not None and (
             not pending.stale_sha256
             or pending.id is None
-            or replace(pending, stale_sha256=None, id=None) != candidate
+            or not pending.stale_parent_sha256
+            or replace(pending, stale_sha256=None, stale_parent_sha256=None, id=None) != candidate
         ):
             return self._refuse(report)
         if sweep.remaining <= 0:
@@ -1868,19 +1881,22 @@ class Cleanup:
             proof = await self._thread(_inspect, self.staging, pending or candidate)
             if proof is None or proof.size != candidate.bytes:
                 return self._refuse(report)
+            approved = replace(
+                candidate, stale_sha256=proof.digest,
+                stale_parent_sha256=_parent_digest(candidate.name, proof.ancestry),
+            )
             if pending is None:
                 if not await self._eligible(candidate, proof):
                     return self._refuse(report)
-                decision = await self.catalog.decide(replace(candidate, stale_sha256=proof.digest))
+                decision = await self.catalog.decide(approved)
                 if decision is None:
                     return "already_decided"
             else:
                 decision = pending
                 report.add("resumed")
             if (
-                decision.stale_sha256 != proof.digest
-                or decision.id is None
-                or replace(decision, stale_sha256=None, id=None) != candidate
+                decision.id is None
+                or replace(decision, id=None) != approved
                 or not await self._eligible(decision, proof)
             ):
                 return self._refuse(report)

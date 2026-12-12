@@ -1384,7 +1384,7 @@ def test_interrupted_orphan_never_deletes_a_replacement(
     catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
     when = target.stat().st_mtime_ns
     if case == "legacy":
-        catalog.deletions[row.name] = replace(row, stale_sha256=None)
+        catalog.deletions[row.name] = replace(row, stale_sha256=None, stale_parent_sha256=None)
     elif case == "camera":
         catalog.deletions[row.name] = replace(row, camera="skycam_west")
     elif case == "inode":
@@ -1594,3 +1594,49 @@ def test_new_work_inside_claim_is_preserved_after_final_walk(
     assert report["stale_refused"] == 1 and not catalog.unlinked_names
     assert (item / "new").read_bytes() == b"active"
     assert (item / "blocks" / "00000.mkv").exists()
+
+
+def test_missing_sealed_leaf_in_a_replaced_hour_never_settles_an_interrupted_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = FakeCatalog(at(60 * 24 * 5))
+    hour = tmp_path / "sealed" / CAMERA / "2026-10-23T15Z"
+    hour.mkdir(parents=True)
+    leaf = hour / "stray.txt"
+    leaf.write_bytes(b"keep")
+    os.utime(leaf, (at(0).timestamp(),) * 2)
+
+    def crash(*_: object) -> None:
+        raise OSError(errno.EIO, "interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup_module, "_finish_claim", crash)
+        with pytest.raises(OSError, match="interrupted"):
+            run(make(tmp_path, catalog, stale_enabled=True).run())
+    [row] = catalog.deletions.values()
+    moved = tmp_path / "moved"
+    hour.rename(moved)
+    hour.mkdir()
+    os.utime(hour, (catalog.clock.timestamp(),) * 2)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert "stale_absent" not in report and report["stale_refused"] == 1
+    assert not catalog.unlinked_names and catalog.deletions[row.name] == row
+    assert (moved / cleanup_module._claim_name(row) / "item").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("absent", [True, False])
+def test_restart_with_new_area_parent_requires_review_even_for_same_camera_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absent: bool
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    if absent:
+        target.unlink()
+    # Model a different container's empty area directory around the same camera subPath.
+    area = target.parent.parent
+    area.rename(tmp_path / "previous")
+    area.mkdir()
+    (tmp_path / "previous" / CAMERA).rename(target.parent)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert "stale_absent" not in report and report["stale_refused"] == 1
+    assert not catalog.unlinked_names and catalog.deletions[row.name] == row
+    assert target.exists() != absent

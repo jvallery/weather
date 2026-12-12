@@ -631,9 +631,9 @@ stay as metadata (`deleted`, or `missing` when a file vanished without a decisio
 error on the soft mount aborts the pass (nothing is ever inferred from a failed listing) and
 the next pass retries.
 
-**Interrupted stale sweeps.** Migration 0022 adds a nullable `stale_sha256` separate from
-the chunk manifest. Only due targets inside the pass budget are hashed, including retries.
-The digest covers the path and its parent directories' identities, every child name and type,
+**Interrupted stale sweeps.** Migration 0022 adds two nullable digests alongside the chunk
+manifest. Only due targets inside the pass budget are hashed, including retries.
+`stale_sha256` covers the path and its parent directories' identities, every child name and type,
 file contents, device and inode, ownership, size, and modification and change times. A tree
 is streamed once per attempt. A standalone file is hashed again after the rename because the
 rename changes its own change time. Account for this read traffic when setting the pass limit.
@@ -641,10 +641,16 @@ rename changes its own change time. Account for this read traffic when setting t
 A pending row must qualify in the current inventory and match its original decision, including
 the segment and reason. The pass checks both switches, database time and current catalog state
 again before claiming the target and before removal. It walks real directories by descriptor
-and rejects links, special files, changed entries and incomplete checks. A missing leaf with
-an intact parent and no claim settles a proven decision (`stale_absent`) without crediting a
-deletion. A legacy row without proof remains pending. Never backfill a digest from the current
-occupant of a name.
+and rejects links, special files, changed entries and incomplete checks. When a leaf is
+missing, the pass compares `stale_parent_sha256` against the original path and every parent
+device and inode below staging. Only an exact match with no claim settles the decision
+(`stale_absent`) without crediting a deletion. A legacy row without proof remains pending.
+Never backfill a digest from the current occupant of a name.
+
+The camera directories are mounted as subpaths. A restart can change the container-local
+parent inode, and a reschedule can change the mount device number. Even if the same files
+remain, the pass refuses replay and absence settlement when that identity changes. Investigate
+these refusals as possible replacements.
 
 The pass renames the target inside a new private sibling directory
 `.cleanup-<decision UUID without hyphens>/item` and verifies what actually moved. Only that
@@ -655,18 +661,26 @@ these directories. Preserve the row, any claim and any successor. Establish owne
 compare the contents with a verified copy before recovery. Restore to a separate unused
 location first. Never move a claim over a successor or clear an audit row to force a retry.
 
-For rollback, keep the guarded image and turn off `WEATHER_CLEANUP_STALE_ENABLED`. Before
-reverting to an older image, check for pending decisions with this read-only query.
+**Rollback after 0022.** Turn off `WEATHER_CLEANUP_STALE_ENABLED` and verify the stale
+cleanup gauge is zero on every pipeline. Keep the guarded image while preparing a forward fix.
+The wave 1 `weather-migrate` hook uses the same application image as the pipelines and runs
+`alembic upgrade head`. A digest whose migrations end at 0021 cannot resolve
+`0022_staging_proof` and stops deployment before the workloads roll. Retain 0022, both
+columns and the replay guard in the replacement build. Promote its digest and verify the
+migration hook completes, the database revision is at the expected head and the pipelines
+are ready. Never downgrade the database or bypass the hook.
+
+Check for pending decisions with this read-only query.
 
 ```sql
 SELECT count(*) FROM weather.staging_deletion
 WHERE unlinked_at IS NULL AND (class = 'orphan' OR reason LIKE 'abandoned_%');
 ```
 
-Older images replay these rows even with the stale switch off. If any remain or the check
-fails, disable **all** cleanup before reverting and keep it disabled until a guarded image is
-running again. Watch staging space while cleanup is paused. Leave the additive migration in
-place. The normal chunk, collector tmp and completed render rules need no stale proof.
+If a forward fix must restore legacy cleanup code, disable **all** cleanup before it rolls.
+Legacy code replays these rows even with the stale switch off. Keep cleanup disabled until the
+guard returns and watch staging space meanwhile. The guarded image can still perform ordinary
+chunk, collector tmp and completed render cleanup with just the stale switch off.
 
 **Configuration** (pipeline Deployments):
 
