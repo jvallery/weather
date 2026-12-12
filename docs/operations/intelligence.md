@@ -27,12 +27,20 @@ When late telemetry changes a recent revision's measurements (checked every 15 m
 
 - **One Cortex call in flight** across every intel process: the session advisory lock `hashtextextended('weather.cortex', 23)`, which also covers `search.embed`. After a client timeout the lock is held 30 s more, because the server may still be working. Unless the unlock is confirmed, the slot's connection is invalidated rather than pooled (cancellation during the try-lock, grace or unlock, or a database error), which drops the session and its lock. A slot still busy after 10 min (`slot_busy`) or a database error taking it (`slot_unavailable`) defers the video; a failed release after a good reply keeps the reply.
 - **Breaker.** Once a run ends in `cortex_unavailable`, `cortex_busy` or `cortex_auth`, the intel process makes no further chat call until the next 02:00 America/Denver, and queued describes defer straight away. Restarting the pod resets it.
-- **Per window**: the first try, two transport retries (5 s, then 20 s, or a `Retry-After` up to 60 s) and one repair, so at most 4 calls. Auth (401/403) and media (400/413/415/422) errors stop at once. **Per queued describe**: 80 calls, metered in `weather.analysis.attempt_calls` so the job's scheduler retries share the budget; when it runs out the run publishes what its accepted windows support (`degraded`, `call_budget`). A stale job of an older publication cannot spend it. The nightly retry refills it only when it actually queues a job, and skips withdrawn videos and heads that still have a live describe job. Temperature 0.1, 120 s timeout, route `llm.primary.longctx.mm` only. The config refuses any base URL other than `https://cortex.vallery.net/v1`.
+- **Per window**: the first try, two transport retries (5 s, then 20 s, or a `Retry-After` up to 60 s) and one repair, so at most 4 calls. Auth (401/403) and media (400/413/415/422) errors stop at once. **Per queued describe**: 80 calls, metered in `weather.analysis.attempt_calls` so the job's scheduler retries share the budget; when it runs out the run publishes what its accepted windows support (`degraded`, `call_budget`). A stale job of an older publication cannot spend it. The nightly retry refills it only when it actually queues a job, and skips withdrawn videos and heads that still have a live describe job. Temperature 0.1, 120 s timeout, route `llm.primary.longctx` only. The config refuses any base URL other than `https://cortex.vallery.net/v1`.
 - **Raw replies** go to `weather.ai_raw_response` with an outcome code. A CHECK caps `expires_at` at 24 h, and both the intel tick and the scheduler tick delete expired rows every minute, so they are purged even while intel is disabled. Only `weather_worker` can read the table; the API, sidecars and logs never carry a reply body. The provider's model name is recorded and published only when it is identifier-shaped (`[A-Za-z0-9][A-Za-z0-9._:/+-]`, at most 128 characters; a CHECK enforces it); anything else is replaced by the route name. Logs carry exception class names only.
 
 ## Metrics
 
 `/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules belong to monitoring-stack (#50).
+
+## Model changes
+
+New model revisions use `llm.primary.longctx`. Migration `0023_analysis_primary`
+also accepts the previous `llm.primary.longctx.mm` route to preserve historical
+provenance. Keep the expanded constraint on rollback. Restoring an old worker
+requires restoring its route permission first. The worker stays disabled until
+explicitly enabled. Search uses its separate embedding model.
 
 ## Enable (#50)
 

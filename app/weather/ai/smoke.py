@@ -2,7 +2,7 @@
 """One bounded live image call through the scoped key; publishes and stores nothing.
 
 `weather intel smoke` sends one synthetic (generated, never a camera) image with the Stage A
-prompt to `llm.primary.longctx.mm` and prints metadata only: HTTP result, echoed model,
+prompt to `llm.primary.longctx` and prints metadata only: HTTP result, echoed model,
 finish reason, latency and whether the reply passed shape validation. No retry, no database,
 no Garage. Exit 0 only on an HTTP 200 with a completed reply.
 """
