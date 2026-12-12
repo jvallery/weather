@@ -1136,7 +1136,10 @@ def test_abandoned_render_rule_never_names_a_directory_the_pipeline_can_still_op
     assert abandoned(state(recipe=None), "other", now) is None
     # Never selected again.
     assert abandoned(None, "v1", now) == "no_segment"
-    assert abandoned(state(current=False), "v1", now) == "superseded"
+    # Supersession stops scheduling, but never releases the only copy of input frames.
+    assert abandoned(state(current=False), "v1", now) is None
+    assert abandoned(state(current=False, recipe=None), "v1", now) is None
+    assert abandoned(state(current=False), "v0", now) == "superseded"
     assert abandoned(state(), "v0", now) == "other_recipe"
     withdrawn = state(state="published", finalized=True, published=False)
     assert abandoned(withdrawn, "v1", now) == "unpublished"
@@ -1187,7 +1190,8 @@ def test_abandoned_render_directories_go_only_after_idle_and_grace(tmp_path: Pat
         "busy": render_tree(root, "2026-11-01_daytime_r1-v1", now - timedelta(hours=2)),
     }
     catalog = FakeCatalog(now)
-    superseded = replace(live, segment_id=uuid.uuid4(), current=False)
+    # Each superseded segment's release point names v2, so these v1 trees are disposable.
+    superseded = replace(live, segment_id=uuid.uuid4(), current=False, recipe="v2")
     catalog.render_states = {
         (date(2026, 10, 28), "daytime", 1): live,
         (date(2026, 10, 29), "daytime", 1): superseded,
@@ -1330,3 +1334,344 @@ def test_orphan_targets_are_revalidated_and_a_chunk_is_never_unlinked(tmp_path: 
             remove(tmp_path, Deletion(kind="orphan", camera=CAMERA, name=target, bytes=0,
                                       reason="orphan"))
     assert chunk.exists() and (tmp_path / "sealed" / CAMERA).is_dir()
+
+
+def interrupted_sweep(
+    staging: Path, monkeypatch: pytest.MonkeyPatch, *, render: bool = False, claimed: bool = False
+) -> tuple[FakeCatalog, Path, Deletion]:
+    now = at(60 * 24 * 5)
+    old = now - timedelta(days=3)
+    catalog = FakeCatalog(now)
+    if render:
+        path = render_tree(staging / "render" / CAMERA, "2026-10-23_daytime_r1-v1", old)
+    else:
+        path = staging / "tmp" / CAMERA / "stray"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"junk")
+        os.utime(path, (old.timestamp(),) * 2)
+
+    def crash(*_: object) -> None:
+        raise OSError(errno.EIO, "interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup_module, "_finish_claim" if claimed else "_claim", crash)
+        with pytest.raises(OSError, match="interrupted"):
+            run(make(staging, catalog, stale_enabled=True).run())
+    [decision] = catalog.deletions.values()
+    assert decision.stale_sha256 and decision.sha256 is None and not catalog.unlinked_names
+    return catalog, path, decision
+
+
+@pytest.mark.parametrize("render", [True, False])
+def test_stale_replay_must_requalify_and_the_switch_controls_pending_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, render: bool
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch, render=render)
+    run(make(tmp_path, catalog, stale_enabled=True).run(dry_run=True))
+    run(make(tmp_path, catalog, enabled=False, stale_enabled=True).run())
+    report = run(make(tmp_path, catalog).run())
+    assert report["stale_refused"] == 1 and target.exists()
+    report = run(make(tmp_path, catalog, stale_enabled=True, orphan_days=4,
+                      abandoned_grace_hours=96).run())
+    assert report["stale_refused"] == 1 and not catalog.unlinked_names
+    assert not remove(tmp_path, row)  # no bypass through the ordinary remover
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["resumed"] == report["deleted_orphan"] == 1
+    assert not target.exists() and catalog.unlinked_names == {row.name}
+    assert catalog.deletions[row.name] == row
+
+
+@pytest.mark.parametrize("case", ["legacy", "camera", "inode", "bytes", "link", "parent", "young"])
+def test_interrupted_orphan_never_deletes_a_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    when = target.stat().st_mtime_ns
+    if case == "legacy":
+        catalog.deletions[row.name] = replace(row, stale_sha256=None, stale_parent_sha256=None)
+    elif case == "camera":
+        catalog.deletions[row.name] = replace(row, camera="skycam_west")
+    elif case == "inode":
+        target.rename(tmp_path / "old")
+        target.write_bytes(b"junk")
+        os.utime(target, ns=(when, when))
+    elif case == "bytes":
+        target.write_bytes(b"new!")
+        os.utime(target, ns=(when, when))
+    elif case == "link":
+        target.rename(tmp_path / "other")
+        target.symlink_to(tmp_path / "other")
+    elif case == "parent":
+        target.parent.rename(tmp_path / "elsewhere")
+        target.parent.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    else:
+        os.utime(target, (catalog.clock.timestamp(),) * 2)
+    expected = target.read_bytes()
+    before = dict(catalog.deletions)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and target.read_bytes() == expected
+    assert not catalog.unlinked_names and catalog.deletions == before
+
+
+@pytest.mark.parametrize("case", ["active", "child", "symlink", "extra", "empty_dir"])
+def test_interrupted_render_keeps_new_work_and_detects_nested_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    catalog, directory, row = interrupted_sweep(tmp_path, monkeypatch, render=True)
+    block = directory / "blocks" / "00000.mkv"
+    if case == "active":
+        catalog.render_states[(date(2026, 10, 23), "daytime", 1)] = RenderState(
+            uuid.uuid4(), True, "processing", catalog.clock, False, False, True, "v1"
+        )
+    elif case == "child":
+        block.write_bytes(b"b" * block.stat().st_size)
+    elif case == "symlink":
+        block.rename(tmp_path / "other")
+        block.symlink_to(tmp_path / "other")
+    elif case == "extra":
+        (directory / "blocks" / "new").touch()
+    else:
+        (directory / "empty").mkdir()
+    aged(directory, catalog.clock - timedelta(days=3))
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and block.exists()
+    assert not catalog.unlinked_names and catalog.deletions[row.name] == row
+
+
+def test_missing_original_is_settled_without_claiming_a_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    target.unlink()
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_absent"] == 1 and "deleted_orphan" not in report
+    assert catalog.unlinked_names == {row.name} and catalog.deletions[row.name] == row
+    target.write_bytes(b"new!")
+    os.utime(target, (at(0).timestamp(),) * 2)
+    run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert target.read_bytes() == b"new!"
+
+
+@pytest.mark.parametrize("successor", [True, False])
+def test_interrupted_claim_is_preserved_and_does_not_overwrite_a_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successor: bool
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch, claimed=True)
+    claimed = target.parent / cleanup_module._claim_name(row) / "item"
+    assert claimed.read_bytes() == b"junk" and not target.exists()
+    if successor:
+        target.write_bytes(b"new!")
+        os.utime(target, (at(0).timestamp(),) * 2)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and not catalog.unlinked_names
+    assert claimed.read_bytes() == b"junk"
+    if successor:
+        assert target.read_bytes() == b"new!"
+
+
+def test_race_at_rename_never_deletes_substituted_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    rename = os.rename
+
+    def replace_at_claim(src: str, dst: str, **kwargs: Any) -> None:
+        rename(target, tmp_path / "old")
+        target.write_bytes(b"new!")
+        rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "rename", replace_at_claim)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and not catalog.unlinked_names
+    assert (tmp_path / "old").read_bytes() == b"junk"
+    assert (target.parent / cleanup_module._claim_name(row) / "item").read_bytes() == b"new!"
+
+
+def test_render_becomes_active_after_decision_before_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = at(60 * 24 * 5)
+    catalog = FakeCatalog(now)
+    directory = render_tree(tmp_path / "render" / CAMERA, "2026-10-23_daytime_r1-v1", at(0))
+    decide_row = catalog.decide
+
+    async def activate(candidate: Deletion) -> Deletion | None:
+        decision = await decide_row(candidate)
+        catalog.render_states[(date(2026, 10, 23), "daytime", 1)] = RenderState(
+            uuid.uuid4(), True, "scheduled", now, False, False
+        )
+        return decision
+
+    monkeypatch.setattr(catalog, "decide", activate)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and directory.exists() and not catalog.unlinked_names
+
+
+def test_recheck_fails_closed_on_catalog_or_walk_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, target, _ = interrupted_sweep(tmp_path, monkeypatch, render=True)
+
+    def failed_listing(*_: object) -> None:
+        raise OSError(errno.EIO, "listing failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", failed_listing)
+        with pytest.raises(OSError, match="listing failed"):
+            run(make(tmp_path, catalog, stale_enabled=True).run())
+    renders = catalog.renders
+    calls = 0
+
+    async def failed_query(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise RuntimeError("catalog unavailable")
+        return await renders(*args)
+
+    monkeypatch.setattr(catalog, "renders", failed_query)
+    with pytest.raises(RuntimeError, match="catalog unavailable"):
+        run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert target.exists() and not catalog.unlinked_names
+
+
+def test_known_chunk_or_failed_inventory_blocks_interrupted_sealed_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = FakeCatalog(at(60 * 24 * 5))
+    path = tmp_path / "sealed" / CAMERA / "2026-10-23T15Z" / "invalid.tar"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"junk")
+    os.utime(path, (at(0).timestamp(),) * 2)
+
+    def fail(*_: object) -> None:
+        raise OSError(errno.EIO, "read error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup_module, "_claim", fail)
+        with pytest.raises(OSError, match="read error"):
+            run(make(tmp_path, catalog, stale_enabled=True).run())
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup_module, "chunk_identity", fail)
+        report = run(make(tmp_path, catalog, stale_enabled=True).run())
+        assert report["identity_io_error"] == report["stale_refused"] == 1
+
+    async def known(names: Sequence[str]) -> set[str]:
+        return set(names)
+
+    monkeypatch.setattr(catalog, "known", known)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and path.exists() and not catalog.unlinked_names
+
+
+def test_same_inode_write_at_rename_rechecks_file_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    when = target.stat().st_mtime_ns
+    rename = os.rename
+
+    def write_at_claim(src: str, dst: str, **kwargs: Any) -> None:
+        target.write_bytes(b"new!")
+        os.utime(target, ns=(when, when))
+        rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "rename", write_at_claim)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and not catalog.unlinked_names
+    assert (target.parent / cleanup_module._claim_name(row) / "item").read_bytes() == b"new!"
+
+
+def test_new_work_inside_claim_is_preserved_after_final_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, directory, row = interrupted_sweep(tmp_path, monkeypatch, render=True)
+    item = directory.parent / cleanup_module._claim_name(row) / "item"
+    unlink = cleanup_module._unlink_verified
+
+    def changed(*args: Any) -> None:
+        (item / "new").write_bytes(b"active")
+        unlink(*args)
+
+    monkeypatch.setattr(cleanup_module, "_unlink_verified", changed)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert report["stale_refused"] == 1 and not catalog.unlinked_names
+    assert (item / "new").read_bytes() == b"active"
+    assert (item / "blocks" / "00000.mkv").exists()
+
+
+def test_missing_sealed_leaf_in_a_replaced_hour_never_settles_an_interrupted_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = FakeCatalog(at(60 * 24 * 5))
+    hour = tmp_path / "sealed" / CAMERA / "2026-10-23T15Z"
+    hour.mkdir(parents=True)
+    leaf = hour / "stray.txt"
+    leaf.write_bytes(b"keep")
+    os.utime(leaf, (at(0).timestamp(),) * 2)
+
+    def crash(*_: object) -> None:
+        raise OSError(errno.EIO, "interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cleanup_module, "_finish_claim", crash)
+        with pytest.raises(OSError, match="interrupted"):
+            run(make(tmp_path, catalog, stale_enabled=True).run())
+    [row] = catalog.deletions.values()
+    moved = tmp_path / "moved"
+    hour.rename(moved)
+    hour.mkdir()
+    os.utime(hour, (catalog.clock.timestamp(),) * 2)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert "stale_absent" not in report and report["stale_refused"] == 1
+    assert not catalog.unlinked_names and catalog.deletions[row.name] == row
+    assert (moved / cleanup_module._claim_name(row) / "item").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("absent", [True, False])
+def test_restart_with_new_area_parent_requires_review_even_for_same_camera_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, absent: bool
+) -> None:
+    catalog, target, row = interrupted_sweep(tmp_path, monkeypatch)
+    if absent:
+        target.unlink()
+    # Model a different container's empty area directory around the same camera subPath.
+    area = target.parent.parent
+    area.rename(tmp_path / "previous")
+    area.mkdir()
+    (tmp_path / "previous" / CAMERA).rename(target.parent)
+    report = run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert "stale_absent" not in report and report["stale_refused"] == 1
+    assert not catalog.unlinked_names and catalog.deletions[row.name] == row
+    assert target.exists() != absent
+
+
+@pytest.mark.parametrize("recipe", ["v1", None])
+def test_superseded_release_point_protects_blocks_on_decision_and_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipe: str | None
+) -> None:
+    now = at(60 * 24 * 5)
+    catalog = FakeCatalog(now)
+    directory = render_tree(tmp_path / "render" / CAMERA, "2026-10-23_daytime_r1-v1", at(0))
+    key = (date(2026, 10, 23), "daytime", 1)
+    started = RenderState(uuid.uuid4(), False, "processing", at(0), False, False, True, recipe)
+    catalog.render_states[key] = started
+    run(make(tmp_path, catalog, stale_enabled=True).run())
+    assert directory.exists() and not catalog.deletions
+
+    # Initially a known, different recipe. The same segment may need v1 by execution time.
+    catalog.render_states[key] = replace(started, recipe="v2")
+    decide_row = catalog.decide
+
+    async def change_at_commit(candidate: Deletion) -> Deletion | None:
+        decision = await decide_row(candidate)
+        catalog.render_states[key] = started
+        return decision
+
+    monkeypatch.setattr(catalog, "decide", change_at_commit)
+    for _ in range(2):
+        report = run(make(tmp_path, catalog, stale_enabled=True).run())
+        assert report["stale_refused"] == 1 and not catalog.unlinked_names
+        assert (directory / "blocks" / "00000.mkv").read_bytes() == b"m" * 10
+    [pending] = catalog.deletions.values()
+    assert pending.reason == "abandoned_superseded" and pending.segment_id == started.segment_id

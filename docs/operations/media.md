@@ -581,12 +581,15 @@ the tmp age.
 behind their own switch `WEATHER_CLEANUP_STALE_ENABLED` (default `false`: every pass evaluates,
 logs and exports them and deletes nothing; deletion also needs `WEATHER_CLEANUP_ENABLED`).
 
-- *Abandoned render directory.* No render job can ever open it again: its segment row does
-  not exist (`no_segment`), the segment is superseded (`superseded`: `current` is never set
-  back to true, so `active()` never selects it), its release point names another recipe
-  (`other_recipe`: the renderer opens only `<key>-<mezzanine_recipe>`), or the segment is
-  finalized without three committed renditions (`unpublished`, for example a withdrawn video,
-  which never publishes again). A current segment that `active()` still selects (scheduled,
+- *Abandoned render directory.* A started, unfinished segment keeps the directory for its
+  release point's recipe. If that recipe is unknown it keeps every recipe directory. This
+  protection also applies to a superseded revision until finalization or explicit abandonment
+  as described under stuck segments. Among the remaining directories, the sweep considers
+  only those no job can open again. The segment row may be absent (`no_segment`), the
+  revision superseded (`superseded`), the release point tied to another recipe
+  (`other_recipe`), or the segment finalized without three committed renditions
+  (`unpublished`, for example a withdrawn video, which never publishes again). A current
+  segment that `active()` still selects (scheduled,
   processing, started, or within 13 h of its end) is never abandoned, however idle: resolve
   it as a stuck segment above. It is counted once nothing under it (directories and files)
   has changed for `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` (13, and never less: `LATE_RENDER`
@@ -620,15 +623,67 @@ Mezzanine bytes per released input byte are not yet measured; the throughput Job
 **How.** Each deletion is two-phase: a `staging_deletion` row (name, manifest sha256, size,
 reason) commits first, then the unlink, then `unlinked_at`. Before acting, the name is
 re-validated against its class pattern and camera (also a CHECK in the table) and no path
-component may be a symlink; an unsafe row is refused and counted (`unsafe_target`). The next pass finishes any
-deletion a crash left; an already-gone file is a no-op. A chunk is re-identified (manifest
-sha256 and size) before the decision and again before the unlink, and is never deleted if
-either differs. Files without a catalog row (unreadable, invalid, another camera's, unknown
-names) are never touched by the chunk rule; `weather_staging_unindexed_files` counts them, and
+component may be a symlink. The pass counts each refused unsafe row (`unsafe_target`).
+The next pass retries interrupted deletions under their original rules. A missing file needs
+no unlink. The chunk check compares the manifest sha256 and size before the decision and
+again before the unlink. It keeps the chunk if either differs. The chunk rule skips files
+without a catalog row (unreadable, invalid, another camera's, unknown names).
+`weather_staging_unindexed_files` counts them, and
 only the orphan sweep above may remove the ones that are not chunks at all. `staging_chunk` rows
 stay as metadata (`deleted`, or `missing` when a file vanished without a decision). An I/O
 error on the soft mount aborts the pass (nothing is ever inferred from a failed listing) and
 the next pass retries.
+
+**Interrupted stale sweeps.** Migration 0022 adds two nullable digests alongside the chunk
+manifest. Only due targets inside the pass budget are hashed, including retries.
+`stale_sha256` covers the path and its parent directories' identities, every child name and type,
+file contents, device and inode, ownership, size, and modification and change times. A tree
+is streamed once per attempt. A standalone file is hashed again after the rename because the
+rename changes its own change time. Account for this read traffic when setting the pass limit.
+
+A pending row must qualify in the current inventory and match its original decision, including
+the segment and reason. The pass checks both switches, database time and current catalog state
+again before claiming the target and before removal. It walks real directories by descriptor
+and rejects links, special files, changed entries and incomplete checks. When a leaf is
+missing, the pass compares `stale_parent_sha256` against the original path and every parent
+device and inode below staging. Only an exact match with no claim settles the decision
+(`stale_absent`) without crediting a deletion. A legacy row without proof remains pending.
+Never backfill a digest from the current occupant of a name.
+
+The camera directories are mounted as subpaths. A restart can change the container-local
+parent inode, and a reschedule can change the mount device number. Even if the same files
+remain, the pass refuses replay and absence settlement when that identity changes. Investigate
+these refusals as possible replacements.
+
+The pass renames the target inside a new private sibling directory
+`.cleanup-<decision UUID without hyphens>/item` and verifies what actually moved. Only that
+private item can be removed. An interruption or a changed target can leave this directory
+behind. On `weather_staging_cleanup_failures_total{stage="stale_refused"}` or a sustained
+`stale_refused` pass count, turn off the stale switch, inspect pending rows and check for
+these directories. Preserve the row, any claim and any successor. Establish ownership and
+compare the contents with a verified copy before recovery. Restore to a separate unused
+location first. Never move a claim over a successor or clear an audit row to force a retry.
+
+**Rollback after 0022.** Turn off `WEATHER_CLEANUP_STALE_ENABLED` and verify the stale
+cleanup gauge is zero on every pipeline. Keep the guarded image while preparing a forward fix.
+The wave 1 `weather-migrate` hook uses the same application image as the pipelines and runs
+`alembic upgrade head`. A digest whose migrations end at 0021 cannot resolve
+`0022_staging_proof` and stops deployment before the workloads roll. Retain 0022, both
+columns and the replay guard in the replacement build. Promote its digest and verify the
+migration hook completes, the database revision is at the expected head and the pipelines
+are ready. Never downgrade the database or bypass the hook.
+
+Check for pending decisions with this read-only query.
+
+```sql
+SELECT count(*) FROM weather.staging_deletion
+WHERE unlinked_at IS NULL AND (class = 'orphan' OR reason LIKE 'abandoned_%');
+```
+
+If a forward fix must restore legacy cleanup code, disable **all** cleanup before it rolls.
+Legacy code replays these rows even with the stale switch off. Keep cleanup disabled until the
+guard returns and watch staging space meanwhile. The guarded image can still perform ordinary
+chunk, collector tmp and completed render cleanup with just the stale switch off.
 
 **Configuration** (pipeline Deployments):
 
@@ -694,7 +749,7 @@ instruction.
 | `weather_staging_abandoned_render_dirs{camera}`, `weather_staging_abandoned_render_bytes{camera}` | Abandoned render directories still present (in grace, due, or waiting for the switch) |
 | `weather_staging_orphan_files{camera}`, `weather_staging_orphan_bytes{camera}` | Orphan files past the orphan age still present |
 | `weather_staging_stale_cleanup_enabled{camera}` | 1 when the stale sweeps delete |
-| `weather_staging_cleanup_failures_total{camera,stage}` | `scan`, `identity`, `unlink`, `unsafe_target`, `statvfs`, `pass`. A `statvfs` failure also logs `staging_statvfs_failed` (camera, `error` type, `errno` name; `TimeoutError` with no errno is the 30 s wait), at most once per camera per 5 minutes: `{namespace="weather"} \|= "staging_statvfs_failed"` in Loki |
+| `weather_staging_cleanup_failures_total{camera,stage}` | `scan`, `identity`, `unlink`, `unsafe_target`, `stale_refused`, `statvfs`, `pass`. A `statvfs` failure also logs `staging_statvfs_failed` (camera, `error` type, `errno` name; `TimeoutError` with no errno is the 30 s wait), at most once per camera per 5 minutes: `{namespace="weather"} \|= "staging_statvfs_failed"` in Loki |
 | `weather_staging_cleanup_last_success_timestamp_seconds{camera}`, `weather_staging_cleanup_enabled{camera}` | Pass freshness and mode |
 
 Metrics: `weather_pipeline_index_ready_seconds{camera}` (start until the first loop that had
