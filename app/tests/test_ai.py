@@ -111,17 +111,16 @@ def test_the_prompt_is_hashed_and_the_schema_matches_its_fixtures() -> None:
         "visual-system.txt",
     ]
     prompt = (contracts / "visual-system.txt").read_bytes()
-    assert analyze.PROMPT_SHA256 == hashlib.sha256(
-        prompt + b"\0" + render.RENDER_REVISION.encode()
-    ).hexdigest()
+    assert (
+        analyze.PROMPT_SHA256
+        == hashlib.sha256(prompt + b"\0" + render.RENDER_REVISION.encode()).hexdigest()
+    )
     assert "description" not in json.dumps(validate.schema()["properties"])
     cases = json.loads((ROOT / "docs/contracts/visual-analysis-fixtures.json").read_text())
     for case in cases["cases"]:
         assert validate.shape_valid(case["value"]) is case["valid"], case["name"]
     assert set(validate.CATEGORIES) == set(
-        validate.schema()["properties"]["observations"]["items"]["properties"][
-            "category"
-        ]["enum"]
+        validate.schema()["properties"]["observations"]["items"]["properties"]["category"]["enum"]
     )
 
 
@@ -249,7 +248,7 @@ def test_only_the_cortex_route_is_an_inference_endpoint() -> None:
 
 def test_stage_a_bodies_carry_no_measurements_and_cap_images() -> None:
     body, supplied = visual_request(head_row(), media(), "n0nce000", "schema")
-    assert body["model"] == "llm.primary.longctx.mm" and body["temperature"] <= 0.1
+    assert body["model"] == "llm.primary.longctx" and body["temperature"] <= 0.1
     context = context_of(body)
     assert set(context) == {
         "task",

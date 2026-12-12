@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Cortex chat client for `llm.primary.longctx.mm`: the proven image path, nothing else.
+"""Cortex chat client for `llm.primary.longctx`: the proven image path, nothing else.
 
 The base URL is fixed to the Cortex route and the model to the pinned multimodal route;
 there is no external model and no text-only fallback. Each request carries at most a few
@@ -21,7 +21,7 @@ import httpx2
 from .effective import public_model
 
 CORTEX_BASE_URL = "https://cortex.vallery.net/v1"
-MODEL_ROUTE = "llm.primary.longctx.mm"
+MODEL_ROUTE = "llm.primary.longctx"
 KEY_FILE = Path("/var/run/weather-cortex/api_key.txt")
 TIMEOUT_SECONDS = 120.0
 TEMPERATURE = 0.1

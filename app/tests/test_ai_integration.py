@@ -246,8 +246,16 @@ def test_describe_publishes_a_pinned_revision_search_documents_and_visual_events
             revision = (
                 (await c.execute(text("SELECT * FROM weather.analysis_revision"))).mappings().one()
             )
+            # Exercise the installed check on a copy, leaving the revision immutable.
+            await c.execute(
+                text("CREATE TEMP TABLE p (LIKE weather.analysis_revision INCLUDING CONSTRAINTS)")
+            )
+            await c.execute(text("INSERT INTO p SELECT * FROM weather.analysis_revision"))
+            await c.execute(text("UPDATE p SET model_route='llm.primary.longctx.mm'"))
+            with pytest.raises(DBAPIError, match="ck_analysis_revision_identity"):
+                await c.execute(text("UPDATE p SET model_route='unrelated'"))
         assert revision["model"] == "llm.qwen38u-5080"
-        assert revision["model_route"] == "llm.primary.longctx.mm"
+        assert revision["model_route"] == "llm.primary.longctx"
         assert revision["media_sha256"] == sha("web-1") and revision["refresh"] == "full"
         assert revision["inputs"]["keogram"] is True and revision["inputs"]["frames"] == 6
         assert revision["coverage"]["windows_reviewed"] == 3

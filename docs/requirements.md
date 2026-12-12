@@ -92,7 +92,7 @@ Every requirement below must map to one or more implementation issues and accept
 | R18 | No direct Garage browser delivery, anonymous bucket, arbitrary object proxy, or web/media identity able to read database backups or private originals. *(v4.1, O1: met natively by per-bucket keys.)* |
 | R19 | Crash-safe automatic publication and metadata updates, durable jobs/outbox, immutable artifacts, safe cleanup, and per-camera fault isolation. |
 | R20 | Per-video metadata includes exact window/time map, weather evidence and coverage, processing provenance, preview/media identities, and analysis state. |
-| R21 | Automated weather-focused analysis of completed video through the qualified local `llm.primary.longctx.mm` route, with evidence-grounded prompts and honest fallback labels. |
+| R21 | Automated weather-focused analysis of completed video through the qualified local `llm.primary.longctx` route, with evidence-grounded prompts and honest fallback labels. |
 | R22 | Versioned CNPG text embeddings and bounded semantic/lexical search with camera/date/time filters, seekable results and inference-outage isolation; reserve a later visual-index extension without deploying an image embedding model initially. |
 | R23 | CNPG base backups and continuous WAL directly to a dedicated B2 bucket (writer cannot delete; independent restore reader), central custody mirrors for media buckets, recovery-aware GC with post-restore reconciliation, and a demonstrated B2-only restore. *(v4.1, O1.)* |
 | R24 | Local, reproducible, pinned build/deployment artifacts; no public runtime image/package/font/model dependency or external SaaS required for core operation. |
@@ -147,7 +147,7 @@ Do not end this first assignment with only a plan to create issues. Do not mark 
 | D08 — Shared-bucket authorization | Select an enforcing broker/gateway and scoped application identities; qualify Barman's required S3 operations within the private database prefix. | Positive/negative operation matrix, threat boundary, compatible archive/restore path; no fictional native prefix IAM policy. |
 | D09 — GPU co-tenancy | Reconcile nine physical devices, actual allocation/admission mechanisms and resident workloads; evaluate CPU-only, encode-only sharing, and flow paths. | Measured candidate proposal with resident-service SLO limits, headroom, admission, abort/rollback, and CPU deadline. A justified CPU baseline is valid if sharing cannot be qualified. |
 | D10 — Media quality and FFmpeg | Select current stable FFmpeg build and optional qualified extras, cadence/shutter/interpolation/encoder profile, worker concurrency and resource budgets. | Capability probes plus representative quality/throughput comparison; exact-time/output contract preserved. |
-| D11 — Video analysis | Qualify `llm.primary.longctx.mm` end-to-end with temporal controls, request limits, model/backend identity, timeout/cancellation behavior, and fallback behavior. | Fresh video capability receipt or an explicit unsatisfied native-video gate; schema/evidence/time-map contract, server-termination/cancellation evidence and retry envelope. |
+| D11 — Video analysis | Qualify `llm.primary.longctx` end-to-end with temporal controls, request limits, model/backend identity, timeout/cancellation behavior, and fallback behavior. | Fresh video capability receipt or an explicit unsatisfied native-video gate; schema/evidence/time-map contract, server-termination/cancellation evidence and retry envelope. |
 | D12 — Embeddings/search | Requalify `embed.main`; choose exact vector search versus a compatible ANN representation, profile/versioning, filtered recall and rate limits. | Fresh model/formatter/dimension receipt; extension packaging decision; retrieval fixtures and index/query plan. |
 | D13 — API/UI framework | Choose Astro plus API or a suitable integrated framework; define linked charts, hourly archive, previews, events/almanac/search, authenticated editorial controls, embed, caching and theme/accessibility. | Recorded fleet-first framework decision; day/hour FK and route/schema contracts; private operator authorization/audit; responsive wireframes and theme tokens; no application fork required. |
 | D14 — Delivery/CDN | Validate weather-domain ingress, origin streaming/ranges, certificates, download path, optional Cloudflare plan/terms/object-size/cache behavior. | Same-origin media contract; origin path works independently of optional caching; no unsupported video proxy arrangement. |
@@ -949,7 +949,7 @@ The card reads the same sanitized current-weather contract, refreshes about ever
 
 ### 13.1 Use the actual local route and qualify video
 
-The recorded local API alias is **`llm.primary.longctx.mm`**. Reconcile the current owner-controlled route, backend, model and scoped weather credential during Phase 1; prefer the approved internal route. Do not treat the informal abbreviation `longctx.mm` as an API model ID or silently use the language-only sibling.
+The recorded local API alias is **`llm.primary.longctx`**. Reconcile the current owner-controlled route, backend, model and scoped weather credential during Phase 1; prefer the approved internal route. Do not treat the informal abbreviation `longctx.mm` as an API model ID or silently use the language-only sibling.
 
 Historical image-input receipts and existing adapter code provide integration clues, not fresh proof of native video understanding. A successful one-image or multi-image request does not establish temporal video support, adequate output budget, or current availability. Qualify both the GPUStack API and the actual inference backend. [S42]
 
@@ -1384,7 +1384,7 @@ backup:
   database_destination: same_weather_garage_bucket_private_prefix
   offsite_custody: central_garage_to_b2_full_and_wal
 analysis:
-  candidate_route: llm.primary.longctx.mm
+  candidate_route: llm.primary.longctx
   input: completed_validated_video
   asynchronous: true
 search:
