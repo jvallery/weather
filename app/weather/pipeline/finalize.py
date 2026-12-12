@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -61,10 +61,26 @@ from .result import (
 LOG = logging.getLogger("weather.pipeline")
 
 
+type BlockStats = dict[Path, tuple[int, int]]
+
+
+def block_stats(paths: Iterable[Path]) -> BlockStats:
+    """Size and modification time at the start of an attempt. Propagate every stat error."""
+    result = {}
+    for path in paths:
+        info = path.stat()
+        result[path] = (info.st_size, info.st_mtime_ns)
+    return result
+
+
 class BlocksChanged(RuntimeError):
     """A durable block no longer matches the metadata this renderer loaded. Either the file
     changed (damage) or an operator repaired the block and its json: the worker
     drops its cached renderer so the next attempt reloads the durable metadata."""
+
+    def __init__(self, message: str, stats: BlockStats | None = None) -> None:
+        super().__init__(message)
+        self.stats = stats
 
 
 RESULT = "result.json"
@@ -244,6 +260,9 @@ class HashedBlocks:
         if len(blocks) != len(expected):
             raise ValueError("Every block needs its recorded hash")
         self.blocks, self.expected = list(blocks), list(expected)
+        # Reuse the stats needed for pacing. A repair during a long encode must be
+        # visible on retry, so snapshot before reading, never after a mismatch.
+        self.stats = block_stats(self.blocks)
         self.rate, self.on_read, self.clock = rate, on_read, clock
         self._stop = threading.Event()
         # The feeder's waits end at once on abort; a later `verdict` paces with a plain sleep.
@@ -299,7 +318,7 @@ class HashedBlocks:
 
     def _feed(self) -> None:
         try:
-            remaining = sum(block.stat().st_size for block in self.blocks)
+            remaining = sum(self.stats[block][0] for block in self.blocks)
             alive = True
             for index, (block, write) in enumerate(zip(self.blocks, self._writes, strict=True)):
                 rate = self.rate(remaining)
@@ -371,7 +390,7 @@ class HashedBlocks:
         if self.changed is not None:
             for path in discard:
                 path.unlink(missing_ok=True)
-            raise BlocksChanged("Mezzanine block changed on the staging share")
+            raise BlocksChanged("Mezzanine block changed on the staging share", self.stats)
 
 
 def prepare(

@@ -123,6 +123,13 @@ needed no more bytes), the blocks it did not read are still hashed before the fa
 changed block is always reported as changed rather than as an encode error. The gap fill's mezzanine
 reader is fed the same way.
 
+After `BlocksChanged`, each scheduled retry checks the size and modification time of every
+block. While those match the failed attempt, the worker reports the same prepare failure and
+backs off without reading video. A stat error keeps the segment blocked. A change to either
+field on any block lets the worker reload the block records and verify the bytes again.
+The worker keeps this state in memory, so a restart also permits a fresh verification.
+A repair that preserves both fields needs a restart for the worker to notice it.
+
 The pipeline used to read the mezzanine twice: a separate hash pass, then the encode. That doubled
 the largest read of the day (a daytime segment is tens of GB, and the three cameras reach their dusk
 boundary within minutes of each other). The single read keeps the same pacing:
