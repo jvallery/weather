@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Exercise the final image's glibc check against a disposable dpkg database."""
+"""Exercise the application and web runtime checks against a disposable dpkg database."""
 
 import os
 import shutil
@@ -9,11 +9,16 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME = (ROOT / "Dockerfile.app").read_text().rsplit("\nFROM ", 1)[1].replace("\\\n", " ")
 
 
-def test_upgrade_installed_glibc_only() -> None:
-    install = next(line for line in RUNTIME.splitlines() if "apt-get install" in line)
+@pytest.fixture(params=["Dockerfile.app", "Dockerfile.web"])
+def runtime(request: pytest.FixtureRequest) -> str:
+    dockerfile = ROOT / request.param
+    return dockerfile.read_text().rsplit("\nFROM ", 1)[1].replace("\\\n", " ")
+
+
+def test_upgrade_installed_glibc_only(runtime: str) -> None:
+    install = next(line for line in runtime.splitlines() if "apt-get install" in line)
     assert {"--only-upgrade", "libc6", "libc-bin"} <= set(install.split())
 
 
@@ -28,7 +33,7 @@ def test_upgrade_installed_glibc_only() -> None:
     ],
 )
 def test_runtime_glibc_floor(
-    tmp_path: Path, package: str, version: str | None, accepted: bool
+    runtime: str, tmp_path: Path, package: str, version: str | None, accepted: bool
 ) -> None:
     if not (shutil.which("dpkg-query") and shutil.which("dpkg")):
         if os.environ.get("WEATHER_CI_IN_CLUSTER") == "1":
@@ -45,7 +50,7 @@ def test_runtime_glibc_floor(
             if value is not None
         )
     )
-    guard = next(line for line in RUNTIME.splitlines() if line.startswith("RUN for pkg in libc6"))
+    guard = next(line for line in runtime.splitlines() if line.startswith("RUN for pkg in libc6"))
     result = subprocess.run(
         ["/bin/sh", "-c", guard.removeprefix("RUN ")],
         env={**os.environ, "DPKG_ADMINDIR": str(tmp_path)},
