@@ -18,9 +18,9 @@ RUN mkdir -p /usr/share/doc/weather-ci \
  && dpkg-query -W -f='${Package} ${Version}\n' tzdata > /usr/share/doc/weather-ci/production-tzdata.txt \
  && sha256sum /usr/share/zoneinfo/America/Denver > /usr/share/doc/weather-ci/production-denver.sha256 \
  && printf '%s\n' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261206T030000Z trixie main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261206T030000Z trixie-updates main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261206T030000Z trixie-security main' > /etc/apt/sources.list \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261212T230000Z trixie main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261212T230000Z trixie-updates main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261212T230000Z trixie-security main' > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
@@ -53,6 +53,8 @@ RUN curl --fail --location https://registry.npmjs.org/npm/-/npm-11.21.3.tgz -o /
  && npm install --global pnpm@12.15.0 --ignore-scripts --no-audit --no-fund
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 COPY ci/browser/package.json ci/browser/pnpm-lock.yaml ci/browser/.npmrc /opt/weather-browser-tools/
+# Check all installed D-Bus and glibc binaries (including locales-all) by source
+# package after Playwright has installed the browser dependencies.
 RUN cd /opt/weather-browser-tools \
  && pnpm install --frozen-lockfile --ignore-scripts \
  && pnpm exec playwright install --with-deps chromium webkit firefox \
@@ -63,6 +65,20 @@ RUN cd /opt/weather-browser-tools \
       fi; \
     done \
  && dpkg-query -W libavcodec61 >/dev/null \
+ && dpkg-query -W -f='${db:Status-Status} ${source:Package} ${Package} ${Version}\n' > /tmp/ci-packages \
+ && grep -q '^installed dbus libdbus-1-3 ' /tmp/ci-packages \
+ && grep -q '^installed glibc libc6 ' /tmp/ci-packages \
+ && while read -r status src pkg version; do \
+      [ "$status" = installed ] || continue; \
+      case "$src" in \
+        dbus) floor='1.16.6-0+deb13u1' ;; \
+        glibc) floor='2.41-12+deb13u6' ;; \
+        *) continue ;; \
+      esac; \
+      echo "$pkg $version (floor $floor)"; \
+      dpkg --compare-versions "$version" ge "$floor" || exit 1; \
+    done < /tmp/ci-packages \
+ && rm -f /tmp/ci-packages \
  && chmod -R a+rX /opt/weather-browser-tools /opt/ms-playwright \
  && rm -rf /var/lib/apt/lists/*
 RUN curl --fail --location https://files.pythonhosted.org/packages/3a/ad/3c2a81d66d1839063662e5b6c0002ec31f8ee987dbc5295747627ca6160a/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl -o /tmp/uv.whl \
