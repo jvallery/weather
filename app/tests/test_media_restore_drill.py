@@ -210,16 +210,41 @@ class MediaDrillVerdictTests(unittest.TestCase):
                 self.assertFalse(self.verdict(**changes))
 
     def test_rpo_403_is_absent_only_above_the_newest_present_key(self):
-        cands = [{"object_key": f"k{i}", "created_epoch": 1000 - i} for i in range(4)]
-        rpo, failures = driver.rpo_read(cands, ["403", "present", "present", "404"], 2000, True)
+        cands = [
+            {"bucket": bucket, "object_key": f"{bucket}-{i}", "created_epoch": 1000 - i}
+            for i in range(4)
+            for bucket in driver.BUCKETS
+        ]
+
+        def read(media: list, originals: list, control=(True,)):
+            states = [s for pair in zip(media, originals, strict=True) for s in pair]
+            return driver.rpo_read(cands, states, 2000, *control)
+
+        held = ["present"] * 4
+        rpo, failures = read(["403", "present", "present", "404"], held)
         self.assertEqual(failures, [])
         self.assertEqual(rpo["achieved_rpo_seconds"], 1001)
-        self.assertEqual(rpo["newer_catalog_objects_not_yet_in_custody"], 1)
-        _, failures = driver.rpo_read(cands, ["present", "403", "present", "present"], 2000, True)
+        media = rpo["buckets"]["weather-media"]
+        self.assertEqual(media["newer_catalog_objects_not_yet_in_custody"], 1)
+        self.assertEqual(media["newer_absent_by_status"], {"403": 1})
+        # One bucket copied a later hour than the other: no gap in either.
+        rpo, failures = read(["403", "403", "403", "present"], held)
+        self.assertEqual(failures, [])
+        self.assertEqual(rpo["achieved_rpo_seconds"], 1003)
+        # A gap below the newest copied key of the same bucket is one, in either bucket.
+        _, failures = read(["present", "403", "present", "present"], held)
+        self.assertEqual(
+            failures, ["weather-media: 403 on 1 expected-present key(s): weather-media-1"]
+        )
+        _, failures = read(held, ["403", "present", "403", "403"])
         self.assertEqual(len(failures), 1)
-        _, failures = driver.rpo_read(cands, ["403"] * 4, 2000, True)
+        self.assertIn("weather-originals: 403 on 2 expected-present key(s)", failures[0])
+        # A bucket custody does not hold at all fails, whatever the other holds.
+        rpo, failures = read(held, ["403"] * 4)
         self.assertEqual(len(failures), 1)
-        _, failures = driver.rpo_read(cands, ["present"] * 4, 2000, False, "HEAD failed (403)")
+        self.assertIn("weather-originals: no RPO candidate present", failures[0])
+        self.assertIsNone(rpo["achieved_rpo_seconds"])
+        _, failures = read(held, held, (False, "HEAD failed (403)"))
         self.assertEqual(failures, ["HEAD failed (403)"])
 
     def test_helper_job_names(self):

@@ -43,7 +43,18 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
                 (root / "catalog.json").write_text(json.dumps({"start_epoch": 1}))
                 (root / "rpo-candidates.json").write_text(
                     json.dumps(
-                        [{"bucket": "weather-media", "object_key": "still-b", "created_epoch": 1}]
+                        [
+                            {
+                                "bucket": "weather-media",
+                                "object_key": "still-b",
+                                "created_epoch": 1,
+                            },
+                            {
+                                "bucket": "weather-originals",
+                                "object_key": "original",
+                                "created_epoch": 1,
+                            },
+                        ]
                     )
                 )
 

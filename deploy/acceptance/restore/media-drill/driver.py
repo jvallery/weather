@@ -88,33 +88,44 @@ def rpo_read(
 
     The custody reader holds readFiles without listFiles, so B2 answers a HEAD for a key it does
     not hold with 403, not 404. A 403 counts as absent ONLY for keys newer than the newest key
-    custody does hold (expected not yet copied). A 403 on an expected-present key, a failed
-    positive control, or no present key at all fails the read: a permission regression must
-    never read as clean.
+    of the same bucket that custody does hold (expected not yet copied). Each bucket is judged on
+    its own because custody copies them one after the other, so one can be current to a later
+    hour than the other without a gap in either. A 403 on an expected-present key, a failed
+    positive control, or a bucket with no present key fails the read: a permission regression
+    must never read as clean. The achieved RPO is that of the bucket that trails further.
     """
     failures = []
     if not control_ok:
         failures.append(control_failure or "positive control key not visible in custody")
-    newest = states.index("present") if "present" in states else None
-    if newest is None:
-        failures.append("no RPO candidate present in custody; 403s cannot be classified")
-        return None, failures
-    late_403 = [
-        candidates[i]["object_key"] for i in range(newest + 1, len(states)) if states[i] == "403"
-    ]
-    if late_403:
-        failures.append(
-            f"403 on {len(late_403)} expected-present key(s): " + ", ".join(late_403[:5])
-        )
-    c = candidates[newest]
+    buckets = {}
+    for bucket in BUCKETS:
+        own = [(c, s) for c, s in zip(candidates, states, strict=True) if c["bucket"] == bucket]
+        own_states = [s for _, s in own]
+        if "present" not in own_states:
+            failures.append(
+                f"{bucket}: no RPO candidate present in custody; 403s cannot be classified"
+            )
+            continue
+        newest = own_states.index("present")
+        late_403 = [c["object_key"] for c, s in own[newest + 1 :] if s == "403"]
+        if late_403:
+            failures.append(
+                f"{bucket}: 403 on {len(late_403)} expected-present key(s): "
+                + ", ".join(late_403[:5])
+            )
+        newer = own_states[:newest]
+        created = own[newest][0]["created_epoch"]
+        buckets[bucket] = {
+            "newest_present_created_epoch": created,
+            "achieved_rpo_seconds": round(start - created),
+            "newer_catalog_objects_not_yet_in_custody": newest,
+            "newer_absent_by_status": {k: newer.count(k) for k in ("403", "404") if k in newer},
+            "older_candidates_checked": len(own) - newest - 1,
+        }
+    achieved = [b["achieved_rpo_seconds"] for b in buckets.values()]
     rpo = {
-        "newest_present_created_epoch": c["created_epoch"],
-        "achieved_rpo_seconds": round(start - c["created_epoch"]),
-        "newer_catalog_objects_not_yet_in_custody": newest,
-        "newer_absent_by_status": {
-            k: states[:newest].count(k) for k in ("403", "404") if states[:newest].count(k)
-        },
-        "older_candidates_checked": len(states) - newest - 1,
+        "achieved_rpo_seconds": max(achieved) if len(achieved) == len(BUCKETS) else None,
+        "buckets": buckets,
         "positive_control_present": control_ok,
     }
     return rpo, failures
