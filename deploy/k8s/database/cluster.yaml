@@ -104,6 +104,20 @@ spec:
     nodeSelector:
       agentfleet.vallery.net/control-plane: 'false'
       storage.vallery.net/longhorn: 'true'
+  # weather#434: spread the instances over the power circuits, so that one breaker trip leaves
+  # two of the three. Soft, unlike the api and web spread in application.yaml: a circuit without
+  # a free node must not keep an instance Pending. The host anti-affinity above stays required.
+  # Changing this rolls all 3 instances, like an image change.
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: vallery.net/power-circuit
+      whenUnsatisfiable: ScheduleAnyway
+      nodeAffinityPolicy: Honor
+      nodeTaintsPolicy: Honor
+      labelSelector:
+        matchLabels:
+          cnpg.io/cluster: weather-pg
+          cnpg.io/podRole: instance
   # The CPU request is sized to the busiest instance's measured use. On 2026-11-05 the primary
   # ran at 7d p95 1.94 cores (max 2.54), so the request was 2. By 2026-11-18 (weather#285,
   # capacity ledger S5) the 7d p95 was 0.67 cores, p99 0.91, max 1.90 on the busiest
