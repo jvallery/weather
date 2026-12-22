@@ -25,7 +25,8 @@ spec:
     metadata:
       labels: *labels
     spec:
-      priorityClassName: estate-app
+      # Above the pipelines (weather#434): a missed frame is lost for good, processing catches up.
+      priorityClassName: estate-production
       serviceAccountName: collector-skycam-west
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -62,14 +63,14 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
-          # weather#376: memory request 256Mi (the 14-day working-set peak was 207Mi then).
-          # weather#430: the 14-day working-set peak is now 462Mi, so the limit is that peak
-          # x 1.15, rounded up to 64Mi (576Mi), keeping headroom above the measured peak.
+          # Request = limit, for the reason given in frontyard-1.yaml: the working set is page cache
+          # that fills whatever the limit allows (14-day peak 544Mi of 576Mi, RSS 82Mi), so no lower
+          # request covers it and a higher limit would only give the cache more room.
+          # CPU (weather#434): the 14-day peak (57m) x 1.15, and no limit, so a burst never waits.
           requests:
-            cpu: 50m
-            memory: 256Mi
+            cpu: 70m
+            memory: 576Mi
           limits:
-            cpu: 500m
             memory: 576Mi
         securityContext:
           readOnlyRootFilesystem: true

@@ -703,7 +703,7 @@ chunk, collector tmp and completed render cleanup with just the stale switch off
 | `WEATHER_CLEANUP_TMP_HOURS` | 6 | Age of another incarnation's tmp file before removal |
 | `WEATHER_CLEANUP_KEOGRAM`, `_HOURLY` | `required` | `vacuous` waives an unwired feature's condition; both queries are registered, so `vacuous` fails start-up |
 | `WEATHER_CLEANUP_BATCH` | 2000 | New chunks inventoried per pass |
-| `WEATHER_CLEANUP_STALE_ENABLED` | `false` | Delete abandoned render directories and orphan files; otherwise they are only reported |
+| `WEATHER_CLEANUP_STALE_ENABLED` | `false` (deployed `true`, #434) | Delete abandoned render directories and orphan files; otherwise they are only reported |
 | `WEATHER_CLEANUP_ABANDONED_IDLE_HOURS` | 13 (minimum 13) | Idle age after which a render directory no job can open is abandoned |
 | `WEATHER_CLEANUP_ABANDONED_GRACE_HOURS` | 24 | Further wait before an abandoned directory is deleted |
 | `WEATHER_CLEANUP_ORPHAN_DAYS` | 2 | Age of an orphan file before removal |

@@ -86,6 +86,9 @@ spec:
         # docs/operations/media.md#capacity-projection.
         - name: WEATHER_CLEANUP_ENABLED
           value: 'true'
+        # Abandoned render directories and orphan files too (weather#434).
+        - name: WEATHER_CLEANUP_STALE_ENABLED
+          value: 'true'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
@@ -93,8 +96,11 @@ spec:
         - name: TMPDIR
           value: /tmp
         resources:
-          # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
-          # scheduler and the N-1 survivor budget count it.
+          # CPU (weather#434): use stays below 1.6 cores for 90% of the time, which the request covers.
+          # Rendering a day or night video takes 5 to 10 cores for less than an hour. There is no CPU
+          # limit: at 4 cores that work was throttled in 99% of its periods while the node had idle
+          # cores. The request is kept below the usual 14-day peak x 1.15 on purpose: that would
+          # reserve 4.6 cores or more all day for two windows of about 40 minutes.
           # weather#430: memory request is the larger of the 14-day median working set (1.97 GiB) and
           # half the 14-day peak (7.55 GiB), rounded up to 64Mi: 3904Mi. The limit is that peak
           # x 1.15, rounded up to 64Mi (8896Mi), so a finalize can use free memory above the request
@@ -104,7 +110,6 @@ spec:
             cpu: 2500m
             memory: 3904Mi
           limits:
-            cpu: '4'
             memory: 8896Mi
         securityContext:
           readOnlyRootFilesystem: true
@@ -274,6 +279,9 @@ spec:
         # docs/operations/media.md#capacity-projection.
         - name: WEATHER_CLEANUP_ENABLED
           value: 'true'
+        # Abandoned render directories and orphan files too (weather#434).
+        - name: WEATHER_CLEANUP_STALE_ENABLED
+          value: 'true'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
@@ -281,8 +289,11 @@ spec:
         - name: TMPDIR
           value: /tmp
         resources:
-          # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
-          # scheduler and the N-1 survivor budget count it.
+          # CPU (weather#434): use stays below 1.6 cores for 90% of the time, which the request covers.
+          # Rendering a day or night video takes 5 to 10 cores for less than an hour. There is no CPU
+          # limit: at 4 cores that work was throttled in 99% of its periods while the node had idle
+          # cores. The request is kept below the usual 14-day peak x 1.15 on purpose: that would
+          # reserve 4.6 cores or more all day for two windows of about 40 minutes.
           # weather#430: memory request is the larger of the 14-day median working set (1.85 GiB) and
           # half the 14-day peak (7.94 GiB), rounded up to 64Mi: 4096Mi. The limit is that peak
           # x 1.15, rounded up to 64Mi (9408Mi), so a finalize can use free memory above the request
@@ -292,7 +303,6 @@ spec:
             cpu: 2500m
             memory: 4096Mi
           limits:
-            cpu: '4'
             memory: 9408Mi
         securityContext:
           readOnlyRootFilesystem: true
@@ -462,6 +472,9 @@ spec:
         # docs/operations/media.md#capacity-projection.
         - name: WEATHER_CLEANUP_ENABLED
           value: 'true'
+        # Abandoned render directories and orphan files too (weather#434).
+        - name: WEATHER_CLEANUP_STALE_ENABLED
+          value: 'true'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
@@ -469,8 +482,11 @@ spec:
         - name: TMPDIR
           value: /tmp
         resources:
-          # weather#285: p95 is 3.8-4.0 CPU at the 4-CPU limit; the request reflects real use so the
-          # scheduler and the N-1 survivor budget count it.
+          # CPU (weather#434): use stays below 1.6 cores for 90% of the time, which the request covers.
+          # Rendering a day or night video takes 5 to 10 cores for less than an hour. There is no CPU
+          # limit: at 4 cores that work was throttled in 99% of its periods while the node had idle
+          # cores. The request is kept below the usual 14-day peak x 1.15 on purpose: that would
+          # reserve 4.6 cores or more all day for two windows of about 40 minutes.
           # weather#430: memory request is the larger of the 14-day median working set (2.24 GiB) and
           # half the 14-day peak (8 GiB, the level of its one OOM kill at the old 8Gi limit), rounded
           # up to 64Mi: 4096Mi. The limit is that peak x 1.15, rounded up to 64Mi (9472Mi), so a
@@ -481,7 +497,6 @@ spec:
             cpu: 2500m
             memory: 4096Mi
           limits:
-            cpu: '4'
             memory: 9472Mi
         securityContext:
           readOnlyRootFilesystem: true

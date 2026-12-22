@@ -18,7 +18,8 @@ spec:
     # (27776Mi together, inside limits.memory). The rest of the namespace is about 4.6Gi.
     # 40Gi leaves room for restore drills and a weather-pg roll.
     requests.memory: 40Gi
-    limits.cpu: '40'
+    # No limits.cpu (weather#434): a quota on it would force every container to set a CPU limit, and
+    # a CPU limit throttles the pipelines while the node has idle cores.
     limits.memory: 64Gi
     requests.storage: 500Gi
     persistentvolumeclaims: '16'
@@ -41,9 +42,9 @@ spec:
     defaultRequest:
       cpu: 100m
       memory: 128Mi
+    # Memory only (weather#434). A `default` or a `max` for CPU here would become the CPU limit of
+    # every container that sets none, the pipelines included.
     default:
-      cpu: '1'
       memory: 512Mi
     max:
-      cpu: '8'
       memory: 16Gi
