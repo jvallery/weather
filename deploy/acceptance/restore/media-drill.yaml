@@ -203,7 +203,8 @@ spec:
               periodSeconds: 2
               failureThreshold: 150
             securityContext: {runAsUser: 1000, runAsGroup: 1000, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-            resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
+            # The copied objects fill most of the limit during a run, so reserve all of it.
+            resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: '1', memory: 512Mi}}
             volumeMounts:
             - {name: keys, mountPath: /keys, readOnly: true}
             - {name: garage, mountPath: /gdata}
