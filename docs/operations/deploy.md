@@ -58,26 +58,12 @@ enabling a workload or running a drill, inspect current node allocatable resourc
 requests and limits, working sets, quotas and pressure. Do not alter node labels or tolerations to
 force placement.
 
-The namespace budget is 12 requested CPU / 20 GiB requested memory, 40 CPU / 64 GiB limits,
-500 GiB PVC requests, 16 PVCs and 40 pods. Planned profiles (budgets set before launch, not measured
-throughput; qualify a profile before relying on it):
+The quota and the container defaults are in `deploy/k8s/guardrails.yaml`. The `manifests` check fails
+a change whose steady pods, one run of each Job and CronJob and the largest rollout surge exceed the
+quota. The namespace sets no CPU limit in its quota or defaults: a limit throttles the pipelines
+while the node has idle cores (#434). CPU requests set each pod's share under contention.
 
-| Workload group | CPU request / limit | Memory request / limit |
-|---|---|---|
-| Two API and two web replicas | 0.4 / 4 | 0.5 / 2 GiB |
-| Three database instances | 1.5 / 6 | 3 / 12 GiB |
-| Receiver and scheduler | 0.2 / 1.5 | 0.25 / 1 GiB |
-| Three collectors | 0.3 / 3 | 0.375 / 1.5 GiB |
-| Three pipelines | 3 / 12 | 6 / 24 GiB |
-| Intel and one migration | 0.2 / 2 | 0.375 / 1.5 GiB |
-| Production subtotal | 5.6 / 28.5 | 10.5 / 42 GiB |
-| One drill database | 0.5 / 2 | 1 / 4 GiB |
-| Drill Garage plus API/web | 0.45 / 3 | 0.75 / 3 GiB |
-| One bounded acceptance probe | 0.25 / 1 | 0.5 / 2 GiB |
-| Combined envelope | 6.8 / 34.5 | 12.75 / 51 GiB |
-
-The envelope leaves 5.2 requested CPU, 7.25 GiB requested memory, 5.5 CPU limits and 13 GiB memory
-limits inside quota. Reserve 60 GiB for the three production database volumes, 1 GiB for the
+Reserve 60 GiB for the three production database volumes, 1 GiB for the
 receiver spool, 20 GiB for the drill database and up to 50 GiB for drill Garage, plus the static NFS
 staging PVC's 300 GiB request: 431 GiB total, leaving 69 GiB. Static NFS claims still count against
 the namespace PVC-request quota; physical NFS usage has its own storage quota. Run one restore drill

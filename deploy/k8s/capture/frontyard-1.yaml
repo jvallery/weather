@@ -25,7 +25,8 @@ spec:
     metadata:
       labels: *labels
     spec:
-      priorityClassName: estate-app
+      # Above the pipelines (weather#434): a missed frame is lost for good, processing catches up.
+      priorityClassName: estate-production
       serviceAccountName: collector-frontyard-1
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -67,11 +68,11 @@ spec:
           # limit. The memory request equals the limit: the working set can never exceed it, so
           # the request covers the measured peak of every window; a higher limit would only
           # give the cache more room. (Earlier: weather#376 set 320Mi from a 238Mi peak.)
+          # CPU (weather#434): the 14-day peak (101m) x 1.15, and no limit, so a burst never waits.
           requests:
-            cpu: 50m
+            cpu: 120m
             memory: 640Mi
           limits:
-            cpu: 500m
             memory: 640Mi
         securityContext:
           readOnlyRootFilesystem: true

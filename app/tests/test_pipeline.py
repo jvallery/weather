@@ -945,8 +945,16 @@ def test_pipeline_deployments_run_with_only_their_inputs() -> None:
             (f"/staging/{d}/{camera}", f"{d}/{camera}")
             for d in ("sealed", "tmp", "render", "previews")
         }
+    # A CPU limit throttles the encoder and the capture while the node has idle cores (weather#434).
+    collectors = [
+        yaml.safe_load((root / f"capture/{name}.yaml").read_text())
+        for name in ("frontyard-1", "skycam-east", "skycam-west")
+    ]
+    for workload in (*deployments, *collectors):
+        resources = workload["spec"]["template"]["spec"]["containers"][0]["resources"]
+        assert "cpu" in resources["requests"] and "cpu" not in resources["limits"]
     # The pipeline writes render/ on the share the collectors write sealed/ to, as them.
-    collector = yaml.safe_load((root / "capture/skycam-east.yaml").read_text())
+    collector = collectors[1]
     identity = {
         k: collector["spec"]["template"]["spec"]["securityContext"][k]
         for k in ("runAsUser", "runAsGroup", "fsGroup")
@@ -962,16 +970,18 @@ def test_pipeline_deployments_run_with_only_their_inputs() -> None:
     assert not any(
         "secret" in v or "projected" in v for v in bench["spec"]["template"]["spec"]["volumes"]
     )
-    # The namespace LimitRange refuses a bench container above its per-container maximum.
     guardrails = list(yaml.safe_load_all((root / "guardrails.yaml").read_text()))
     (limit_range,) = [d for d in guardrails if d and d["kind"] == "LimitRange"]
-    (container_max,) = [
-        item["max"] for item in limit_range["spec"]["limits"] if item["type"] == "Container"
-    ]
+    (item,) = [i for i in limit_range["spec"]["limits"] if i["type"] == "Container"]
+    # A default or a maximum for CPU would become the limit of every container that sets none,
+    # and a CPU limit in the quota would refuse such a container.
+    assert "cpu" not in item["default"] and "cpu" not in item["max"]
+    (quota,) = [d for d in guardrails if d and d["kind"] == "ResourceQuota"]
+    assert "limits.cpu" not in quota["spec"]["hard"]
+    # The namespace LimitRange refuses a bench container above its per-container maximum.
     (container,) = bench["spec"]["template"]["spec"]["containers"]
     limits = container["resources"]["limits"]
-    assert float(limits["cpu"]) <= float(container_max["cpu"])
-    gib = int(container_max["memory"].removesuffix("Gi"))
+    gib = int(item["max"]["memory"].removesuffix("Gi"))
     assert int(limits["memory"].removesuffix("Gi")) <= gib
 
 
