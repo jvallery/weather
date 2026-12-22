@@ -39,7 +39,7 @@ COPY docs/operations/ffmpeg.md ./FFMPEG.md
 # and OpenSSL 3.5.7-1~deb13u3 (CVE-2026-107494 and CVE-2026-124709, HIGH, fixed in 3.5.10-1~deb13u1 in trixie-security).
 # Upgrade only installed runtime packages (#213, #440). Both glibc packages are required.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy \
+ && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin login.defs passwd zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
@@ -55,6 +55,13 @@ RUN for pkg in libc6 libc-bin; do \
       version="$(dpkg-query -W -f='${Version}' "$pkg")" || exit 1; \
       echo "$pkg $version"; \
       dpkg --compare-versions "$version" ge '2.41-12+deb13u6' || exit 1; \
+    done
+# CVE-2026-150246 (HIGH): the same check for Debian's shadow packages (#454).
+RUN for pkg in login.defs passwd; do \
+      test "$(dpkg-query -W -f='${db:Status-Status}' "$pkg")" = installed || exit 1; \
+      version="$(dpkg-query -W -f='${Version}' "$pkg")" || exit 1; \
+      echo "$pkg $version"; \
+      dpkg --compare-versions "$version" ge '1:4.17.5-0+deb13u1' || exit 1; \
     done
 # pip is build-time only; its vendored urllib3/msgpack/setuptools carried fixable Highs at runtime (#213).
 RUN rm -rf /usr/local/lib/python3.14/site-packages/pip /usr/local/lib/python3.14/site-packages/pip-*.dist-info \
