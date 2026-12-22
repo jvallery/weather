@@ -13,6 +13,8 @@ export PGDATA=/pgdata/data PGHOST=/pgdata/run PGPORT=5432 PGUSER=postgres
 mkdir -p "$PGHOST"
 src=s3://object-custody-vallery/object-custody/weather-pg-archive/cnpg; ep="--endpoint-url https://s3.us-west-000.backblazeb2.com"
 start=$(date -u +%s)
+# On a failure, print why: PostgreSQL logs to a file that goes with the pod. Never a password line.
+trap 'rc=$?; [ "$rc" = 0 ] || [ ! -s /pgdata/recovery.log ] || { echo "[catalog] failed ($rc); PostgreSQL log:"; grep -vi password /pgdata/recovery.log | tail -n 60; }' EXIT
 day="${DRILL_DAY:-$(TZ=America/Denver date -d "-${DRILL_LAG_DAYS:?} days" +%F)}"
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
 barman-cloud-backup-list $ep --format json "$src" weather-pg > /pgdata/backups.json

@@ -57,6 +57,12 @@ FAILURES = Counter(
     "Pipeline failures by stage; the segment retries on the next loop",
     ["camera", "stage"],
 )
+READBACK_FAILURES = Counter(
+    "weather_pipeline_block_readback_failures_total",
+    "Finished mezzanine blocks the staging share returned with other bytes than were written;"
+    " each is discarded and rendered again",
+    ["camera"],
+)
 SCHEDULE_FAILURES = Counter(
     "weather_schedule_failures_total",
     "Schedule jobs that could not freeze cycles (site, discontinuity, solar)",
@@ -132,6 +138,7 @@ HUMAN_POSTERS = Counter(
 def zero_pipeline(camera: str) -> None:
     LATENCY.labels(camera)
     HUMAN_POSTERS.labels(camera)
+    READBACK_FAILURES.labels(camera)
     for result in ("rendered", "gap", "interpolated", "held"):
         FRAMES.labels(camera, result)
     for state in STILL_STATES:
