@@ -16,7 +16,8 @@ tracks the isolated offsite-only database restore.
 The custody reader is used where it already lives, in namespace `weather`. It is
 never copied. Because it cannot list, B2 answers a HEAD for a key it does not
 hold with 403, not 404. The drill treats a 403 as "absent" only for keys newer
-than the newest key custody does hold. Any other 403 fails the drill.
+than the newest key of the same bucket that custody does hold. Any other 403 fails the
+drill.
 
 ## Drill procedure
 
@@ -68,9 +69,10 @@ A drill reserves about 36 GiB of ephemeral storage and takes about 15 minutes.
 **RTO** (`rto_seconds`) runs from the driver's start (catalog copy ready) to the
 first rendered day page; `rto_with_catalog_seconds` counts from the start of the
 catalog restore. **RPO** is the drill start minus the creation time of the newest
-catalog object that custody holds. The candidates are the newest 40 rows of the
-restored catalog plus the newest of every hour for 21 days. A positive control
-(HEAD on a key just copied) must succeed.
+catalog object that custody holds. The two buckets are judged separately, because
+custody copies them one after the other; the drill reports the larger RPO. The
+candidates are the newest 40 rows of the restored catalog plus each bucket's newest
+of every hour for 21 days. A positive control (HEAD on a key just copied) must succeed.
 
 ## Recorded drills
 
