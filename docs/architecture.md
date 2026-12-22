@@ -1,6 +1,6 @@
 # Weather architecture
 
-This is the current design of the service. The required outcomes are R01–R38 in [requirements](requirements.md); where the rest of that document differs from this one, this one is right. Work is tracked in GitHub issues.
+This is the current design of the service. The required outcomes R01–R38 are [listed below](#required-outcomes). Work is tracked in GitHub issues.
 
 ## What it is
 
@@ -163,6 +163,53 @@ These rules hold across the code base. A change that breaks one is a design chan
 
 Everything else is a signal, not an objective. Weather exposes `/metrics`; the scrape jobs, rules, probes and dashboards are in jvallery/monitoring-stack.
 
+## Required outcomes
+
+What the service must do. The sections above say how; where they and this table differ, they are right. Issues, contracts and decision records cite these ids, so an id is never reused. The original brief that refined them is at [91c1128](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md), and "requirements §n" in a contract or a record means a section of that brief.
+
+| ID | Outcome |
+|---|---|
+| R01 | Research, decision records and a filed backlog came before the implementation. Done. |
+| R02 | An independent public repository with its own namespace and CI/CD, fleet-first with documented customization and selective upstream references. It migrates no unrelated service. |
+| R03 | Automated timelapses for `skycam_east`, `skycam_west`, and `frontyard_1`, with honest per-camera availability. |
+| R04 | Per local cycle: daytime civil dawn–civil dusk and overnight civil dusk–next civil dawn, with half-open nonoverlapping source intervals. |
+| R05 | The daytime/overnight pair totals at most 120 seconds per camera; initial contract is exactly 7,200 frames at 60 fps, allocated by elapsed time. |
+| R06 | Timer-driven native-resolution snapshot acquisition; no continuous RTSP decode or retained full-day source video. |
+| R07 | Snapshots are staged on an NFS claim, bounded and purged automatically after durable publication and once every product that needs them is complete. Only the selected hourly originals are kept (R30). |
+| R08 | Capture pods initiate network traffic only to their assigned cameras; storage transport, scheduling, weather collection, inference, and publication are separated. |
+| R09 | Rendering from real captured frames with timestamp-weighted exposure and motion blur, conservative exposure processing, exact source timing and CPU execution. |
+| R10 | GPU acceleration is optional. The service renders on the CPU. |
+| R11 | Native downloadable MP4 plus broadly playable web/mobile renditions and real-frame preview thumbnails, all served through `weather.vallery.net`. |
+| R12 | Responsive, accessible, mobile-friendly presentation consistent with <https://vallery.net>; date archive and clear day/overnight navigation. |
+| R13 | Local Tempest UDP listener and explicit k3s network path; Verdify reference investigated without copying its data omissions. |
+| R14 | Persist all received allowed-source Tempest payloads and normalized observations in CNPG; expose bounded historical queries and meaningful aggregates. |
+| R15 | Current conditions API/UI refreshed approximately every 15 seconds, with per-measurement freshness, cached last-known values and explicit missing/stale states; all received telemetry remains retained independently. |
+| R16 | HA database and application service following qualified fleet patterns; documented failure domains, failover, storage, and capacity. |
+| R17 | Two object-storage buckets of its own with a key for each: `weather-media` (videos, posters, keograms, public stills, sidecars) and `weather-originals` (private hourly originals). Both are mirrored off-site. |
+| R18 | No browser reads object storage directly: no anonymous bucket and no arbitrary object proxy. No web or media identity can read a database backup or a private original. |
+| R19 | Crash-safe automatic publication and metadata updates, durable jobs/outbox, immutable artifacts, safe cleanup, and per-camera fault isolation. |
+| R20 | Per-video metadata includes exact window/time map, weather evidence and coverage, processing provenance, preview/media identities, and analysis state. |
+| R21 | Automated weather-focused analysis of completed video through the qualified local `llm.primary.longctx` route, with evidence-grounded prompts and honest fallback labels. |
+| R22 | Versioned CNPG text embeddings and bounded semantic/lexical search with camera/date/time filters, seekable results and inference-outage isolation; reserve a later visual-index extension without deploying an image embedding model initially. |
+| R23 | Database base backups and continuous WAL archiving with an off-site mirror, off-site mirrors of the media buckets, garbage collection that respects the recovery window, reconciliation after a restore, and a demonstrated restore from the off-site copy. |
+| R24 | Local, reproducible, pinned build/deployment artifacts; no public runtime image/package/font/model dependency or external SaaS required for core operation. |
+| R25 | Optional Cloudflare caching only after plan, routing, limits, security, and video-delivery terms are validated; Garage remains primary media storage. |
+| R26 | Measured operational SLOs, resource limits, observability, failure tests, retention policy, and runbooks, including NAS and model outages. |
+| R27 | Public repository and public APIs are sanitized; narrowly scoped credentials and private deployment evidence remain outside public source/history. |
+| R28 | Preserve existing camera behavior, Sentinel/Frigate, Verdify, Home Assistant, GPUStack services, and infrastructure ownership boundaries. |
+| R29 | Daytime and overnight keograms for all three cameras, with a UTC-based axis, explicit gaps, calibrated camera regions and links to the corresponding video/time. |
+| R30 | One selected private native still per camera per actual local hourly slot in Garage, indexed with enforced camera/calendar-day foreign keys and source/cycle provenance; sanitized comparison derivatives; five-year selected retention default. |
+| R31 | Delayed current previews for all three cameras, approximately one-minute refresh and minimum ten-minute publication age, with honest capture-time freshness and no public-request camera access. |
+| R32 | Per-camera video linked bidirectionally to measured-weather plots through the authoritative source-time map, with accessible gap-aware navigation. |
+| R33 | Weather event bookmarks, daily event strip and in-site event feed, with measured/visual/manual provenance and bounded seek precision; no separate event-video or outbound notification pipeline initially. |
+| R34 | Local almanac: records, precipitation calendar, wind rose, sun/moon context and daily/monthly/yearly comparisons, with deterministic formulas and coverage; required history exports remain. |
+| R35 | Typed measured-weather filters in hybrid search, with explicit measurement window, units, coverage and missing-data semantics; no AI-generated measurements or SQL. |
+| R36 | Automatic labeled AI publication plus authenticated private corrections, tags, favorites and poster selection; immutable audit/provenance, revision concurrency, public update and reindex contracts. |
+| R37 | Responsive self-hosted weather card embeddable on `vallery.net`, using the same local observation/freshness contract and a narrowly permitted framing route. |
+| R38 | **Deferred follow-on:** a single composite skycam timelapse product containing east and west views, with researched layout/synchronization and explicit acceptance/dependencies; preserve initial per-camera products. |
+
+**Out of scope.** The service is an observational archive. It does not forecast, it is not a safety alert, and it identifies no person and interprets no household activity. It uses only local observations and locally calculated astronomy: no external radar, forecast or alert feed, no webhook, e-mail or push subscription, no multi-tenancy, no kiosk or offline mode, no external AI provider and no public analytics.
+
 ## Repository layout
 
 ```text
@@ -172,7 +219,7 @@ app/migrations/   Alembic
 app/tests/        pytest (unit + integration against ephemeral Postgres/pgvector and Garage)
 web/              React Router (TypeScript), Vitest, Playwright + axe
 deploy/k8s/       Kustomize rendered by Argo: namespace, quotas, netpols, CNPG, workloads, IngressRoutes
-docs/             requirements, architecture, contracts, operations (runbooks), design records
+docs/             architecture, contracts, operations (runbooks), design records
 scripts/ci.sh     single check entrypoint, called by .github/workflows/ci.yml on the estate-ci runners
 Dockerfile.app, Dockerfile.web
 ```

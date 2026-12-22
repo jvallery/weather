@@ -6,7 +6,7 @@ The design follows the web rules in [architecture.md](../../architecture.md#desi
 
 ## Route and artifact map
 
-Each public §12.2 route group and the private editor has a desktop and narrow-mobile render. API/media routes are represented by their consuming view and retain their separate transport contracts; an API endpoint does not need an invented screen.
+Each public route group of [requirements §12.2](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#122-required-routes-and-experiences) and the private editor has a desktop and narrow-mobile render. API/media routes are represented by their consuming view and retain their separate transport contracts; an API endpoint does not need an invented screen.
 
 | View | Route/purpose | Desktop (1440 px) | Mobile (320 px) |
 |---|---|---|---|

@@ -2,7 +2,7 @@
 
 Status: the semantic HTTP contract. Implemented routes are code-first: the Pydantic models generate [weather.openapi.json](weather.openapi.json), which is the shape authority. Sections for routes not yet built describe the intended semantics; the issue that builds a route owns its tests. Schemas describe allowed shapes, not authorization.
 
-The private [capture contract](capture-contract.md) is separate from public serializers. The private candidate [visual-model schema](../../app/weather/ai/contracts/visual-analysis.schema.json) implements §13.5's shape; its semantic checks are specified below.
+The private [capture contract](capture-contract.md) is separate from public serializers. The private candidate [visual-model schema](../../app/weather/ai/contracts/visual-analysis.schema.json) implements the shape of [requirements §13.5](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#135-structured-visual-result); its semantic checks are specified below.
 
 ## Weather data routes (implemented, #14)
 

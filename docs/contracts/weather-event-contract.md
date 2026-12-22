@@ -1,6 +1,6 @@
 # Weather events, identity and corrections
 
-Requirements §10.7, R33/R36. Events are searchable/bookmarkable annotations, not a second telemetry store or an additional video-render queue.
+[Requirements §10.7](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#107-weather-event-annotations-and-in-site-feed), R33/R36. Events are searchable/bookmarkable annotations, not a second telemetry store or an additional video-render queue.
 
 ## Initial measured rule set
 

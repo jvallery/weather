@@ -3,7 +3,7 @@
 **Research date:** 2026-10-23  
 **Status:** research complete; all Q01–Q16 answered and incorporated into requirements v4.0  
 **Baseline reviewed:** [Weather requirements v3.0](https://github.com/jvallery/weather/blob/0126db40f394e0a5d802e34369a12552912e5faf/docs/requirements.md)  
-**Current authority:** [requirements v4.0](../requirements.md) and [accepted owner decisions](../decisions/2026-10-23-product-scope.md)  
+**Current authority:** [architecture.md](../architecture.md#required-outcomes) and [accepted owner decisions](../decisions/2026-10-23-product-scope.md)  
 **Audience:** project owner and Codex performing the implementation research pass
 
 ## Contents
@@ -28,7 +28,7 @@ The review considered the following credible alternatives before the owner selec
 - **Stormglass** is the strongest candidate for a limited weather-service fork. It already receives local Tempest UDP and writes PostgreSQL, but its dashboard's historical reader still depends on SQLite, and its telemetry model is not a complete raw-packet archive.
 - **indi-allsky** is the closest established sky-camera archive architecture. It has HTTP image acquisition, solar day/night transitions, historical galleries, and S3 uploads. Its astronomy-oriented processing and persistence would still need significant adaptation.
 
-The owner selected independent Weather development with selective references/reuse. No bounded application-fork experiment is required. [Requirements §20.1](../requirements.md#201-selected-implementation-references-without-an-application-fork) maps the reviewed solutions to concrete work and the contracts that must survive any reuse. Section 8 gives the selected follow-through.
+The owner selected independent Weather development with selective references/reuse. No bounded application-fork experiment is required. [Requirements §20.1](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#201-selected-implementation-references-without-an-application-fork) maps the reviewed solutions to concrete work and the contracts that must survive any reuse. Section 8 gives the selected follow-through.
 
 The original comparisons, proposals and option wording below are retained as research history. The [accepted decision record](../decisions/2026-10-23-product-scope.md) supersedes their recommendations, and the changes are incorporated into requirements v4.0 and the candidate graph. This publication does not claim actual implementation issues are filed. Cluster questions remain Codex's responsibility; they are not delegated back to the owner.
 
