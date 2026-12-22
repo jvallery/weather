@@ -8,6 +8,7 @@ points at a working binary.
 
 import asyncio
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -20,7 +21,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from weather.pipeline import ffmpeg, gapfill, synthetic
+from PIL import Image
+from weather.pipeline import ffmpeg, gapfill, metrics, synthetic
 from weather.pipeline.exposure import Geometry, coverage, supports
 from weather.pipeline.finalize import (
     RESULT,
@@ -579,6 +581,82 @@ def test_invalid_mezzanine_does_not_advance_release_point(
     assert renderer.complete
     with pytest.raises(ffmpeg.FFmpegError, match="block_decode"):
         ffmpeg.validate_block(renderer.block_paths()[-1], 7)
+
+
+class _RawBlock:
+    """A stand-in for BlockEncoder that needs no FFmpeg: the raw frames, one after the other."""
+
+    def __init__(self, path: Path, width: int, height: int) -> None:
+        self._file = path.open("wb")
+
+    def write(self, frame: bytes) -> None:
+        self._file.write(frame)
+
+    def close(self) -> None:
+        self._file.close()
+
+    abort = close
+
+
+def test_block_read_back_with_other_bytes_is_discarded_and_rendered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block becomes durable only as the bytes the staging share returns. When they differ from
+    the bytes written, nothing is committed and no input is released, so the retry can still
+    render it."""
+    from weather.pipeline import render as render_module
+
+    judged: list[bytes] = []
+    monkeypatch.setattr(render_module, "BlockEncoder", _RawBlock)
+    monkeypatch.setattr(
+        render_module,
+        "decode_jpeg",
+        lambda data, width, height: Image.open(io.BytesIO(data)).convert("RGB").tobytes(),
+    )
+    monkeypatch.setattr(
+        render_module, "validate_block", lambda path, count: judged.append(path.read_bytes())
+    )
+
+    class Stage:
+        committed: list[tuple[int, int]] = []
+
+        def frame(self, *args: object) -> None:
+            pass
+
+        def commit(self, job: SegmentJob, first: int, last: int) -> None:
+            self.committed.append((first, last))
+
+    stage = Stage()
+    _corpus(tmp_path, 24)
+    renderer = _renderer(tmp_path, _job(24, 12), block=6, stages=(stage,))
+    assert renderer.advance(FAR_FUTURE, limit=1) == 1
+    through = renderer.released_through()
+    refused = metrics.READBACK_FAILURES.labels("skycam_east")
+    before = refused._value.get()
+
+    def flip_one_bit(path: Path) -> None:
+        # What the server returns once the cached pages are gone.
+        data = bytearray(path.read_bytes())
+        data[len(data) // 2] ^= 0x08
+        path.write_bytes(data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(render_module, "drop_cached", flip_one_bit)
+        with pytest.raises(render_module.BlockReadbackError) as error:
+            renderer.advance(FAR_FUTURE, limit=1)
+    assert error.value.stage == "block_readback"
+    assert refused._value.get() == before + 1
+    assert renderer.released_through() == through and renderer.rendered == 6
+    assert sorted(p.name for p in renderer.blocks_dir.iterdir()) == ["00000.json", "00000.mkv"]
+    assert stage.committed == [(0, 6)] and len(judged) == 1
+
+    assert renderer.advance(FAR_FUTURE, limit=1) == 1
+    assert renderer.complete and stage.committed == [(0, 6), (6, 12)]
+    stored = [path.read_bytes() for path in renderer.block_paths()]
+    assert judged == stored
+    assert [m["mkv_sha256"] for m in renderer.metas] == [
+        hashlib.sha256(data).hexdigest() for data in stored
+    ]
 
 
 @needs_ffmpeg
