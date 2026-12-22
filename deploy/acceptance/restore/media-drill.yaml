@@ -195,7 +195,7 @@ spec:
             - {name: drill, mountPath: /drill, readOnly: true}
             - {name: tmp, mountPath: /tmp}
           - name: garage
-            image: registry.vallery.net/jvallery/garage-runtime-deadline@sha256:f54c84dfdff9e8f219de23d9e0f10ec36d1f1d1c83cab15c6a4520fd6dcc4d94
+            image: registry.vallery.net/jvallery/garage-runtime-deadline@sha256:f7ad879a09fdb7a3d9360169ef13e221f77f75bb888d13403f89d0db1f9e9d5c
             restartPolicy: Always
             command: [/bin/bash, /drill/garage.sh]
             startupProbe:
