@@ -63,15 +63,14 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
-          # Request = limit, for the reason given in frontyard-1.yaml: the working set is page cache
-          # that fills whatever the limit allows (14-day peak 591Mi of 640Mi, RSS 91Mi), so no lower
-          # request covers it and a higher limit would only give the cache more room.
+          # Request = limit, for the reason given in frontyard-1.yaml: the collector's own memory (RSS)
+          # peaked at 91Mi in 7 days, and the rest is page cache that fills whatever limit it gets.
           # CPU (weather#434): the 14-day peak (59m) x 1.15, and no limit, so a burst never waits.
           requests:
             cpu: 70m
-            memory: 640Mi
+            memory: 256Mi
           limits:
-            memory: 640Mi
+            memory: 256Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false

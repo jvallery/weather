@@ -63,17 +63,16 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         resources:
-          # The 14-day working-set peak reached 586Mi on 2026-12-05 against the 640Mi limit, and
-          # all of it was page cache (RSS stayed near 60Mi), so the working set is bound by the
-          # limit. The memory request equals the limit: the working set can never exceed it, so
-          # the request covers the measured peak of every window; a higher limit would only
-          # give the cache more room. (Earlier: weather#376 set 320Mi from a 238Mi peak.)
+          # The collector's own memory (RSS) peaked at 101Mi in 7 days. Everything above that is
+          # page cache of the chunks it writes: it fills whatever limit it gets (636Mi of 640Mi) and
+          # the kernel takes it back at the limit. So 256Mi is 2.5 times what the process needs.
+          # Request = limit: the working set can never exceed it, so the request covers every window.
           # CPU (weather#434): the 14-day peak (101m) x 1.15, and no limit, so a burst never waits.
           requests:
             cpu: 120m
-            memory: 640Mi
+            memory: 256Mi
           limits:
-            memory: 640Mi
+            memory: 256Mi
         securityContext:
           readOnlyRootFilesystem: true
           allowPrivilegeEscalation: false
