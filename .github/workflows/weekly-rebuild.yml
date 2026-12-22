@@ -1,0 +1,15 @@
+# Rebuilds every image of the table from main every Sunday, so that fixed base packages reach a build whose own files did not change.
+# A build with fewer known flaws than the pinned one gets the registry tag "weekly"; a pull request then moves the pin.
+name: weekly-rebuild
+
+on:
+  schedule:
+    - cron: "30 21 * * 0" # 14:30 MST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  weekly:
+    uses: ./.github/workflows/estate-weekly-rebuild.yml
