@@ -9,7 +9,8 @@ PVCs or the namespace to redeploy.**
 
 - Three instances on `longhorn-v1-rwo` (20Gi each), with required
   anti-affinity on `topology.vallery.net/proxmox-host` and control-plane nodes
-  excluded. The first commissioning placed them on opal, oro and onyx.
+  excluded. The first commissioning placed them on opal, oro and onyx. A soft spread over
+  `vallery.net/power-circuit` keeps them on different power circuits when it can (#434).
   Quorum sync `ANY 1` with `synchronous_commit=on`.
 - Requests 250m/1Gi and limits 4 CPU/2Gi per instance, plus the Barman sidecar
   (100m/128Mi, limit 1/512Mi). The CPU burst allowance keeps the bounded concurrent
@@ -21,7 +22,7 @@ PVCs or the namespace to redeploy.**
   `:16.16-<build>-standard-trixie@sha256:…` with `imagePullSecrets: zot-origin-cluster-pull`
   in `cluster.yaml`, the restore-drill copy and the acceptance role-logins check. To move it, add the
   newer build to `mirrors.txt`, merge, then repin all three in a second pull request.
-  CNPG admission rejects a digest-only `imageName`. The image ships pgvector 0.8.7; the
+  CNPG admission rejects a digest-only `imageName`. The image ships pgvector 1.0.0; the
   installed extension stays at its created version until `ALTER EXTENSION vector UPDATE`.
 - Database `weather` is owned by `weather_migrator`. Managed login roles are
   `weather_ingest`, `weather_worker`, `weather_api` (40-connection limit) and
