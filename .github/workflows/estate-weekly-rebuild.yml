@@ -1,0 +1,67 @@
+# Reusable workflow "estate-ci weekly-rebuild", vendored from jvallery/estate-ci
+# .github/workflows/weekly-rebuild.yml at 9e73dedece421cf9d9f598f754337594d4a3543f.
+# estate-ci is private, and GitHub lets only private repositories of the same
+# owner call a private repository's reusable workflows, so this public repository
+# keeps its own copy and calls it as ./.github/workflows/estate-weekly-rebuild.yml.
+# All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
+# wrapper and change its inputs only together with the estate-ci original.
+name: estate-ci weekly rebuild
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: One image per line with its image-build.sh arguments, in place of the table
+        type: string
+        default: ""
+      images-tsv:
+        description: The repository's image table (build-plan.py); every row with trigger paths is rebuilt
+        type: string
+        default: ci/images.tsv
+      prefix:
+        description: What stands before the table's names in the registry
+        type: string
+        default: jvallery/
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ${{ format('{0}-ci', github.event.repository.name) }}
+    timeout-minutes: 10
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        env:
+          IMAGES: ${{ inputs.images }}
+          TSV: ${{ inputs.images-tsv }}
+          PREFIX: ${{ inputs.prefix }}
+        run: python3 "$ESTATE_CI/weekly-rebuild.py" plan >> "$GITHUB_OUTPUT"
+
+  rebuild:
+    name: rebuild ${{ matrix.image }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
+    runs-on: ${{ format('{0}-build', github.event.repository.name) }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARGS: ${{ matrix.args }}
+          TIMEOUT_MINUTES: "80"
+        run: python3 "$ESTATE_CI/weekly-rebuild.py" rebuild
