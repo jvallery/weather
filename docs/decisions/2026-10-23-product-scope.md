@@ -1,6 +1,6 @@
 # Product scope decisions — 2026-10-23
 
-**Status:** owner decisions accepted; incorporated into [requirements v4.0](../requirements.md).  
+**Status:** owner decisions accepted; incorporated into [requirements v4.0](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md), whose outcomes R01–R38 are now in [architecture.md](../architecture.md#required-outcomes).  
 **Source:** the owner's answers to Q01–Q16 in the [open-source landscape review](../research/open-source-landscape.md#7-questions-for-the-owner).  
 **Implementation state:** the service is built and live. This record is kept for the product choices in the table below; the labels D01–D16 and WX-nn name research records and backlog keys from the planning period that are no longer in the repository.
 

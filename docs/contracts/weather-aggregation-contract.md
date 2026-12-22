@@ -1,6 +1,6 @@
 # Deterministic weather summaries and wind roses
 
-Requirements §§10.5–10.6. This specifies calculations over already validated, deduplicated metric support. No observed fixture is invented from a packet receipt timestamp.
+[Requirements §§10.5–10.6](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#105-deterministic-per-video-weather-summaries). This specifies calculations over already validated, deduplicated metric support. No observed fixture is invented from a packet receipt timestamp.
 
 ## Implementation (#14)
 

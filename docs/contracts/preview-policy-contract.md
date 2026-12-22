@@ -1,6 +1,6 @@
 # Preview eligibility, current display and retention
 
-Requirements §6.11, with the eligibility rule, request-time authorization and the `weather-preview` Deployment described in [architecture.md](../architecture.md#design-rules). Implementation and tests: #39. There is no clock adapter: eligibility uses the database clock plus a fixed skew margin.
+[Requirements §6.11](https://github.com/jvallery/weather/blob/91c1128e7bdac0ac2698fe05163c18400adb2c71/docs/requirements.md#611-delayed-current-camera-previews), with the eligibility rule, request-time authorization and the `weather-preview` Deployment described in [architecture.md](../architecture.md#design-rules). Implementation and tests: #39. There is no clock adapter: eligibility uses the database clock plus a fixed skew margin.
 
 ## Three separate decisions
 

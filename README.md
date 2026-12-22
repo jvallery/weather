@@ -11,7 +11,7 @@ The service is live and is deployed from `main` by the Argo CD Application `weat
 3. [docs/operations/](docs/operations): one runbook per component.
 4. [docs/contracts/](docs/contracts): the API contracts and the golden vectors the tests load.
 
-Background: [requirements](docs/requirements.md) (R01–R38, the original brief) and the [product scope decisions](docs/decisions/2026-10-23-product-scope.md) (Q01–Q16) record what the service is for; the other files in [docs/decisions/](docs/decisions) are design records for single choices. Wireframes are in [docs/design/wireframes/](docs/design/wireframes) and research references in [docs/research/](docs/research). Where any of these differs from the architecture document, the architecture document is right.
+Background: the [required outcomes](docs/architecture.md#required-outcomes) (R01–R38) and the [product scope decisions](docs/decisions/2026-10-23-product-scope.md) (Q01–Q16) record what the service is for; the other files in [docs/decisions/](docs/decisions) are design records for single choices. Wireframes are in [docs/design/wireframes/](docs/design/wireframes) and research references in [docs/research/](docs/research). Where any of these differs from the architecture document, the architecture document is right.
 
 ## Product
 
