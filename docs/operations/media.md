@@ -555,7 +555,16 @@ for a current segment, its unreleased input stay on staging. Resolve it:
    pipeline's `weather_pipeline_failures_total{stage}` and log for its camera.
 2. Publish failing (`stage="publish"`/`"catalog"`): fix the cause (Garage, the writer key, a
    revision conflict); the pipeline retries every 30 min at most and publishes it.
-3. Cannot complete (a release incident or a superseded revision), and only on Jason's
+3. `stage="prepare"` with `error=BlocksChanged`: one block no longer matches its recorded
+   `mkv_sha256`. Its input is already released, so keep the frames: from the camera's pipeline pod,
+   hash every `blocks/NNNNN.mkv` at a paced rate against its `.json`, copy the pair that differs, and
+   decode that block (`weather.pipeline.ffmpeg.damaged_frame`), then look at its frames. If they are
+   all sound, the record is what is wrong: write the block's hash into the `.json` with
+   `render.durable_write`. If a frame is damaged, rebuild that block with only that frame marked as
+   a slate, which the gap fill interpolates. Then touch the `.mkv` or restart the pipeline, because a
+   changed `.json` alone is not noticed. Never delete a block: every later block would be rendered
+   again from input that is gone.
+4. Cannot complete (a release incident or a superseded revision), and only on Jason's
    instruction, since its unpublished frames are given up: from the camera's pipeline pod,
    `weather pipeline abandon <segment_id> --actor jason`. It is recorded
    `unavailable`/`abandoned` and finalized, with the actor in `render_result` (only a segment

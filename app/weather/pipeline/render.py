@@ -8,8 +8,9 @@ Each block reads only the frames that can touch its shutters, decodes each once 
 FFmpeg (a frame FFmpeg cannot decode is a per-slot reject that never aborts the block), and
 integrates them in linear light. Only a few frames and accumulators are in memory at once.
 
-A block is durable after its Matroska file passes a strict decode and the file and its metadata
-are both fsynced into `blocks/`; a crash leaves a `.tmp-*` file that the next run removes.
+A block is durable after its Matroska file is fsynced, reads back from the staging share as the
+bytes this node wrote, passes a strict decode of that stored copy, and is linked into `blocks/`
+beside its metadata; a crash leaves a `.tmp-*` file that the next run removes.
 Because the mezzanine is intra-only, a resumed block produces the same decoded frames.
 """
 
@@ -17,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -123,6 +125,45 @@ def file_sha256(
             if on_read is not None:
                 on_read(len(chunk), slept)
     return digest.hexdigest()
+
+
+class BlockReadbackError(RuntimeError):
+    """The staging share returned other bytes for a finished block than this node wrote. The
+    block is discarded and rendered again, while its source chunks still exist."""
+
+    # The worker logs `stage` as the failure's detail.
+    stage = "block_readback"
+
+    def __init__(self) -> None:
+        super().__init__("Mezzanine block differs when read back from the staging share")
+
+
+def drop_cached(path: Path) -> None:
+    """Drop this node's cached pages of an fsynced file, so the next read comes from the server."""
+    if sys.platform != "linux":
+        return  # macOS has no posix_fadvise; the pipeline runs on Linux.
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
+def stored_sha256(path: Path) -> str:
+    """Fsync a finished file and return the SHA-256 of the copy the staging share holds.
+
+    The first read hashes the pages the writer left in this node's cache; the second, after they
+    are dropped, hashes what the server returns. A copy damaged on its way to the share, or in
+    this node's memory after it was written, makes them differ. A check of the cached pages
+    alone cannot see that, and finalize would find it only after the source chunks are gone."""
+    with path.open("rb") as handle:
+        os.fsync(handle.fileno())
+    written = file_sha256(path)
+    drop_cached(path)
+    stored = file_sha256(path)
+    if stored != written:
+        raise BlockReadbackError
+    return stored
 
 
 def canonical(document: Any) -> bytes:
@@ -385,8 +426,12 @@ class SegmentRenderer:
                         judge(candidate.slot, "ok" if good is not None else "decode")
                     except IntakeError:
                         judge(candidate.slot, "changed")
-            with tmp.open("rb") as handle:
-                os.fsync(handle.fileno())
+            try:
+                stored = stored_sha256(tmp)
+            except BlockReadbackError:
+                metrics.READBACK_FAILURES.labels(self.job.camera).inc()
+                raise
+            # After the read-back, so the strict decode judges the stored copy.
             validate_block(tmp, last - first)
         except BaseException:
             encoder.abort()
@@ -400,7 +445,7 @@ class SegmentRenderer:
             "image": self.recipe.image,
             "first": first,
             "last": last,
-            "mkv_sha256": file_sha256(tmp),
+            "mkv_sha256": stored,
             "frames": frames_meta,
             "slots": dict(sorted(slots.items())),
             "inputs": sorted(inputs),

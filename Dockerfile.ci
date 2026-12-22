@@ -7,7 +7,8 @@
 # and libzstd1 1.5.7+dfsg-1+deb13u1 from trixie-security, weather#364; the 20261204T190000Z snapshot brings OpenSSL
 # 3.5.10-1~deb13u1 for CVE-2026-107494 and CVE-2026-124709, and the build fails below it; the 20261206T030000Z snapshot
 # brings FFmpeg 7:7.1.6-0+deb13u1 (DSA-6684-1, CVE-2026-135736) for the libav* libraries the Playwright browser
-# dependencies install, weather#416, and the build fails below it). PostgreSQL comes from PGDG, whose source is dropped.
+# dependencies install, weather#416, and the build fails below it; the 20261221T120000Z snapshot brings the fixed GStreamer
+# plugin and shadow packages, and the build fails below them). PostgreSQL comes from PGDG, whose source is dropped.
 # git: estate-ci quota-fit.py runs in this image and renders its N-1 baseline from the merge commit's first parent.
 FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
@@ -18,9 +19,9 @@ RUN mkdir -p /usr/share/doc/weather-ci \
  && dpkg-query -W -f='${Package} ${Version}\n' tzdata > /usr/share/doc/weather-ci/production-tzdata.txt \
  && sha256sum /usr/share/zoneinfo/America/Denver > /usr/share/doc/weather-ci/production-denver.sha256 \
  && printf '%s\n' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261212T230000Z trixie main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261212T230000Z trixie-updates main' \
- 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261212T230000Z trixie-security main' > /etc/apt/sources.list \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261221T120000Z trixie main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261221T120000Z trixie-updates main' \
+ 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261221T120000Z trixie-security main' > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
@@ -38,19 +39,21 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/LICENSE /usr/share/doc/weather-ci/node-LICENSE
 COPY --from=media_tools /opt/ffmpeg /opt/ffmpeg
 # node 24.22.1 (and every 24.x through 24.22.3) bundles npm 11.19.1, whose own node_modules carry undici 6.28.0 and
-# brace-expansion 5.0.9 (fixable HIGH findings). Replace the bundled npm with npm 11.21.3 (same major; it bundles
-# undici 6.29.1 and brace-expansion 5.0.12), fetched by exact tarball and verified by sha256 (registry sha512 integrity
-# re-checked when the pin was set, 2026-11-21). node itself stays at the engine-strict 24.22.1.
+# brace-expansion 5.0.9 (fixable HIGH findings). npm 11.21.3, fetched by exact tarball and verified by sha256 (registry
+# sha512 integrity re-checked when the pin was set, 2026-11-21), installs pnpm and is then removed: every npm release
+# bundles a node-tar 7 with fixable HIGH findings, and the jobs call only pnpm. (scripts/bootstrap-ci.sh uses the npm of
+# the Node archive it downloads.) pnpm carries the same node-tar for its vendored node-gyp, which nothing here runs, so
+# both go too; the build fails if any copy of node-tar is left. node itself stays at the engine-strict 24.22.1.
 RUN curl --fail --location https://registry.npmjs.org/npm/-/npm-11.21.3.tgz -o /tmp/npm.tgz \
  && echo 'ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514  /tmp/npm.tgz' | sha256sum -c - \
- && rm -rf /usr/local/lib/node_modules/npm \
- && mkdir -p /usr/local/lib/node_modules/npm \
- && tar -xzf /tmp/npm.tgz -C /usr/local/lib/node_modules/npm --strip-components=1 --no-same-owner \
- && rm -f /tmp/npm.tgz \
- && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
- && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && npm --version | grep -Fx 11.21.3 \
- && npm install --global pnpm@12.15.0 --ignore-scripts --no-audit --no-fund
+ && mkdir -p /tmp/npm \
+ && tar -xzf /tmp/npm.tgz -C /tmp/npm --strip-components=1 --no-same-owner \
+ && test "$(node /tmp/npm/bin/npm-cli.js --version)" = 11.21.3 \
+ && node /tmp/npm/bin/npm-cli.js install --global --prefix /usr/local pnpm@12.15.0 --ignore-scripts --no-audit --no-fund \
+ && rm -rf /tmp/npm /tmp/npm.tgz /root/.npm /usr/local/lib/node_modules/npm \
+ && for dir in dist/node-gyp-bin dist/node_modules/node-gyp dist/node_modules/tar; do rm -r "/usr/local/lib/node_modules/pnpm/$dir" || exit 1; done \
+ && test -z "$(find /usr /opt /home /root -path '*/node_modules/tar/package.json' -print -quit)" \
+ && test "$(pnpm --version)" = 12.15.0
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 COPY ci/browser/package.json ci/browser/pnpm-lock.yaml ci/browser/.npmrc /opt/weather-browser-tools/
 # Check all installed D-Bus and glibc binaries (including locales-all) by source
@@ -73,6 +76,9 @@ RUN cd /opt/weather-browser-tools \
       case "$src" in \
         dbus) floor='1.16.6-0+deb13u1' ;; \
         glibc) floor='2.41-12+deb13u6' ;; \
+        shadow) floor='1:4.17.5-0+deb13u1' ;; \
+        gst-plugins-base1.0|gst-plugins-good1.0) floor='1.26.2-1+deb13u3' ;; \
+        gst-plugins-bad1.0) floor='1.26.2-3+deb13u4' ;; \
         *) continue ;; \
       esac; \
       echo "$pkg $version (floor $floor)"; \

@@ -92,6 +92,12 @@ coverage 0.90 inclusive, slot thresholds 99/90/50.
   plus JSON metadata (per-frame coverage and hash, slot verdicts, inputs, and
   the FFmpeg build and image that rendered it; a mezzanine resumed across an
   upgrade lists every build in `mezzanine_builds`), fsynced and renamed. Decoded frames do not depend on block size or restarts.
+  Before a block is committed, the pipeline hashes the file it wrote, drops the node's cached pages,
+  reads the block back from the staging share and compares the two. The strict decode then judges that
+  stored copy, and its hash is the recorded `mkv_sha256`. A block that comes back with other bytes is
+  discarded and rendered again while its source chunks still exist
+  (`weather_pipeline_block_readback_failures_total`, log detail `block_readback`). The read-back adds one
+  read of every mezzanine byte, right after it was written.
 
 Each loop renders one segment's blocks one at a time for at most 30 s
 (`RENDER_BUDGET_SECONDS`), then moves on and starts the next loop at once, so staging cleanup,
@@ -333,6 +339,7 @@ it on a workstation.
 | `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |
 | `weather_pipeline_verify_read_bytes_total{camera}`, `weather_pipeline_verify_paced_seconds_total{camera}` | Mezzanine bytes finalize read and hashed while feeding the encoder, and the seconds it waited under `WEATHER_PIPELINE_VERIFY_READ_MIBPS`; `rate()` of the first is the read rate |
 | `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; the segment retries every 10 s |
+| `weather_pipeline_block_readback_failures_total{camera}` | Finished blocks the staging share returned with other bytes than were written. One that repeats on a node points at its memory, its network path or the share |
 | `weather_pipeline_keograms_total{camera,state}` | Final keogram statuses; compare with segments for expected vs published. `failed` needs the log's stage and type |
 | `weather_pipeline_keogram_missing_bins{camera}` | Gap columns in the last published keogram |
 | `weather_pipeline_keogram_publish_latency_seconds{camera}` | Boundary to committed keogram; target ≤ 2 h |

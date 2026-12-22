@@ -42,6 +42,7 @@ spec:
         value: when_required
       - name: AWS_RESPONSE_CHECKSUM_VALIDATION
         value: when_required
+    # A recovery run fills the limit with the archive files it stages, so reserve all of it.
     resources:
-      requests: {cpu: 100m, memory: 128Mi}
+      requests: {cpu: 100m, memory: 512Mi}
       limits: {cpu: '1', memory: 512Mi}
