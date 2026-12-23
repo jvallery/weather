@@ -89,6 +89,14 @@ spec:
         # Abandoned render directories and orphan files too (weather#434).
         - name: WEATHER_CLEANUP_STALE_ENABLED
           value: 'true'
+        # Slower than the default (16 MiB/s, 45 minutes): without a CPU limit the encoder reads at
+        # the cap, and other writers share this storage. The last film is ready about 80 minutes
+        # after the boundary, inside the two-hour deadline:
+        # docs/operations/pipeline.md#finalize-and-publish.
+        - name: WEATHER_PIPELINE_VERIFY_READ_MIBPS
+          value: '8'
+        - name: WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES
+          value: '75'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
@@ -282,6 +290,14 @@ spec:
         # Abandoned render directories and orphan files too (weather#434).
         - name: WEATHER_CLEANUP_STALE_ENABLED
           value: 'true'
+        # Slower than the default (16 MiB/s, 45 minutes): without a CPU limit the encoder reads at
+        # the cap, and other writers share this storage. The last film is ready about 80 minutes
+        # after the boundary, inside the two-hour deadline:
+        # docs/operations/pipeline.md#finalize-and-publish.
+        - name: WEATHER_PIPELINE_VERIFY_READ_MIBPS
+          value: '8'
+        - name: WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES
+          value: '75'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
@@ -475,6 +491,14 @@ spec:
         # Abandoned render directories and orphan files too (weather#434).
         - name: WEATHER_CLEANUP_STALE_ENABLED
           value: 'true'
+        # Slower than the default (16 MiB/s, 45 minutes): without a CPU limit the encoder reads at
+        # the cap, and other writers share this storage. The last film is ready about 80 minutes
+        # after the boundary, inside the two-hour deadline:
+        # docs/operations/pipeline.md#finalize-and-publish.
+        - name: WEATHER_PIPELINE_VERIFY_READ_MIBPS
+          value: '8'
+        - name: WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES
+          value: '75'
         - name: WEATHER_IMAGE_DIGEST
           value: set-by-kustomize-replacement  # weather-app digest, deploy/k8s/kustomization.yaml
         - name: METRICS_PORT
