@@ -50,7 +50,7 @@ RUN for pkg in login.defs passwd; do \
       echo "$pkg $version"; \
       dpkg --compare-versions "$version" ge '1:4.17.5-0+deb13u1' || exit 1; \
     done
-# Both stages start from Node 24.22.3, the exact engines pin of web/package.json; this base carries apt 2.6.2.
+# Both stages start from Node 24.22.3, the exact engines pin of web/package.json.
 # The runtime starts node directly; the base image's bundled npm (undici, brace-expansion) carried fixable Highs (#213).
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER 10001:10001
