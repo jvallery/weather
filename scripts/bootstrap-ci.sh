@@ -29,4 +29,4 @@ else
 fi
 # The browser checks run no Python.
 [[ " $* " == *" browser "* ]] || uv sync --frozen
-exec python3 scripts/measure.py "$@"
+exec "$@"

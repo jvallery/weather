@@ -86,7 +86,7 @@ case "${1:-}" in
     WEATHER_CI_ADMIN_DATABASE_URL="$(wx_url postgres weather_ci)"
     export WEATHER_CI_DATABASE_URL WEATHER_CI_ADMIN_DATABASE_URL
     shift 3
-    uv run --frozen pytest -s --durations=0 --durations-min=0.05 -m integration "$@"
+    uv run --frozen pytest -m integration "$@"
     # Confirm terminal test success before removing all disposable server state.
     # An immediate stop leaves out the final checkpoint, which only a kept database needs.
     pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 60 stop >/dev/null
@@ -179,7 +179,7 @@ command -v garage >/dev/null || { echo 'Integration requires the bootstrapped Ga
 # "heavy" is the two longest files; "rest" is every other integration test and the migrations,
 # so the two shards together are always the whole suite. Unset runs everything.
 wx_heavy=(app/tests/test_pipeline_integration.py app/tests/test_media_integration.py)
-mapfile -t wx_files < <(grep -rl --include='*.py' 'mark\.integration' app/tests | sort)
+mapfile -t wx_files < <(grep -rl --include='*.py' --exclude=conftest.py 'mark\.integration' app/tests | sort)
 wx_steps=("bash scripts/ci_integration.sh migrations $wx_pg_root/data")
 case "${WEATHER_CI_INTEGRATION_SHARD:-}" in
   '') ;;
