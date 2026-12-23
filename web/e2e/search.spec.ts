@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { test, expect, type Page, type Request } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
+import { violations } from "./axe";
+import { ports } from "./ports.mjs";
 // Search (#27) against the fixture API's POST /api/v1/search (see e2e/fixture-api.mjs).
 const BASE = "from=2026-10-25&to=2026-10-31&units=us";
-const control = (page: Page, data: Record<string, unknown>) => page.request.post("http://localhost:4174/__control", { data });
+const control = (page: Page, data: Record<string, unknown>) => page.request.post(`http://localhost:${ports().api}/__control`, { data });
 const isSearch = (request: Request) => new URL(request.url()).pathname === "/api/v1/search";
 function searchLog(page: Page) {
   const log: Request[] = [];
@@ -26,8 +27,7 @@ for (const width of [320, 768, 1440]) for (const [state, setup, query] of [
     await expect(page.locator("main [role=status], main [role=alert]").first()).toBeVisible();
     await expect(page.getByText("Searching recordings…")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-    expect(result.violations).toEqual([]);
+    expect(await violations(page)).toEqual([]);
   });
 }
 

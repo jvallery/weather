@@ -2,6 +2,7 @@
 import { createServer } from "node:http";
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { ports } from "./ports.mjs";
 if (process.platform !== "linux" || process.env.WEATHER_CI_IN_CLUSTER !== "1") throw new Error("Fixture API requires approved in-cluster CI");
 const current = JSON.parse(readFileSync(new URL("../app/fixtures/current.json", import.meta.url)));
 const registry = JSON.parse(readFileSync(new URL("../app/fixtures/metric-registry.json", import.meta.url)));
@@ -248,4 +249,4 @@ createServer(async (req, res) => {
     return snapshot().items.some((video) => video.video_id === id && video.native_download_url) ? file(req, res, media, "video/mp4", true) : json(res, { code: "not_found" }, 404);
   }
   json(res, { code: "not-found" }, 404);
-}).listen(4174);
+}).listen(ports().api);

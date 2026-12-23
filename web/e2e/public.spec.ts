@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 import { test, expect, type APIResponse, type Page } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
+import { violations } from "./axe";
+import { ports } from "./ports.mjs";
+// The checks for private upstreams look for the port of any worker's API: 4174, 4184 and so on.
+const ORIGIN = `http://localhost:${ports().ingress}`, API = `http://localhost:${ports().api}`, METRICS = `http://localhost:${ports().metrics}/metrics`;
 const paths = ["/", "/about/", "/archive/?month=2026-10", "/archive/2026/10/", "/day/2026-10-31/", "/timelapses/skycam_east/2026-10-31/daytime/", "/timelapses/skycam_west/2026-10-31/overnight/", "/weather/history/", "/weather/almanac/", "/events/", "/stills/?camera=skycam_east&date=2026-11-01", "/stills/?camera=skycam_east&date=2026-11-01&hour=1", "/search/"];
 test.beforeEach(async ({ request, page }) => {
-  await page.addInitScript(() => { const violations: string[] = []; (window as Window & { cspViolations?: string[] }).cspViolations = violations; document.addEventListener("securitypolicyviolation", (event) => violations.push(event.effectiveDirective)); }); await request.post("http://localhost:4174/__control", { data: {} }); });
+  await page.addInitScript(() => { const violations: string[] = []; (window as Window & { cspViolations?: string[] }).cspViolations = violations; document.addEventListener("securitypolicyviolation", (event) => violations.push(event.effectiveDirective)); }); await request.post(`${API}/__control`, { data: {} }); });
 for (const width of [320, 768, 1440]) for (const path of paths) {
   test(`${path} · ${width}px · WCAG 2.2 AA`, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -21,8 +24,7 @@ for (const width of [320, 768, 1440]) for (const path of paths) {
     // this exact engine defect and a real injected-style negative control.
     const nativeSelectCount = browserName === "webkit" ? await page.locator("select").count() : 0;
     expect(await page.evaluate(() => (window as Window & { cspViolations?: string[] }).cspViolations)).toEqual(Array(nativeSelectCount).fill("style-src-attr"));
-    const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-    expect(result.violations).toEqual([]);
+    expect(await violations(page)).toEqual([]);
     expect(errors).toEqual([]);
     // axe's elementsFromPoint polyfill probes inline pointer-event styles in
     // WebKit. Keep all AA rules; exclude only its post-scan style-attribute noise.
@@ -32,12 +34,16 @@ for (const width of [320, 768, 1440]) for (const path of paths) {
     if (["/", "/about/", "/weather/history/"].includes(path)) await page.screenshot({ path: `../artifacts/synthetic-${path === "/" ? "today" : path.includes("history") ? "history" : "about"}-${width}-${test.info().project.name}.png`, fullPage: true });
   });
 }
+test("axe control: a button without a name and pale text are violations", async ({ page }) => {
+  await page.setContent(`<!doctype html><html lang="en"><head><title>Control</title></head><body><main><button></button><p style="color:#bbb;background:#fff">Pale</p></main></body></html>`);
+  expect((await violations(page)).map(({ id }) => id).sort()).toEqual(["button-name", "color-contrast"]);
+});
 test("almanac: empty history passes axe, and every product has a text alternative", async ({ page, request }) => {
-  await request.post("http://localhost:4174/__control", { data: { almanacEmpty: true } });
+  await request.post(`${API}/__control`, { data: { almanacEmpty: true } });
   await page.goto("/weather/almanac/"); await page.waitForLoadState("networkidle");
   await expect(page.getByText(/No station history yet/).first()).toBeVisible();
-  expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
-  await request.post("http://localhost:4174/__control", { data: {} });
+  expect(await violations(page)).toEqual([]);
+  await request.post(`${API}/__control`, { data: {} });
   await page.goto("/weather/almanac/"); await expect(page.getByText(/Station history since 2026-10-03/)).toBeVisible();
   for (const [product, table] of [["rain_day", "Rain by local day"], ["wind_rose_bin", "Wind rose table"], ["astronomy", "Sun and moon times"], ["comparison", "Period comparison"]]) {
     await page.goto(`/weather/almanac/?product=${product}`);
@@ -64,7 +70,7 @@ test("native select CSP control and real inline-style negative control", async (
 });
 test("without JavaScript: archive to day to video, times, text and native download", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
-  const page = await context.newPage(); await page.goto("http://localhost:4173/archive/?month=2026-10");
+  const page = await context.newPage(); await page.goto(`${ORIGIN}/archive/?month=2026-10`);
   await page.getByRole("link", { name: "Open solar cycle 2026-10-31", exact: true }).click();
   await page.getByRole("link", { name: /East sky · 2026-10-31 · Daytime/ }).click();
   await expect(page.getByRole("heading", { name: /East sky · Daytime/ })).toBeVisible();
@@ -189,7 +195,7 @@ test("keogram bins: keyboard selection on the day page opens the recording at th
   await expect(strip).toHaveAttribute("aria-valuetext", /^Bin 723 of 1440, .*±15\.6 s$/);
 });
 test("safe interpretation text, lifecycle states and quality preservation", async ({ page, request }) => {
-  await request.post("http://localhost:4174/__control", { data: { reason: "<script>window.SYNTHETIC_XSS=1</script>" } });
+  await request.post(`${API}/__control`, { data: { reason: "<script>window.SYNTHETIC_XSS=1</script>" } });
   await page.goto("/timelapses/skycam_east/2026-10-31/daytime/");
   expect(await page.evaluate(() => (window as Window & { SYNTHETIC_XSS?: number }).SYNTHETIC_XSS)).toBeUndefined();
   await expect(page.getByText("<script>window.SYNTHETIC_XSS=1</script>")).toBeVisible();
@@ -205,13 +211,13 @@ test("safe interpretation text, lifecycle states and quality preservation", asyn
   await expect.poll(playing).toMatch(/^\/media\/[0-9a-f-]{36}$/);
   await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(12, 0);
   // A partial-coverage recording stays playable and says so.
-  await request.post("http://localhost:4174/__control", { data: { productState: "partial" } });
+  await request.post(`${API}/__control`, { data: { productState: "partial" } });
   await page.reload(); await expect(page.locator("video")).toHaveCount(1);
   await expect(page.getByText(/^Partial coverage · 95\.0% of the source interval was captured/)).toBeVisible();
   await expect(page.getByText(/^Partial/).first()).toBeVisible();
   await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
   for (const state of ["unavailable", "withdrawn"]) {
-    await request.post("http://localhost:4174/__control", { data: { productState: state } });
+    await request.post(`${API}/__control`, { data: { productState: state } });
     await page.reload(); await expect(page.locator("video, main img")).toHaveCount(0);
     await expect(page.getByText(new RegExp(`^${state[0].toUpperCase() + state.slice(1)}`)).first()).toBeVisible();
   }
@@ -221,7 +227,7 @@ test("AI description: label, model/prompt provenance, state and coverage on vide
   test.setTimeout(120_000);
   const cases = [["complete", "Complete"], ["degraded", "Degraded"], ["pending", "Pending"], ["failed", "Failed"]] as const;
   for (const [state, label] of cases) {
-    await request.post("http://localhost:4174/__control", { data: { analysis: state } });
+    await request.post(`${API}/__control`, { data: { analysis: state } });
     for (const path of ["/timelapses/skycam_east/2026-10-31/daytime/", "/day/2026-10-31/"]) {
       const response = await page.goto(path);
       await expect(page.getByText("AI-generated · sampled-frame analysis").first()).toBeVisible();
@@ -240,22 +246,22 @@ test("AI description: label, model/prompt provenance, state and coverage on vide
     }
   }
   // Description text is escaped text, never markup.
-  await request.post("http://localhost:4174/__control", { data: { analysis: "complete", description: "<script>window.SYNTHETIC_XSS=1</script>" } });
+  await request.post(`${API}/__control`, { data: { analysis: "complete", description: "<script>window.SYNTHETIC_XSS=1</script>" } });
   await page.goto("/timelapses/skycam_east/2026-10-31/daytime/");
   expect(await page.evaluate(() => (window as Window & { SYNTHETIC_XSS?: number }).SYNTHETIC_XSS)).toBeUndefined();
   await expect(page.getByText("<script>window.SYNTHETIC_XSS=1</script>")).toBeVisible();
 });
 test("concurrent SSR requests have isolated query state and expose no private upstream", async ({ request }) => {
-  await request.post("http://localhost:4174/__control", { data: { unique: true } });
-  const bodies = await Promise.all(Array.from({ length: 4 }, async () => (await request.get("http://localhost:4173/")).text()));
+  await request.post(`${API}/__control`, { data: { unique: true } });
+  const bodies = await Promise.all(Array.from({ length: 4 }, async () => (await request.get(`${ORIGIN}/`)).text()));
   const rendered = bodies.map((body) => /data-metric="temperature">([^<]+)</.exec(body)?.[1]);
   expect(rendered.every(Boolean)).toBe(true); expect(new Set(rendered).size).toBe(4);
-  expect(bodies.every((body) => !body.includes("http://api") && !body.includes("localhost:4174"))).toBe(true);
+  expect(bodies.every((body) => !/http:\/\/api|localhost:4\d\d4/.test(body))).toBe(true);
 });
 
 test("About is complete without JavaScript", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
-  const page = await context.newPage(); await page.goto("http://localhost:4173/about/");
+  const page = await context.newPage(); await page.goto(`${ORIGIN}/about/`);
   for (const topic of [/Tempest/, /east sky/, /west sky/, /front yard/, /Measured values/, /Derived values/, /AI descriptions/, /Human-edited/, /6°/, /7,200/, /not measurements/, /private notes/, /at least 10 minutes/, /no forecast/, /person identification/]) await expect(page.getByText(topic).first()).toBeVisible();
   await context.close();
 });
@@ -265,25 +271,25 @@ test("public client assets contain no private upstream or source maps", async ({
   expect(urls.length).toBeGreaterThan(0);
   for (const url of urls) {
     const response = await request.get(url); expect(response.ok()).toBe(true);
-    expect(await response.text()).not.toMatch(/http:\/\/(?:api(?::8000)?|localhost:4174)|API_ORIGIN|sourceMappingURL=/);
+    expect(await response.text()).not.toMatch(/http:\/\/(?:api(?::8000)?|localhost:4\d\d4)|API_ORIGIN|sourceMappingURL=/);
     expect((await request.get(`${url}.map`)).status()).toBe(404);
   }
 });
 
 test("degraded SSR is observable and public errors stay sanitized", async ({ page, request }) => {
-  await request.post("http://localhost:4174/__control", { data: { apiUnavailable: true } });
+  await request.post(`${API}/__control`, { data: { apiUnavailable: true } });
   await page.goto("/"); await expect(page.getByText(/API unavailable/)).toBeVisible();
   await page.goto("/weather/history/"); await expect(page.getByText(/History API unavailable/)).toBeVisible();
   await expect(page.getByText("Export is unavailable until observations can be read.")).toBeVisible();
   await expect(page.getByRole("link", { name: /Export raw observations/ })).toHaveCount(0);
-  const metrics = await request.get("http://localhost:9175/metrics"); expect(metrics.ok()).toBe(true);
+  const metrics = await request.get(METRICS); expect(metrics.ok()).toBe(true);
   expect(await metrics.text()).toMatch(/weather_web_api_requests_total\{route="\/api\/v1\/weather\/current",result="http_error"\} [1-9]/);
   expect((await request.get("/metrics")).status()).toBe(404);
   for (const path of ["/missing/", "/day/invalid/", "/weather/history/?start=invalid"]) {
     const response = await request.get(path); expect([400, 404]).toContain(response.status());
     expect(response.headers()["content-security-policy"]).not.toContain("unsafe-inline");
     expect(response.headers()["x-frame-options"]).toBe("DENY");
-    expect(await response.text()).not.toMatch(/http:\/\/api|localhost:4174|API_ORIGIN|node_modules|Error:|\bat [A-Za-z].*\.js:/);
+    expect(await response.text()).not.toMatch(/http:\/\/api|localhost:4\d\d4|API_ORIGIN|node_modules|Error:|\bat [A-Za-z].*\.js:/);
   }
 });
 test("SSR admission: loader-less routes and the route manifest stay available while API-backed slots are full", async ({ page, request }) => {
@@ -291,9 +297,9 @@ test("SSR admission: loader-less routes and the route manifest stay available wh
   await page.goto("/about/");
   const version = await page.evaluate(() => (window as Window & { __reactRouterManifest?: { version: string } }).__reactRouterManifest?.version);
   expect(version).toBeTruthy();
-  await request.post("http://localhost:4174/__control", { data: { delayMs: 5000 } });
+  await request.post(`${API}/__control`, { data: { delayMs: 5000 } });
   const held = Array.from({ length: 4 }, () => request.get("/"));
-  await expect.poll(async () => (await request.get("http://localhost:9175/metrics")).text()).toMatch(/^weather_web_ssr_inflight 4$/m);
+  await expect.poll(async () => (await request.get(METRICS)).text()).toMatch(/^weather_web_ssr_inflight 4$/m);
   const busy = await request.get("/archive/");
   expect(busy.status()).toBe(503); expect(busy.headers()["retry-after"]).toBe("5"); expect(await busy.text()).toMatch(/busy/i);
   for (const path of ["/about/", "/search/"]) expect((await request.get(path)).status()).toBe(200);
@@ -307,16 +313,16 @@ test("SSR admission: loader-less routes and the route manifest stay available wh
   for (const response of await Promise.all(held)) expect(response.status()).toBe(200);
 });
 test("station history holds at most 3 of the 4 SSR slots, so the home page keeps one", async ({ request }) => {
-  await request.post("http://localhost:4174/__control", { data: { delayMs: 5000 } });
+  await request.post(`${API}/__control`, { data: { delayMs: 5000 } });
   const held = Array.from({ length: 3 }, () => request.get("/weather/history/"));
-  await expect.poll(async () => (await request.get("http://localhost:9175/metrics")).text()).toMatch(/^weather_web_ssr_inflight 3$/m);
+  await expect.poll(async () => (await request.get(METRICS)).text()).toMatch(/^weather_web_ssr_inflight 3$/m);
   const busy = await request.get("/weather/history/?metric=temperature");
   expect(busy.status()).toBe(503); expect(busy.headers()["retry-after"]).toBe("5");
   expect((await request.get("/")).status()).toBe(200);
   // The held renders were admitted (inflight reached 3); with two sequential 5 s API reads their
   // loaders may end in the API-unavailable state, which is not what this test is about.
   await Promise.all(held);
-  await expect.poll(async () => (await request.get("http://localhost:9175/metrics")).text()).toMatch(/^weather_web_ssr_inflight 0$/m);
+  await expect.poll(async () => (await request.get(METRICS)).text()).toMatch(/^weather_web_ssr_inflight 0$/m);
   const robots = await request.get("/robots.txt");
   expect(robots.status()).toBe(200); expect(await robots.text()).toContain("Disallow: /weather/history/?");
 });
@@ -354,7 +360,7 @@ test("leaving a page while its lazy chunk is still loading navigates, never relo
 });
 
 // Embed card (#45): framing policy per route, cookie-free same-origin loading, no-JS snapshot, accessibility.
-const PRIVATE = /"(?:serial|serial_number|hub_sn|device_sn|latitude|longitude|camera_ip|camera_address)"\s*:|\b(?:\d{1,3}\.){3}\d{1,3}\b|\.svc\b|localhost:4174|http:\/\/api\b|API_ORIGIN/i;
+const PRIVATE = /"(?:serial|serial_number|hub_sn|device_sn|latitude|longitude|camera_ip|camera_address)"\s*:|\b(?:\d{1,3}\.){3}\d{1,3}\b|\.svc\b|localhost:4\d\d4|http:\/\/api\b|API_ORIGIN/i;
 function framing(response: APIResponse) {
   const policies = response.headersArray().filter((header) => header.name.toLowerCase() === "content-security-policy").map((header) => header.value);
   expect(policies).toHaveLength(1);
@@ -370,7 +376,7 @@ test("embed success, 404, invalid-time and API-down responses allow only vallery
     ["/embed/weather/", { apiUnavailable: true }, 200, /API unavailable\. Previously received measurements keep aging\./],
   ];
   for (const [path, control, status, body] of cases) {
-    await request.post("http://localhost:4174/__control", { data: control });
+    await request.post(`${API}/__control`, { data: control });
     const response = await request.get(path);
     expect(response.status()).toBe(status);
     expect(framing(response)).toEqual({ ancestors: "https://vallery.net", xfo: undefined });
@@ -378,7 +384,7 @@ test("embed success, 404, invalid-time and API-down responses allow only vallery
     expect(text).toMatch(body); expect(text).toContain('<a href="https://weather.vallery.net/" target="_top">Open Weather</a>');
     expect(text).not.toMatch(PRIVATE);
   }
-  await request.post("http://localhost:4174/__control", { data: {} });
+  await request.post(`${API}/__control`, { data: {} });
   for (const [path, status] of [["/", 200], ["/weather/history/", 200], ["/editor", 200], ["/no-such-page", 404], ["/EDITOR", 404], ["/Editor", 404]] as const) {
     const response = await request.get(path);
     expect(response.status()).toBe(status);
@@ -387,7 +393,7 @@ test("embed success, 404, invalid-time and API-down responses allow only vallery
 });
 test("a cookie-free browser loads and polls the card without leaving the Weather origin", async ({ browser }) => {
   test.setTimeout(60_000);
-  const context = await browser.newContext({ baseURL: "http://localhost:4173" });
+  const context = await browser.newContext({ baseURL: ORIGIN });
   const page = await context.newPage();
   const origins = new Set<string>();
   page.on("request", (request) => origins.add(new URL(request.url()).origin));
@@ -399,14 +405,14 @@ test("a cookie-free browser loads and polls the card without leaving the Weather
   await expect(page.getByRole("heading", { level: 1, name: "Current weather in Longmont" })).toBeVisible();
   // The client's own poll (about 15 s, ±10%) also stays on this origin.
   await page.waitForRequest((request) => new URL(request.url()).pathname === "/api/v1/weather/current", { timeout: 25_000 });
-  expect([...origins]).toEqual(["http://localhost:4173"]);
+  expect([...origins]).toEqual([ORIGIN]);
   expect(await context.cookies()).toEqual([]);
   expect(errors).toEqual([]);
   await context.close();
 });
 test("without JavaScript the card is a dated snapshot that does not claim to update", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
-  const page = await context.newPage(); await page.goto("http://localhost:4173/embed/weather/");
+  const page = await context.newPage(); await page.goto(`${ORIGIN}/embed/weather/`);
   await expect(page.getByText(/does not auto-update without JavaScript/)).toBeVisible();
   await expect(page.getByText(/^Snapshot generated/)).toBeVisible();
   await expect(page.locator("main time").first()).toBeVisible();
@@ -418,8 +424,7 @@ test("the card passes WCAG 2.2 AA in Chromium at 320 px", async ({ page, browser
   await page.setViewportSize({ width: 320, height: 576 });
   await page.goto("/embed/weather/"); await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations).toEqual([]);
+  expect(await violations(page)).toEqual([]);
   expect(await page.evaluate(() => (window as Window & { cspViolations?: string[] }).cspViolations)).toEqual([]);
 });
 
@@ -486,7 +491,7 @@ test("plot bounds equal the segment's source interval for a daytime and an overn
   }
 });
 test("a telemetry gap and a partial recording: gap and coverage shown, nothing interpolated, no time hidden; a missing keogram still plays", async ({ page, request }) => {
-  await request.post("http://localhost:4174/__control", { data: { productState: "partial" } });
+  await request.post(`${API}/__control`, { data: { productState: "partial" } });
   await page.goto(EAST_DAY); await ready(page);
   await expect(page.getByText(/^Partial coverage · 95\.0% of the source interval was captured/)).toBeVisible();
   await page.goto(`${EAST_DAY}?t=2026-10-31T15:10:00Z`); await ready(page);
@@ -497,7 +502,7 @@ test("a telemetry gap and a partial recording: gap and coverage shown, nothing i
   await page.goto(`${EAST_DAY}?t=2026-10-31T16:45:00Z`); await ready(page);
   await expect(page.locator("#cursor-readout")).toContainText("Capture gap: this frame is a slate");
   agree(await linked(page), "2026-10-31T12:30:00Z");
-  await request.post("http://localhost:4174/__control", { data: {} });
+  await request.post(`${API}/__control`, { data: {} });
   await page.goto("/timelapses/skycam_west/2026-10-31/overnight/"); await ready(page);
   await expect(page.getByText(/^Keogram unavailable · the recording still plays/)).toBeVisible();
   await expect(page.locator("video")).toHaveCount(1);
@@ -522,9 +527,9 @@ test("a copied ?t= link restores camera, segment and cursor in a fresh context",
   await expect.poll(async () => (await linked(page)).utc).toBe("2026-10-31T18:00:00.5Z");
   const href = await page.getByRole("link", { name: "Link to this moment" }).getAttribute("href");
   expect(href).toBe("?t=2026-10-31T18%3A00%3A00.5Z");
-  const context = await browser.newContext({ baseURL: "http://localhost:4173" });
+  const context = await browser.newContext({ baseURL: ORIGIN });
   const fresh = await context.newPage();
-  await fresh.goto(new URL(href!, `http://localhost:4173${EAST_DAY}`).toString()); await ready(fresh);
+  await fresh.goto(new URL(href!, `${ORIGIN}${EAST_DAY}`).toString()); await ready(fresh);
   await expect(fresh.getByRole("heading", { level: 1, name: "East sky · Daytime" })).toBeVisible();
   await expect.poll(async () => (await linked(fresh)).utc).toBe("2026-10-31T18:00:00.5Z");
   await expect(fresh.locator("#cursor-readout")).toContainText("12:00:00 GMT-06:00");
@@ -551,12 +556,12 @@ test("keyboard-only seek, a text summary, axe on the linked page, one player and
   await expect(page.locator("#plot-summary li")).toHaveCount(6);
   await page.getByText("Plotted values table").click();
   await expect(page.getByRole("region", { name: "Plotted values table" })).toBeVisible();
-  expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
+  expect(await violations(page)).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.locator("video")).toHaveCount(1);
   // The browser selects one rendition, once: a phone never fetches the web rendition too. Counted at
   // the fixture media origin, since WebKit does not surface media loads as Playwright media requests.
-  const requested = (await (await request.get("http://localhost:4174/__media")).json()) as { videos: string[] };
+  const requested = (await (await request.get(`${API}/__media`)).json()) as { videos: string[] };
   expect(requested.videos).toEqual([await page.locator("video").evaluate((element: HTMLVideoElement) => new URL(element.currentSrc).pathname)]);
   await expect.poll(() => points.length).toBe(3);
   expect(points.reduce((sum, count) => sum + count, 0)).toBeLessThan(5000);
@@ -601,7 +606,7 @@ test("hourly stills: day and hour navigation, the repeated 01:00 and missing slo
 // #78: the editor's poster picker against the fixture operator API (edge auth is not part of
 // the fixture; production keeps /editor behind Authentik forward-auth).
 test("the editor poster picker previews candidate frames, saves only the frame and passes axe", async ({ page, request }) => {
-  await request.post("http://localhost:4174/__control", { data: {} });
+  await request.post(`${API}/__control`, { data: {} });
   await page.setViewportSize({ width: 375, height: 900 });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -625,8 +630,7 @@ test("the editor poster picker previews candidate frames, saves only the frame a
   expect(JSON.parse((await patch).postData() || "{}")).toEqual({ expected_revision: 0, reason: "Sunrise colour", changes: { poster: { frame: 1650 } } });
   await expect(page.getByText(/frame 1650 .* is being published/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations).toEqual([]);
+  expect(await violations(page)).toEqual([]);
   expect(errors).toEqual([]);
   expect(await page.evaluate(() => (window as Window & { cspViolations?: string[] }).cspViolations?.filter((directive) => directive !== "style-src-attr"))).toEqual([]);
 });

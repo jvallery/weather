@@ -490,6 +490,7 @@ def _decoded(renderer: SegmentRenderer) -> tuple[str, ...]:
 
 
 @needs_ffmpeg
+@pytest.mark.usefixtures("decode_once")
 def test_block_size_and_kill_resume_give_identical_decoded_frames(tmp_path: Path) -> None:
     job = _job(240, 120)
     reference_root = tmp_path / "reference"
@@ -1221,6 +1222,7 @@ def test_verify_rate_holds_the_cap_until_the_budget_needs_more() -> None:
 
 
 @needs_ffmpeg
+@pytest.mark.usefixtures("decode_once")
 @CADENCES
 def test_hour_straddling_segment_off_the_hour_renders_every_frame(
     tmp_path: Path, cadence_ms: int

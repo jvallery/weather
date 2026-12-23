@@ -45,7 +45,7 @@ pytestmark = pytest.mark.integration
 NOW = datetime.now(UTC).replace(microsecond=0)
 END = NOW - timedelta(hours=3)
 DEADLINE = NOW + timedelta(hours=2)
-GARAGE = "http://127.0.0.1:3900"
+GARAGE = os.environ.get("WEATHER_CI_S3_ENDPOINT", "")
 KEY = b"k" * 64
 MIB = 1024 * 1024
 GIB = 1024 * MIB
@@ -66,9 +66,7 @@ def engine(role: str = "postgres", *, host: str | None = None) -> AsyncEngine:
 def store(
     bucket: str = "weather-media", *, endpoint: str = GARAGE, part: int = 5 * MIB
 ) -> ObjectStore:
-    if os.environ["WEATHER_CI_S3_ENDPOINT"] != GARAGE or not endpoint.startswith(
-        "http://127.0.0.1:"
-    ):
+    if not all(url.startswith("http://127.0.0.1:") for url in (GARAGE, endpoint)):
         pytest.fail("Integration requires its disposable loopback Garage")
     return ObjectStore(
         endpoint=endpoint,
@@ -682,7 +680,9 @@ def test_mid_stream_store_failure_aborts_without_appending(tmp_path: Path) -> No
         """Forwards to Garage but drops the connection after 1 MiB of response."""
 
         async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            up_reader, up_writer = await asyncio.open_connection("127.0.0.1", 3900)
+            up_reader, up_writer = await asyncio.open_connection(
+                "127.0.0.1", int(GARAGE.rsplit(":", 1)[1])
+            )
 
             async def forward() -> None:
                 with suppress(Exception):

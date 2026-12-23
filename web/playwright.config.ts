@@ -1,16 +1,36 @@
 // SPDX-License-Identifier: MIT
 import { defineConfig, devices } from "@playwright/test";
+import { ports, WORKERS } from "./e2e/ports.mjs";
+
+/** The three servers of one worker. The fixtures find their ports as the tests do, by the number of the worker. */
+function servers(worker: number) {
+  const { ingress, api, web, metrics } = ports(worker);
+  const server = (command: string, port: number, env: Record<string, string> = {}) => ({
+    command, url: `http://localhost:${port}/healthz`, reuseExistingServer: false, timeout: 30_000,
+    env: { WEATHER_CI_IN_CLUSTER: "1", TEST_PARALLEL_INDEX: String(worker), ...env },
+  });
+  return [
+    server("node e2e/fixture-api.mjs", api),
+    server("node server.mjs", web, { NODE_ENV: "production", API_ORIGIN: `http://localhost:${api}`, PORT: String(web), METRICS_PORT: String(metrics) }),
+    server("node e2e/fixture-ingress.mjs", ingress),
+  ];
+}
+
 export default defineConfig({
-  testDir: "./e2e", testMatch: "**/*.spec.ts", fullyParallel: false, workers: 1,
+  testDir: "./e2e", testMatch: "**/*.spec.ts", fullyParallel: true, workers: WORKERS,
   // weather#209: e2e/warm-up.ts renders every route once before any engine runs.
   globalSetup: "./e2e/warm-up.ts",
   timeout: 30_000, retries: 0, outputDir: "../artifacts/playwright",
   reporter: [["list"], ["json", { outputFile: "../artifacts/playwright-results.json" }]],
-  use: { baseURL: "http://localhost:4173", trace: "retain-on-failure" },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }, { name: "webkit", timeout: 45_000, use: { ...devices["Desktop Safari"] } }, { name: "firefox", timeout: 45_000, use: { ...devices["Desktop Firefox"] } }],
-  webServer: [
-    { command: "node e2e/fixture-api.mjs", url: "http://localhost:4174/healthz", reuseExistingServer: false, timeout: 30_000, env: { WEATHER_CI_IN_CLUSTER: "1" } },
-    { command: "node server.mjs", url: "http://localhost:4175/healthz", reuseExistingServer: false, timeout: 30_000, env: { WEATHER_CI_IN_CLUSTER: "1", NODE_ENV: "production", API_ORIGIN: "http://localhost:4174", PORT: "4175", METRICS_PORT: "9175" } },
-    { command: "node e2e/fixture-ingress.mjs", url: "http://localhost:4173/healthz", reuseExistingServer: false, timeout: 30_000, env: { WEATHER_CI_IN_CLUSTER: "1" } },
+  // No trace: recording one slows every test, and nobody could read it, because the files of a CI job go with the job.
+  // The report prints what failed.
+  use: { baseURL: `http://localhost:${ports().ingress}`, trace: "off" },
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // CI has no graphics card, so Mesa draws for WebKit on the processor, by default with a thread for every processor
+    // of the machine. One thread draws as fast for less than half of the work.
+    { name: "webkit", timeout: 45_000, use: { ...devices["Desktop Safari"], launchOptions: { env: { ...process.env, LP_NUM_THREADS: "1" } } } },
+    { name: "firefox", timeout: 45_000, use: { ...devices["Desktop Firefox"] } },
   ],
+  webServer: Array.from({ length: WORKERS }, (_, worker) => servers(worker)).flat(),
 });

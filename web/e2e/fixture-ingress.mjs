@@ -8,9 +8,10 @@
  * auth Middlewares listed under `excluded` are not run. */
 import { readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
+import { ports } from "./ports.mjs";
 if (process.platform !== "linux" || process.env.WEATHER_CI_IN_CLUSTER !== "1") throw new Error("Fixture ingress requires approved in-cluster CI");
 const table = JSON.parse(readFileSync(new URL("./fixture-ingress.json", import.meta.url)));
-const PORTS = { api: 4174, web: 4175 };
+const PORTS = ports();
 
 /** Path predicates of a Traefik rule; a rule with none (Host only) matches every path. */
 function predicates(match) {
@@ -77,4 +78,4 @@ createServer((incoming, outgoing) => {
   upstream.on("timeout", () => upstream.destroy());
   incoming.on("aborted", () => upstream.destroy());
   incoming.pipe(upstream);
-}).listen(4173);
+}).listen(PORTS.ingress);

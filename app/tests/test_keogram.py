@@ -318,6 +318,7 @@ def _render(staging: Path, segment: SegmentJob, store: Store, *, chunk_seconds: 
 
 
 @needs_ffmpeg
+@pytest.mark.usefixtures("decode_once")
 def test_chunk_boundaries_never_change_the_keogram_and_assembly_needs_no_raw_chunks(
     tmp_path: Path,
 ) -> None:

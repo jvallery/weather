@@ -3,25 +3,34 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export UV_PYTHON_DOWNLOADS=never
+# In CI a mode fetches the pinned tools that it uses; anywhere else they have to be installed.
+fetch() { [[ "${WEATHER_CI_IN_CLUSTER:-}" != "1" ]] || python3 scripts/bootstrap_ci.py "$@"; }
+# lint, typecheck and supply-chain only collect their commands. They run side by side at the end,
+# so one run shows everything that fails.
+checks=()
+run_checks() {
+  local code=0
+  if (( ${#checks[@]} )); then python3 scripts/side_by_side.py "${checks[@]}" || code=$?; fi
+  checks=()
+  return "$code"
+}
 if (( $# == 0 )); then set -- all; fi
 while (( $# )); do
   mode="$1"; shift
   case "$mode" in
     lint)
-      uv lock --check
-      export_tmp="$(mktemp)"
-      trap 'rm -f "$export_tmp"' EXIT
-      uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > "$export_tmp"
-      cmp requirements.lock "$export_tmp"
-      rm -f "$export_tmp"
-      trap - EXIT
-      uv run --frozen ruff check app scripts
-      uv run --frozen python scripts/lint_repository.py
-      uv run --frozen python scripts/check_web_assets.py
-      (cd web && pnpm install --frozen-lockfile --ignore-scripts && pnpm lint)
-      # Fails when a Pydantic change lacks regenerated OpenAPI/TypeScript.
+      pnpm --dir web install --frozen-lockfile --ignore-scripts
       pnpm --dir web/contract-tools install --frozen-lockfile --ignore-scripts
-      uv run --frozen python scripts/generate_api_contracts.py
+      checks+=(
+        'uv lock --check'
+        'uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet | cmp requirements.lock -'
+        'uv run --frozen ruff check app scripts'
+        'uv run --frozen python scripts/lint_repository.py'
+        'uv run --frozen python scripts/check_web_assets.py'
+        'cd web && pnpm lint'
+        # Fails when a Pydantic change lacks regenerated OpenAPI/TypeScript.
+        'uv run --frozen python scripts/generate_api_contracts.py'
+      )
       ;;
     contracts)
       pnpm --dir web/contract-tools install --frozen-lockfile --ignore-scripts
@@ -32,15 +41,28 @@ while (( $# )); do
       fi
       ;;
     typecheck)
-      uv run --frozen mypy
-      (cd web && pnpm typecheck)
+      checks+=('uv run --frozen mypy' 'cd web && pnpm typecheck')
       ;;
     unit)
-      uv run --frozen coverage debug sys | grep -iE 'core|version'
-      uv run --frozen pytest -m 'not integration' --durations=0 --durations-min=0.05 \
-        --cov=weather.timemodel --cov-report=term-missing --cov-fail-under=95
-      node --test scripts/retain-web-assets.test.mjs
-      (cd web && pnpm test)
+      run_checks
+      fetch gitleaks
+      # Several processes share the files that take the longest (--queue), and one runs all others.
+      # Each writes the coverage of its tests; the limit is for all of them together.
+      shared="$(mktemp -d)"
+      mkdir "$shared/queue"
+      slow=(app/tests/test_keogram.py app/tests/test_pipeline.py app/tests/test_preview.py app/tests/test_cleanup.py)
+      pytest="uv run --frozen pytest --durations=0 --durations-min=0.05 -m 'not integration' --cov=weather.timemodel --cov-report="
+      checks=("COVERAGE_FILE=$shared/unit.0 $pytest ${slow[*]/#/--ignore=}")
+      for number in 1 2 3 4 5; do
+        checks+=("COVERAGE_FILE=$shared/unit.$number $pytest --queue $shared/queue ${slow[*]}")
+      done
+      checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && pnpm test')
+      result=0
+      run_checks || result=$?
+      COVERAGE_FILE="$shared/unit" uv run --frozen coverage combine --quiet
+      COVERAGE_FILE="$shared/unit" uv run --frozen coverage report --show-missing --fail-under=95 || result=$?
+      rm -rf "$shared"
+      (( result == 0 )) || exit "$result"
       ;;
     unit-manifests)
       # A pull request whose code paths did not change (ci.yml, path classes): only
@@ -54,6 +76,7 @@ while (( $# )); do
       ;;
     integration)
       [[ "${WEATHER_CI_IN_CLUSTER:-}" == "1" ]] || { echo 'Integration requires in-cluster CI' >&2; exit 2; }
+      fetch garage
       bash scripts/ci_integration.sh
       ;;
     browser)
@@ -61,16 +84,18 @@ while (( $# )); do
       bash scripts/web-browser.sh
       ;;
     supply-chain)
-      gitleaks dir --redact --no-banner --config .gitleaks.toml .
+      fetch gitleaks
+      checks+=('gitleaks dir --redact --no-banner --config .gitleaks.toml .')
       if [[ "${1:-}" == "--license-manifest" ]]; then
         shift; fixture="$1"; shift
-        uv run --frozen python scripts/license_inventory.py --manifest "$fixture"
+        checks+=("uv run --frozen python scripts/license_inventory.py --manifest ${fixture@Q}")
       else
-        uv run --frozen python scripts/license_inventory.py
+        checks+=('uv run --frozen python scripts/license_inventory.py')
       fi
       if [[ "${1:-}" == "--image" ]]; then
         [[ "${WEATHER_CI_IN_CLUSTER:-}" == "1" ]] || { echo 'Image SBOM requires in-cluster CI' >&2; exit 2; }
         shift; image="$1"; shift
+        fetch syft
         mkdir -p artifacts
         image_name="${image##*/}"
         image_name="${image_name%%[@:]*}"
@@ -86,3 +111,4 @@ while (( $# )); do
     *) echo "Unknown CI mode: $mode" >&2; exit 2 ;;
   esac
 done
+run_checks
