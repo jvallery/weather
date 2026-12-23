@@ -76,7 +76,7 @@ jobs:
       name: lint-typecheck-supply-chain
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh supply-chain lint typecheck
-      timeout-minutes: 45
+      timeout-minutes: 15
 
   application-unit:
     needs: [changes]
@@ -86,7 +86,7 @@ jobs:
       name: unit
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh ${{ needs.changes.outputs.code == 'false' && 'unit-manifests' || 'unit' }}
-      timeout-minutes: 45
+      timeout-minutes: 25
 
   application-integration:
     needs: [changes]
@@ -100,7 +100,7 @@ jobs:
       name: integration-${{ matrix.shard }}
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_CI_INTEGRATION_SHARD=${{ matrix.shard }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh integration
-      timeout-minutes: 45
+      timeout-minutes: 25
 
   application:
     needs: [changes, application-checks, application-unit, application-integration]
