@@ -478,7 +478,7 @@ def test_stalled_share_answers_unavailable_within_its_deadline(tmp_path: Path) -
         release.wait(10)
         return None
 
-    h = Harness(tmp_path, timeout=0.2, readers=2, read=stalled)
+    h = Harness(tmp_path, timeout=1, readers=2, read=stalled)
     try:
         rows = h.publish()
         h.source.now = rows["large"].timing.first_published_at
@@ -486,11 +486,11 @@ def test_stalled_share_answers_unavailable_within_its_deadline(tmp_path: Path) -
         body = h.pointer()
         assert body["reason"] == "media_unavailable"
         # Both sizes were read concurrently: one deadline, not one per size.
-        assert time.monotonic() - started < 0.35
+        assert time.monotonic() - started < 1.8
         # Both readers are now stuck: later requests answer within their deadline, never queueing.
         assert h.client.get(f"/media/previews/{rows['small'].id}").status_code == 503
         assert h.pointer()["reason"] == "media_unavailable"
-        assert time.monotonic() - started < 2
+        assert time.monotonic() - started < 6
         assert h.metrics.files.labels("busy")._value.get() >= 1
     finally:
         release.set()

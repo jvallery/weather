@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""Install checksum-pinned Linux amd64 CI tools into disposable pod storage."""
+"""Install the named checksum-pinned Linux amd64 CI tools into disposable pod storage."""
 
 import hashlib
 import io
 import os
 import platform
-import subprocess
+import sys
 import tarfile
 import urllib.request
 import zipfile
@@ -15,17 +15,20 @@ if platform.system() != "Linux" or platform.machine() not in {"x86_64", "amd64"}
     raise SystemExit("CI bootstrap requires the Linux amd64 in-cluster CI runner")
 root = Path(os.environ.get("WEATHER_CI_TOOLS", "/tmp/weather-ci-tools"))
 root.mkdir(parents=True, exist_ok=True)
+wanted = set(sys.argv[1:])
+if unknown := wanted - {"uv", "node", "gitleaks", "syft", "garage"}:
+    raise SystemExit(f"Unknown CI tools: {', '.join(sorted(unknown))}")
 
 
 def download(url: str, expected: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != expected:
-        raise SystemExit("CI tool archive checksum mismatch")
+        raise SystemExit(f"CI tool archive checksum mismatch: {url}")
     return data
 
 
-if not (root / "uv").exists():
+if "uv" in wanted and not (root / "uv").exists():
     archive = zipfile.ZipFile(
         io.BytesIO(
             download(
@@ -37,17 +40,7 @@ if not (root / "uv").exists():
     member = next(x for x in archive.namelist() if x.endswith("/scripts/uv"))
     (root / "uv").write_bytes(archive.read(member))
     (root / "uv").chmod(0o755)
-# The admitted toolbox may start on an older Python without safe tar filters.
-# Bootstrap the already-selected interpreter before extracting any tar archive.
-if not hasattr(tarfile, "data_filter"):
-    os.environ["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
-    subprocess.run([str(root / "uv"), "python", "install", "3.14.9"], check=True)
-    interpreter = subprocess.check_output(
-        [str(root / "uv"), "python", "find", "--managed-python", "3.14.9"], text=True
-    ).strip()
-    os.execv(interpreter, [interpreter, str(Path(__file__).resolve())])
-
-if not (root / "node-v24.22.3-linux-x64/bin/node").exists():
+if "node" in wanted and not (root / "nodejs").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
@@ -57,7 +50,9 @@ if not (root / "node-v24.22.3-linux-x64/bin/node").exists():
         )
     )
     archive.extractall(root, filter="data")
-if not (root / "gitleaks").exists():
+    # bootstrap-ci.sh has this directory in the PATH, so that only the address names the version.
+    next(root.glob("node-v*")).rename(root / "nodejs")
+if "gitleaks" in wanted and not (root / "gitleaks").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
@@ -71,7 +66,7 @@ if not (root / "gitleaks").exists():
     (root / "gitleaks").write_bytes(member.read())
     (root / "gitleaks").chmod(0o755)
 
-if not (root / "syft").exists():
+if "syft" in wanted and not (root / "syft").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
@@ -86,7 +81,7 @@ if not (root / "syft").exists():
     (root / "syft").chmod(0o755)
 
 # Disposable Garage for the publication integration suite; the estate runs the same v2.3.0.
-if not (root / "garage").exists():
+if "garage" in wanted and not (root / "garage").exists():
     (root / "garage").write_bytes(
         download(
             "https://garagehq.deuxfleurs.fr/_releases/v2.3.0/x86_64-unknown-linux-musl/garage",

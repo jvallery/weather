@@ -70,7 +70,7 @@ def engine(role: str = "postgres") -> AsyncEngine:
 
 def stores() -> dict[str, ObjectStore]:
     endpoint = os.environ["WEATHER_CI_S3_ENDPOINT"]
-    if endpoint != "http://127.0.0.1:3900":
+    if not endpoint.startswith("http://127.0.0.1:"):
         pytest.fail("Integration requires its disposable loopback Garage")
     return {
         bucket: ObjectStore(

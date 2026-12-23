@@ -41,7 +41,7 @@ from weather.timemodel import (
     solar_cycle,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("decode_once")]
 
 ROOT = Path(__file__).resolve().parents[2]
 VECTORS = json.loads((ROOT / "docs/contracts/time-model-vectors.json").read_text())
@@ -62,7 +62,7 @@ def engine(role: str = "postgres") -> AsyncEngine:
 
 def stores() -> dict[str, ObjectStore]:
     endpoint = os.environ["WEATHER_CI_S3_ENDPOINT"]
-    if endpoint != "http://127.0.0.1:3900":
+    if not endpoint.startswith("http://127.0.0.1:"):
         pytest.fail("Integration requires its disposable loopback Garage")
     return {
         bucket: ObjectStore(
