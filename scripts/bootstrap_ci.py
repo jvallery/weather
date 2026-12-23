@@ -24,7 +24,7 @@ def download(url: str, expected: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != expected:
-        raise SystemExit("CI tool archive checksum mismatch")
+        raise SystemExit(f"CI tool archive checksum mismatch: {url}")
     return data
 
 

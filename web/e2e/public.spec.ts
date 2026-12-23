@@ -447,7 +447,10 @@ async function ready(page: Page) {
   await expect(page.getByRole("slider", { name: /Measured weather plots/ })).toBeVisible();
   await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
 }
-test("linked playback: play moves the cursor; chart, keogram and event selections seek within one frame, with no feedback loop", async ({ page }) => {
+/** The plots are drawn in the pixels of the screen. Code that is wrong only where a CSS pixel has two of them, as on a
+ * phone or a Mac, shows in these tests in WebKit: a click on a plot, and a plot that is too wide for the page. */
+const plotTest = test.extend({ deviceScaleFactor: async ({ browserName }, use) => use(browserName === "webkit" ? 2 : 1) });
+plotTest("linked playback: play moves the cursor; chart, keogram and event selections seek within one frame, with no feedback loop", async ({ page }) => {
   await page.goto(EAST_DAY); await ready(page);
   const video = page.locator("video");
   const before = await linked(page);
@@ -539,7 +542,7 @@ test("a copied ?t= link restores camera, segment and cursor in a fresh context",
   agree(await linked(fresh), "2026-10-31T12:30:00Z");
   await context.close();
 });
-test("keyboard-only seek, a text summary, axe on the linked page, one player and bounded points on mobile", async ({ page, request }) => {
+plotTest("keyboard-only seek, a text summary, axe on the linked page, one player and bounded points on mobile", async ({ page, request }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const points: number[] = [];
   page.on("response", async (response) => { if (new URL(response.url()).pathname === "/api/v1/weather/aggregates") points.push(((await response.json()) as { items: unknown[] }).items.length); });

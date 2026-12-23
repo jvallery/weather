@@ -28,7 +28,7 @@ for (const file of readdirSync("artifacts").filter((file) => /^synthetic-[a-z]+-
   screenshots.push({ path, bytes: stat.size, sha256: createHash("sha256").update(readFileSync(path)).digest("hex") });
 }
 const exitCode = Number(process.argv[2]);
-const complete = projects.join(",") === "chromium,firefox,webkit" && [...ran].sort().join(",") === engines.join(",") && value.stats.expected >= 93 && value.stats.unexpected === 0 && value.stats.flaky === 0 && value.stats.skipped === 0 && failures.length === 0 && screenshots.length === 9 * engines.length;
+const complete = projects.join(",") === "chromium,firefox,webkit" && [...ran].sort().join(",") === engines.join(",") && value.stats.expected >= 96 && value.stats.unexpected === 0 && value.stats.flaky === 0 && value.stats.skipped === 0 && failures.length === 0 && screenshots.length === 9 * engines.length;
 const report = { schema: "weather.web-browser-fixtures/v1", result: exitCode === 0 && complete ? "passed" : "failed", engine_projects: engines, stats: value.stats, failures, screenshots, synthetic_only: true };
 const json = JSON.stringify(report);
 if (Buffer.byteLength(json) > 60_000) throw new Error("Browser evidence exceeds Argo parameter budget");

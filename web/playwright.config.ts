@@ -28,7 +28,8 @@ export default defineConfig({
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     // Without a graphics card Mesa draws for WebKit on the processor, by default with a thread for every processor of the
     // machine. One thread draws as fast for less than half of the work. The device has two pixels for a CSS pixel in
-    // both directions; with one, as in the other engines, a quarter is left to draw. No test looks at a pixel.
+    // both directions; with one, as in the other engines, the job needs 250 MiB less memory. The tests that can see a
+    // difference still get two (plotTest in e2e/public.spec.ts).
     { name: "webkit", timeout: 45_000, use: { ...devices["Desktop Safari"], deviceScaleFactor: 1, launchOptions: { env: { ...process.env, LP_NUM_THREADS: "1" } } } },
     { name: "firefox", timeout: 45_000, use: { ...devices["Desktop Firefox"] } },
   ],
