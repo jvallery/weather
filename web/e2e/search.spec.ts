@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { test, expect, type Page, type Request } from "@playwright/test";
-import { violations } from "./axe";
+import { networkIdle, violations } from "./page";
 import { ports } from "./ports.mjs";
 // Search (#27) against the fixture API's POST /api/v1/search (see e2e/fixture-api.mjs).
 const BASE = "from=2026-10-25&to=2026-10-31&units=us";
@@ -33,7 +33,7 @@ for (const width of [320, 768, 1440]) for (const [state, setup, query] of [
 
 test("request log: none on load or while typing, exactly one POST per submit, no prefetch, no retry, no cache", async ({ page }) => {
   const log = searchLog(page);
-  await page.goto("/search/"); await page.waitForLoadState("networkidle");
+  await page.goto("/search/"); await networkIdle(page);
   await textField(page).pressSequentially("rain over the ridge", { delay: 20 });
   await page.getByRole("button", { name: "Add measured filter" }).click();
   await page.getByLabel(/^Value/).fill("0.1");

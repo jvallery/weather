@@ -26,9 +26,10 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${ports().ingress}`, trace: "off" },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    // CI has no graphics card, so Mesa draws for WebKit on the processor, by default with a thread for every processor
-    // of the machine. One thread draws as fast for less than half of the work.
-    { name: "webkit", timeout: 45_000, use: { ...devices["Desktop Safari"], launchOptions: { env: { ...process.env, LP_NUM_THREADS: "1" } } } },
+    // Without a graphics card Mesa draws for WebKit on the processor, by default with a thread for every processor of the
+    // machine. One thread draws as fast for less than half of the work. The device has two pixels for a CSS pixel in
+    // both directions; with one, as in the other engines, a quarter is left to draw. No test looks at a pixel.
+    { name: "webkit", timeout: 45_000, use: { ...devices["Desktop Safari"], deviceScaleFactor: 1, launchOptions: { env: { ...process.env, LP_NUM_THREADS: "1" } } } },
     { name: "firefox", timeout: 45_000, use: { ...devices["Desktop Firefox"] } },
   ],
   webServer: Array.from({ length: WORKERS }, (_, worker) => servers(worker)).flat(),

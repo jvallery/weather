@@ -7,7 +7,7 @@ export WEATHER_CI_TOOLS="${WEATHER_CI_TOOLS:-/tmp/weather-ci-tools}"
 # The CI image has uv, Node and pnpm. Fetch one only while the image and these versions differ, as in a pull
 # request that raises a version.
 missing=()
-[[ "$(uv --version 2>/dev/null)" == "uv 0.13.5"* ]] || missing+=(uv)
+[[ "$(uv --version 2>/dev/null) " == "uv 0.13.5 "* ]] || missing+=(uv)
 [[ "$(node --version 2>/dev/null)" == v24.22.3 ]] || missing+=(node)
 if (( ${#missing[@]} )); then python3 scripts/bootstrap_ci.py "${missing[@]}"; fi
 export PATH="$WEATHER_CI_TOOLS/bin:$WEATHER_CI_TOOLS:$WEATHER_CI_TOOLS/node-v24.22.3-linux-x64/bin:$PATH"

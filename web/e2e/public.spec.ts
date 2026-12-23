@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { test, expect, type APIResponse, type Page } from "@playwright/test";
-import { violations } from "./axe";
+import { networkIdle, violations } from "./page";
 import { ports } from "./ports.mjs";
 // The checks for private upstreams look for the port of any worker's API: 4174, 4184 and so on.
 const ORIGIN = `http://localhost:${ports().ingress}`, API = `http://localhost:${ports().api}`, METRICS = `http://localhost:${ports().metrics}/metrics`;
@@ -16,7 +16,7 @@ for (const width of [320, 768, 1440]) for (const path of paths) {
     expect(response?.ok()).toBe(true);
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     // Measure the unmodified application before axe mutates the document.
     expect(await response?.text()).not.toMatch(/\sstyle\s*=/i);
     // WebKit 27.2 creates one forbidden inline style inside each native select's
@@ -40,7 +40,7 @@ test("axe control: a button without a name and pale text are violations", async 
 });
 test("almanac: empty history passes axe, and every product has a text alternative", async ({ page, request }) => {
   await request.post(`${API}/__control`, { data: { almanacEmpty: true } });
-  await page.goto("/weather/almanac/"); await page.waitForLoadState("networkidle");
+  await page.goto("/weather/almanac/"); await networkIdle(page);
   await expect(page.getByText(/No station history yet/).first()).toBeVisible();
   expect(await violations(page)).toEqual([]);
   await request.post(`${API}/__control`, { data: {} });
