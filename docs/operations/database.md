@@ -422,8 +422,10 @@ Application processes read `username`, `password` and `ca.crt` from
 `/var/run/weather-db` (override the directory with
 `DATABASE_CREDENTIAL_DIRECTORY`). Basic-auth Secrets are `weather-pg-<role>`;
 the CA comes from CNPG's `weather-pg-ca`. The engine verifies both the CA and
-hostname for `weather-pg-rw:5432`, database `weather`. Never log an engine URL,
-Secret, environment dump or raw database exception.
+hostname for `weather-pg-rw:5432`, database `weather`. CNPG renews the CA every
+90 days, seven days before it ends, and the mounted file follows. The engine reads
+`ca.crt` again for each new connection, so no service needs a restart. Never log
+an engine URL, Secret, environment dump or raw database exception.
 
 `weather.db.connection.wait_for_database` retries the first connection for up
 to 60 seconds with backoff, because kube-router programs a new pod's
