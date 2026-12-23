@@ -47,8 +47,10 @@ jobs:
         deploy/k8s/preview/*.yaml deploy/k8s/receiver/*.yaml deploy/k8s/restore-drill/*.yaml
         deploy/k8s/scheduler/*.yaml deploy/k8s/search/*.yaml
         deploy/k8s/database/kustomization.yaml deploy/k8s/database/*-*.yaml
-      # The default list plus version-register.json, which records installed versions and which no test reads.
-      metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
+      # The default list plus version-register.json, which records installed versions and which no test reads, and
+      # without .gitleaks.toml. That file counts as code: only app/tests/test_secret_scan_config.py notices a path
+      # exception in it; the scan itself just stops looking there and passes.
+      metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
       runner: weather-ci-aggregate
 
   # The same question for the browser engines alone. They test the web app against the fixed API and ingress in
