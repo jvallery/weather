@@ -87,18 +87,18 @@
     {
       "component": "nodejs",
       "kind": "runtime",
-      "notes": "Runtime stage 24.22.3; the Dockerfile.web build stage uses 24.22.1-trixie-slim (sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a) and Dockerfile.ci the same 24.22.1-trixie-slim, the exact engines pin. Trixie bases since weather#289.",
+      "notes": "One release for both stages of Dockerfile.web, for Dockerfile.ci and for the exact engines pin. Trixie bases since weather#289.",
       "installed": {
         "version": "24.22.3-trixie-slim",
         "digest": "sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0",
         "image": "registry.vallery.net/jvallery/weather-node-base",
-        "source": "mirrors.txt (weather-node-base); Dockerfile.web runtime stage; web/package.json engines 24.22.1 (build stage)",
-        "read_at": "2026-11-18"
+        "source": "mirrors.txt (weather-node-base); Dockerfile.web; Dockerfile.ci; web/package.json engines 24.22.3",
+        "read_at": "2026-12-23"
       },
       "upstream": {
         "project": "https://nodejs.org/en/about/previous-releases",
-        "latest": "24.22.3 on 24; 26.13.1 newest",
-        "checked": "2026-11-18"
+        "latest": "24.24.0 on 24; 26.15.1 newest",
+        "checked": "2026-12-23"
       },
       "support": {
         "until": "2028-04-30",

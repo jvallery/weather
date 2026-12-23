@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Tooling image only: the exact same PostgreSQL/pgvector bytes as weather-pg (CNPG 16.16-standard-trixie, linux/amd64 child 29d173bc;
-# node 24.22.1-trixie-slim (web/package.json engines pin, engine-strict); ffmpeg from the live zlib-fixed weather-app d3bcb246; 2026-11-20).
+# node 24.22.3-trixie-slim (web/package.json engines pin); ffmpeg from the live zlib-fixed weather-app d3bcb246; 2026-11-20).
 # The apt step upgrades the base image's Debian packages from the snapshot (trixie-security included) so security
 # fixes land (perl 5.40.1-6+deb13u1, libbrotli1 1.1.0-2+deb13u1; the 20261118 snapshot brings openexr 3.2.12-1~deb13u2,
 # published 2026-11-17, for CVE-2026-42216 and CVE-2026-42217, weather#293; the 20261201 snapshot brings krb5 1.21.3-5+deb13u2
@@ -10,7 +10,7 @@
 # dependencies install, weather#416, and the build fails below it; the 20261221T120000Z snapshot brings the fixed GStreamer
 # plugin and shadow packages, and the build fails below them). PostgreSQL comes from PGDG, whose source is dropped.
 # git: estate-ci quota-fit.py runs in this image and renders its N-1 baseline from the merge commit's first parent.
-FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
+FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
 
 FROM registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql@sha256:29d173bc84f5522171f6254b41b8c11d33e218ac073daec7c0d93694b01bbb02
@@ -38,12 +38,12 @@ RUN mkdir -p /usr/share/doc/weather-ci \
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/LICENSE /usr/share/doc/weather-ci/node-LICENSE
 COPY --from=media_tools /opt/ffmpeg /opt/ffmpeg
-# node 24.22.1 (and every 24.x through 24.22.3) bundles npm 11.19.1, whose own node_modules carry undici 6.28.0 and
+# node 24.22.3 bundles npm 11.19.1, whose own node_modules carry undici 6.28.0 and
 # brace-expansion 5.0.9 (fixable HIGH findings). npm 11.21.3, fetched by exact tarball and verified by sha256 (registry
 # sha512 integrity re-checked when the pin was set, 2026-11-21), installs pnpm and is then removed: every npm release
 # bundles a node-tar 7 with fixable HIGH findings, and the jobs call only pnpm. (scripts/bootstrap-ci.sh uses the npm of
 # the Node archive it downloads.) pnpm carries the same node-tar for its vendored node-gyp, which nothing here runs, so
-# both go too; the build fails if any copy of node-tar is left. node itself stays at the engine-strict 24.22.1.
+# both go too; the build fails if any copy of node-tar is left.
 RUN curl --fail --location https://registry.npmjs.org/npm/-/npm-11.21.3.tgz -o /tmp/npm.tgz \
  && echo 'ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514  /tmp/npm.tgz' | sha256sum -c - \
  && mkdir -p /tmp/npm \

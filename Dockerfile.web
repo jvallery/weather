@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # The commissioned predecessor is immutable; refresh this pin for each web promotion.
-FROM registry.vallery.net/jvallery/weather-web@sha256:2e67461436b7ab30b5d7b1b7b9d4635f21e45a8567c6a4b346c33150537218fb AS previous
-FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS build
+FROM registry.vallery.net/jvallery/weather-web@sha256:d0f317c6597e767e27de2f4424b5e1e5ec73eaeb95579d8a363e80f738b14193 AS previous
+FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS build
 RUN npm install --global pnpm@12.15.0
 WORKDIR /app
 COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
@@ -50,7 +50,7 @@ RUN for pkg in login.defs passwd; do \
       echo "$pkg $version"; \
       dpkg --compare-versions "$version" ge '1:4.17.5-0+deb13u1' || exit 1; \
     done
-# Runtime base 24.22.3 carries apt 2.6.2; the build stage stays on 24.22.1, the exact engines pin (engine-strict).
+# Both stages start from Node 24.22.3, the exact engines pin of web/package.json.
 # The runtime starts node directly; the base image's bundled npm (undici, brace-expansion) carried fixable Highs (#213).
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER 10001:10001

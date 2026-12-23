@@ -1,6 +1,6 @@
 # Public web application
 
-The Weather Node server uses React Router 8.5.0 SSR and an explicit Express entrypoint. Every public
+The Weather Node server uses React Router SSR and an explicit Express entrypoint. Every public
 page is readable without JavaScript; enhanced navigation, current-condition polling, chart interaction
 and quality selection use the locally bundled client code. There is no PWA, external asset fetch or
 persistent browser cache for weather data.

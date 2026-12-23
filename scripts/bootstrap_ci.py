@@ -47,12 +47,12 @@ if not hasattr(tarfile, "data_filter"):
     ).strip()
     os.execv(interpreter, [interpreter, str(Path(__file__).resolve())])
 
-if not (root / "node-v24.22.1-linux-x64/bin/node").exists():
+if not (root / "node-v24.22.3-linux-x64/bin/node").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
-                "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz",
-                "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+                "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
+                "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
             )
         )
     )

@@ -1,6 +1,6 @@
 # Development and checks
 
-Toolchains: CPython 3.14.9, uv 0.13.5, Node 24.22.1, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
+Toolchains: CPython 3.14.9, uv 0.13.5, Node 24.22.3, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
 Install these versions. Run `uv sync --frozen`, then
 `cd web && pnpm install --frozen-lockfile --ignore-scripts`.
 
@@ -49,6 +49,3 @@ The inventory generator restricts this exception to that exact release.
 
 The image scan writes `artifacts/sbom-app.json` or `artifacts/sbom-web.json` and its SHA-256 sidecar.
 The SBOM stays with that GitHub Actions run's artifacts; there is no separate scan workflow.
-
-The Python 3.14.9 and Node 24.22.1 runtime bases are mirrored from `mirrors.txt` and pinned by
-digest in the Dockerfiles.
