@@ -135,7 +135,7 @@ wx_pg_ci="$(postgres --version | sed -nE 's/^postgres [(]PostgreSQL[)] ([0-9]+[.
   exit 2
 }
 export WEATHER_CI_PG_VERSION_NUM="$((${wx_pg_prod%%.*} * 10000 + ${wx_pg_prod#*.}))"
-# The download of Garage takes longer than all that follows up to the wait.
+# Garage is downloaded while the database is made.
 python3 scripts/bootstrap_ci.py garage &
 wx_garage_download=$!
 initdb -D "$wx_pg_root/data" --username=postgres --auth-local=trust --auth-host=reject \
