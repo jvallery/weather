@@ -139,16 +139,21 @@ A repair that preserves both fields needs a restart for the worker to notice it.
 The pipeline used to read the mezzanine twice: a separate hash pass, then the encode. That doubled
 the largest read of the day (a daytime segment is tens of GB, and the three cameras reach their dusk
 boundary within minutes of each other). The single read keeps the same pacing:
-`WEATHER_PIPELINE_VERIFY_READ_MIBPS` (16 MiB/s per camera, so the three read about 50 MB/s together).
-A pipe holds only kilobytes, so the read cannot run ahead of the encoder, and the encode reads at
-about the cap anyway, so the cap seldom waits; it stays as an upper bound so that a faster encode (a
-lighter segment, a faster node) never reads at the 50 to 76 MB/s an unpaced read once reached, which
-slowed other writers on the same storage. Before each block the rate is raised just enough to finish
-the remaining bytes by `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` (45) after the segment boundary, and
-the read runs unpaced once that budget is spent (a finalize that starts late, after a restart or a
-weather-source outage). The encode used to start only after the paced check ended; now it runs
-during the read, so it ends no later than before and the two-hour publication deadline is no
-tighter. `weather_pipeline_verify_read_bytes_total` and
+`WEATHER_PIPELINE_VERIFY_READ_MIBPS`. A pipe holds only kilobytes, so the read cannot run ahead of
+the encoder. An unpaced read once reached 50 to 76 MB/s per camera, which slowed other writers on
+the same storage. Before each block the rate is raised just enough to finish the remaining bytes by
+`WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` after the segment boundary, and the read runs unpaced once
+that budget is spent (a finalize that starts late, after a restart or a weather-source outage).
+
+The Deployments set 8 MiB/s and 75 minutes; the defaults are 16 MiB/s and 45 minutes. The pipelines
+have no CPU limit (#434), so the encoder reads as fast as the cap allows: at 16 MiB/s the three
+cameras read 53 MB/s together in the half hour after dusk (2026-12-22), against 45 to 48 MB/s on
+most evenings with the former limit of 4 cores. At 8 MiB/s a winter day segment of 24 to 28 GiB
+takes 50 to 60 minutes. The largest one (46 GiB) needs about 11.5 MiB/s to meet the budget. Together
+the three read about 29 MB/s, and the last film is ready about 80 minutes after the boundary.
+
+The encode runs during the read and ends a few minutes after it, inside the two-hour publication
+deadline. `weather_pipeline_verify_read_bytes_total` and
 `weather_pipeline_verify_paced_seconds_total` show the read's rate and how long it waited.
 
 Finalize is the pipeline's memory peak: the rendition FFmpeg (about 2.6 GiB, mostly the three
@@ -291,8 +296,8 @@ before changing the renderer or removing any previously committed blocks.
 | `WEATHER_IMAGE_DIGEST` | `unpinned` | Recorded in every RenderResult; deployed value is the `weather-app` pin, copied by a kustomize replacement (weather#223) |
 | `WEATHER_FFMPEG` | `ffmpeg` on PATH | Tests only |
 | `WEATHER_PREVIEW_SKEW_SECONDS` | 30 | Preview skew margin, 30–600 ([clock offset](media.md#clock-offset)) |
-| `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 16 | Read rate of finalize's single mezzanine read (hashed as it is encoded), 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
-| `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 | Minutes after the segment boundary by which the paced read must finish, 10–90; the rate rises to meet it |
+| `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 16 (deployed: 8) | Read rate of finalize's single mezzanine read (hashed as it is encoded), 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
+| `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 (deployed: 75) | Minutes after the segment boundary by which the paced read must finish, 10–90; the rate rises to meet it |
 | `WEATHER_CLEANUP_*` | dry run | Staging cleanup; see [media operations](media.md#staging-cleanup-and-pressure) |
 
 Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer` and
