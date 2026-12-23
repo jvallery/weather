@@ -43,11 +43,14 @@ trap 'wx_exit_status=$?; cleanup || wx_exit_status=1; exit "$wx_exit_status"' EX
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$wx_pg_root/socket"
+# This database is deleted at the end, so nothing waits until it has reached the disk (--no-sync, fsync,
+# synchronous_commit, full_page_writes). That changes only what is left after the server or its machine crashes,
+# and no test makes them crash. Never copy these settings to a database that is kept.
 initdb -D "$wx_pg_root/data" --username=postgres --auth-local=trust --auth-host=reject \
-  --encoding=UTF8 --no-locale >/dev/null
+  --encoding=UTF8 --no-locale --no-sync >/dev/null
 wx_pg_started=1
 pg_ctl -D "$wx_pg_root/data" -l "$wx_pg_root/server.log" -w -t 30 \
-  -o "-k $wx_pg_root/socket -c listen_addresses='' -c max_connections=30 -c shared_buffers=64MB -c weather.integration_test=on" start >/dev/null
+  -o "-k $wx_pg_root/socket -c listen_addresses='' -c max_connections=30 -c shared_buffers=64MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c weather.integration_test=on" start >/dev/null
 createdb -h "$wx_pg_root/socket" -U postgres weather_ci
 psql -h "$wx_pg_root/socket" -U postgres -d weather_ci -v ON_ERROR_STOP=1 -q <<'SQL'
 CREATE ROLE weather_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
@@ -142,8 +145,7 @@ case "${WEATHER_CI_INTEGRATION_SHARD:-}" in
   *) echo "Unknown WEATHER_CI_INTEGRATION_SHARD: ${WEATHER_CI_INTEGRATION_SHARD}" >&2; exit 2 ;;
 esac
 # Confirm terminal test success before removing all disposable server state.
-# A loaded runner can take longer than 20 s to finish a fast shutdown; fall back to immediate.
-pg_ctl -D "$wx_pg_root/data" -m fast -w -t 60 stop >/dev/null \
-  || pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 20 stop >/dev/null
+# An immediate stop leaves out the final checkpoint, which only a kept database needs.
+pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 60 stop >/dev/null
 wx_pg_started=0
 echo "PostgreSQL $wx_pg_ci / pgvector $wx_vector / Garage integration completed; disposable servers stopped"

@@ -28,12 +28,14 @@ jobs:
 
   # Path classes of a pull request (vendored estate-ci changes, context
   # "changes / classify"). When every changed path is Markdown, deployment YAML or
-  # CI metadata (code == 'false'), integration and the browser engines are skipped,
+  # CI metadata (code == 'false'), integration and the browser engines do not start,
   # and unit runs only the test files that read deploy/ (scripts/ci.sh
-  # unit-manifests); with no YAML change it is skipped too. A skipped check runs
-  # no command and succeeds with a notice, so the required checks pass. Skips happen only on an
-  # explicit 'false', so a classifier that fails runs every suite. workflow-lint,
-  # manifests and lint-typecheck-supply-chain (gitleaks) always run.
+  # unit-manifests); with no YAML change it does not start either. The shards are not
+  # required contexts: their condition is the caller's if:, so a shard that is left out takes
+  # no runner. A required context has to report, so `browser` uses skip: instead, which runs no
+  # command and succeeds with a notice. Only an explicit 'false' leaves a suite out, so a
+  # classifier that fails runs every suite. workflow-lint, manifests and
+  # lint-typecheck-supply-chain (gitleaks) always run.
   changes:
     uses: ./.github/workflows/estate-changes.yml
     with:
@@ -45,8 +47,21 @@ jobs:
         deploy/k8s/preview/*.yaml deploy/k8s/receiver/*.yaml deploy/k8s/restore-drill/*.yaml
         deploy/k8s/scheduler/*.yaml deploy/k8s/search/*.yaml
         deploy/k8s/database/kustomization.yaml deploy/k8s/database/*-*.yaml
-      # The default list plus version-register.json, which records installed versions and which no test reads.
-      metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
+      # The default list plus version-register.json, which records installed versions and which no test reads, and
+      # without .gitleaks.toml. That file counts as code: only app/tests/test_secret_scan_config.py notices a path
+      # exception in it; the scan itself just stops looking there and passes.
+      metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
+      runner: weather-ci-aggregate
+
+  # The same question for the browser engines alone. They test the web app against the fixed API and ingress in
+  # web/e2e, so app/ and deploy/ reach them only through files in web/ that the lint and unit checks keep in step
+  # (web/app/generated, web/e2e/fixture-ingress.json). A change to these two directories, documents and CI
+  # metadata starts no engine. Add only what no browser test reads: every other path, a new directory included,
+  # starts all three.
+  browser-changes:
+    uses: ./.github/workflows/estate-changes.yml
+    with:
+      manifests: app/** deploy/** version-register.json
       runner: weather-ci-aggregate
 
   # The former single `application` (~26 min) and `browser`
@@ -65,18 +80,17 @@ jobs:
 
   application-unit:
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !(needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: unit
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh ${{ needs.changes.outputs.code == 'false' && 'unit-manifests' || 'unit' }}
       timeout-minutes: 45
-      skip: ${{ needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false' }}
 
   application-integration:
     needs: [changes]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +101,6 @@ jobs:
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_CI_INTEGRATION_SHARD=${{ matrix.shard }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh integration
       timeout-minutes: 45
-      skip: ${{ needs.changes.outputs.code == 'false' }}
 
   application:
     needs: [changes, application-checks, application-unit, application-integration]
@@ -100,8 +113,8 @@ jobs:
       timeout-minutes: 5
 
   browser-engine:
-    needs: [changes]
-    if: ${{ !cancelled() }}
+    needs: [browser-changes]
+    if: ${{ !cancelled() && needs.browser-changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,10 +125,9 @@ jobs:
       in-job-image: true
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_BROWSER_PROJECT=${{ matrix.engine }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh browser
       timeout-minutes: 30
-      skip: ${{ needs.changes.outputs.code == 'false' }}
 
   browser:
-    needs: [changes, browser-engine]
+    needs: [browser-changes, browser-engine]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
@@ -123,7 +135,7 @@ jobs:
       runner: weather-ci-aggregate
       run: bash scripts/ci-require-success.sh browser-engines=${{ needs.browser-engine.result }}
       timeout-minutes: 5
-      skip: ${{ needs.changes.outputs.code == 'false' }}
+      skip: ${{ needs.browser-changes.outputs.code == 'false' }}
 
   manifests:
     uses: ./.github/workflows/estate-checks.yml
