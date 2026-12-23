@@ -54,7 +54,7 @@ def account() -> None:
     for directory in Path("/proc").glob("[0-9]*"):
         try:
             stat = (directory / "stat").read_text().rsplit(")", 1)[1].split()
-            command = (directory / "cmdline").read_bytes().replace(b"\0", b" ").decode()[:400]
+            command = (directory / "cmdline").read_bytes().replace(b"\0", b" ").decode()[:4000]
         except OSError, IndexError:
             continue
         own, children = (int(stat[11]) + int(stat[12])) / 100, (int(stat[13]) + int(stat[14])) / 100
@@ -64,7 +64,7 @@ def account() -> None:
 start = time.monotonic()
 before = table("cpu.stat")
 child = subprocess.Popen(sys.argv[1:])
-most, at, seen = 0, 0.0, []
+most, at, seen, detail = 0, 0.0, [], {}
 while True:
     try:
         code = child.wait(1)
@@ -87,6 +87,7 @@ while True:
             ]
         if anon > most * 1.02:
             most, at, seen = anon, time.monotonic() - start, processes()
+            detail = {k: v >> 20 for k, v in now.items() if v >> 20 >= 8 and not k.startswith(("pg", "work", "thp"))}
 after = table("cpu.stat")
 memory = table("memory.stat")
 print(f"MEASURE command {time.monotonic() - start:.0f} s")
@@ -96,6 +97,7 @@ print(f"system {after['system_usec'] / 1e6:.0f}", end=" ")
 print(f"throttled {after.get('throttled_usec', 0) / 1e6:.0f} s in {after.get('nr_throttled', 0)}")
 peak = int((GROUP / "memory.peak").read_text()) >> 20
 print(f"MEASURE memory.peak {peak} MiB, most anon {most >> 20} MiB after {at:.0f} s")
+print("MEASURE detail at the peak", detail)
 print("MEASURE now", {k: v >> 20 for k, v in memory.items() if k in {"anon", "file", "shmem"}})
 print(
     "MEASURE seconds:anon/file/kernel/cpu",

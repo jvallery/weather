@@ -135,7 +135,9 @@ wx_pg_ci="$(postgres --version | sed -nE 's/^postgres [(]PostgreSQL[)] ([0-9]+[.
   exit 2
 }
 export WEATHER_CI_PG_VERSION_NUM="$((${wx_pg_prod%%.*} * 10000 + ${wx_pg_prod#*.}))"
-command -v garage >/dev/null || { echo 'Integration requires the bootstrapped Garage binary' >&2; exit 2; }
+# The download of Garage takes longer than all that follows up to the wait.
+python3 scripts/bootstrap_ci.py garage &
+wx_garage_download=$!
 initdb -D "$wx_pg_root/data" --username=postgres --auth-local=trust --auth-host=reject \
   --encoding=UTF8 --no-locale --no-sync >/dev/null
 start_postgres
@@ -171,6 +173,8 @@ uv run --frozen python - <<'PY'
 from weather.timemodel.site import IANA_VERSION, TZDATA_VERSION
 print(f'Python timezone package: tzdata {TZDATA_VERSION}, IANA {IANA_VERSION}')
 PY
+wait "$wx_garage_download"
+command -v garage >/dev/null || { echo 'Integration requires the bootstrapped Garage binary' >&2; exit 2; }
 # CI may split the suite across parallel jobs, each with its own disposable servers.
 # "heavy" is the two longest files; "rest" is every other integration test and the migrations,
 # so the two shards together are always the whole suite. Unset runs everything.

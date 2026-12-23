@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export WEATHER_CI_TOOLS="${WEATHER_CI_TOOLS:-/tmp/weather-ci-tools}"
 # The CI image has uv, Node and pnpm. Fetch one only while the image and these versions differ, as in a pull
-# request that raises a version.
+# request that raises a version. The npm that installs another pnpm comes with the Node archive; the image has none.
 missing=()
 [[ "$(uv --version 2>/dev/null) " == "uv 0.13.5 "* ]] || missing+=(uv)
-[[ "$(node --version 2>/dev/null)" == v24.22.3 ]] || missing+=(node)
+[[ "$(node --version 2>/dev/null) $(pnpm --version 2>/dev/null)" == "v24.22.3 12.15.0" ]] || missing+=(node)
 if (( ${#missing[@]} )); then python3 scripts/bootstrap_ci.py "${missing[@]}"; fi
 export PATH="$WEATHER_CI_TOOLS/bin:$WEATHER_CI_TOOLS:$WEATHER_CI_TOOLS/node-v24.22.3-linux-x64/bin:$PATH"
 if [[ "$(pnpm --version 2>/dev/null)" != 12.15.0 ]]; then

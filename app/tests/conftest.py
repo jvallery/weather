@@ -16,6 +16,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        text = "mark.integration"
+        if item.get_closest_marker("integration") and text not in item.path.read_text():
+            raise pytest.UsageError(
+                f"{item.nodeid}: scripts/ci_integration.sh takes the files that contain {text!r}"
+            )
+
+
 def pytest_runtestloop(session: pytest.Session) -> bool | None:
     """With --queue, run the next test that no other process has taken until none is left, so the
     processes end together however long each test takes, and together they run every test once."""

@@ -56,7 +56,8 @@ while (( $# )); do
       for number in 1 2; do
         checks+=("COVERAGE_FILE=$shared/unit.$number $pytest --queue $shared/queue ${slow[*]}")
       done
-      checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && pnpm test')
+      # scripts/web-browser.sh says what the option for Node does.
+      checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && NODE_OPTIONS=--max-semi-space-size=1 pnpm test')
       result=0
       run_checks || result=$?
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage combine --quiet
@@ -76,7 +77,6 @@ while (( $# )); do
       ;;
     integration)
       [[ "${WEATHER_CI_IN_CLUSTER:-}" == "1" ]] || { echo 'Integration requires in-cluster CI' >&2; exit 2; }
-      fetch garage
       bash scripts/ci_integration.sh
       ;;
     browser)
