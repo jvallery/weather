@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """weather#351: both restore drills start behind the policy-ready gate; no cluster is contacted."""
 
+import ipaddress
 import socket
 import subprocess
 import sys
@@ -85,7 +86,8 @@ class PolicyReadyScriptTests(unittest.TestCase):
         self.assertIn("failing closed", result.stdout)
 
     def test_refuses_a_lan_address(self):
-        result = run(self.script, "192.168.255.254", 9, "5")
+        lan = str(ipaddress.ip_network("192.168.0.0/16")[-2])
+        result = run(self.script, lan, 9, "5")
         self.assertEqual(result.returncode, 1)
         self.assertIn("not an in-cluster address", result.stdout)
 

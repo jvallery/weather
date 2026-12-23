@@ -1,6 +1,6 @@
-# cortex.vallery.net resolves to the traefik-apps VIP. Depending on where kube-router
-# evaluates the translated connection it sees the VIP or a traefik pod, so admit both
-# (the open-webui-boundary pattern). Nothing else leaves the namespace from the api.
+# cortex.vallery.net resolves to the ingress load balancer. kube-proxy translates that address
+# to a traefik pod before the policy is evaluated, so the pod is the only peer to admit.
+# Nothing else leaves the namespace from the api.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -30,12 +30,6 @@ spec:
       port: 53
     - protocol: TCP
       port: 53
-  - to:
-    - ipBlock:
-        cidr: 192.168.7.10/32
-    ports:
-    - protocol: TCP
-      port: 443
   - to:
     - namespaceSelector:
         matchLabels:

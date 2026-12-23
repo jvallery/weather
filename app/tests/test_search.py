@@ -853,7 +853,7 @@ def test_cortex_key_is_read_only_in_the_api_and_search_has_per_client_edge_limit
     assert policy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "api"
     assert policy["spec"]["policyTypes"] == ["Egress"]
     ports = {p["port"] for rule in policy["spec"]["egress"] for p in rule["ports"]}
-    assert ports == {53, 443, 8443}
+    assert ports == {53, 8443}
     ingress = list(yaml.safe_load_all((search / "ingress.yaml").read_text()))
     middlewares = {m["metadata"]["name"]: m["spec"] for m in ingress if m["kind"] == "Middleware"}
     for spec in middlewares.values():
