@@ -13,7 +13,7 @@
 FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
 
-FROM registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql@sha256:29d173bc84f5522171f6254b41b8c11d33e218ac073daec7c0d93694b01bbb02
+FROM registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql@sha256:710cad96fcad1be7e3906d4a151a253b6ffe11ec987171067ec8699351b8fb75
 USER 0
 RUN mkdir -p /usr/share/doc/weather-ci \
  && dpkg-query -W -f='${Package} ${Version}\n' tzdata > /usr/share/doc/weather-ci/production-tzdata.txt \
