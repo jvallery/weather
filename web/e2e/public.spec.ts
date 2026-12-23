@@ -462,6 +462,8 @@ test("linked playback: play moves the cursor; chart, keogram and event selection
   await over.click({ position: { x: box.width * 0.4, y: box.height / 2 } });
   await expect.poll(async () => (await linked(page)).utc).not.toBe(before.utc);
   await expect.poll(async () => { const state = await linked(page); return Math.abs(state.time - (state.frame + 0.5) / 60) <= 1 / 60; }).toBe(true);
+  // Until a seek has ended, WebKit reports the time that was asked for; then its own, rounded to nanoseconds.
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.seeking)).toBe(false);
   const chart = await linked(page); agree(chart, "2026-10-31T12:30:00Z");
   expect(Math.abs(Date.parse(chart.utc) - (Date.parse("2026-10-31T12:30:00Z") + 0.4 * 45_000_000))).toBeLessThan(45_000_000 / box.width * 2);
   // No seek-feedback loop: a paused, seeked player and the cursor stay put.

@@ -44,3 +44,61 @@ def decode_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from weather.pipeline import render
 
     monkeypatch.setattr(render, "decode_jpeg", functools.cache(render.decode_jpeg))
+
+
+# TEMPORARY MEASURING BELOW
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    import sys
+    import time
+
+    from weather.pipeline import ffmpeg
+
+    spent: dict[str, list[float]] = {}
+    config.stash[SPENT] = spent
+    real = ffmpeg.subprocess
+
+    class Module:
+        def __getattr__(self, name: str) -> object:
+            return getattr(real, name)
+
+        def run(self, *args: object, **kwargs: object) -> object:
+            started = time.monotonic()
+            try:
+                return real.run(*args, **kwargs)
+            finally:
+                row = spent.setdefault(sys._getframe(1).f_code.co_name, [0, 0])
+                row[0] += 1
+                row[1] += time.monotonic() - started
+
+        def Popen(self, *args: object, **kwargs: object) -> object:
+            row = spent.setdefault("popen " + sys._getframe(1).f_code.co_qualname, [0, 0])
+            row[0] += 1
+            return real.Popen(*args, **kwargs)
+
+    ffmpeg.subprocess = Module()
+
+
+SPENT = pytest.StashKey[dict[str, list[float]]]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> object:
+    import resource
+    import time
+
+    spent = item.config.stash[SPENT]
+    spent.clear()
+    started = time.monotonic()
+    own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    try:
+        return (yield)
+    finally:
+        own2, children2 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu = own2.ru_utime + own2.ru_stime - own.ru_utime - own.ru_stime
+        sub = children2.ru_utime + children2.ru_stime - children.ru_utime - children.ru_stime
+        took = time.monotonic() - started
+        if took > 0.8:
+            parts = "; ".join(f"{k} {n:.0f}x {t:.1f}s" for k, (n, t) in spent.items())
+            print(f"\nSPENT {took:5.1f} s cpu {cpu:5.1f} + {sub:5.1f} {item.name[:90]} | {parts}")

@@ -86,7 +86,7 @@ case "${1:-}" in
     WEATHER_CI_ADMIN_DATABASE_URL="$(wx_url postgres weather_ci)"
     export WEATHER_CI_DATABASE_URL WEATHER_CI_ADMIN_DATABASE_URL
     shift 3
-    uv run --frozen pytest --durations=0 --durations-min=0.05 -m integration "$@"
+    uv run --frozen pytest -s --durations=0 --durations-min=0.05 -m integration "$@"
     # Confirm terminal test success before removing all disposable server state.
     # An immediate stop leaves out the final checkpoint, which only a kept database needs.
     pg_ctl -D "$wx_pg_root/data" -m immediate -w -t 60 stop >/dev/null
