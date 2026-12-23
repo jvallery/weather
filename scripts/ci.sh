@@ -36,7 +36,8 @@ while (( $# )); do
       (cd web && pnpm typecheck)
       ;;
     unit)
-      uv run --frozen pytest -m 'not integration' \
+      uv run --frozen coverage debug sys | grep -iE 'core|version'
+      uv run --frozen pytest -m 'not integration' --durations=0 --durations-min=0.05 \
         --cov=weather.timemodel --cov-report=term-missing --cov-fail-under=95
       node --test scripts/retain-web-assets.test.mjs
       (cd web && pnpm test)

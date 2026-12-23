@@ -139,9 +139,9 @@ uv run --frozen python -m alembic check
 # two shards together are always the whole suite. Unset runs everything.
 wx_heavy=(app/tests/test_pipeline_integration.py app/tests/test_media_integration.py)
 case "${WEATHER_CI_INTEGRATION_SHARD:-}" in
-  '') uv run --frozen pytest -m integration ;;
-  heavy) uv run --frozen pytest -m integration "${wx_heavy[@]}" ;;
-  rest) uv run --frozen pytest -m integration "${wx_heavy[@]/#/--ignore=}" ;;
+  '') uv run --frozen pytest --durations=0 --durations-min=0.05 -m integration ;;
+  heavy) uv run --frozen pytest --durations=0 --durations-min=0.05 -m integration "${wx_heavy[@]}" ;;
+  rest) uv run --frozen pytest --durations=0 --durations-min=0.05 -m integration "${wx_heavy[@]/#/--ignore=}" ;;
   *) echo "Unknown WEATHER_CI_INTEGRATION_SHARD: ${WEATHER_CI_INTEGRATION_SHARD}" >&2; exit 2 ;;
 esac
 # Confirm terminal test success before removing all disposable server state.

@@ -21,4 +21,4 @@ fi
 npm install --global --prefix "$WEATHER_CI_TOOLS" pnpm@12.15.0 --ignore-scripts --no-audit --no-fund
 export PATH="$WEATHER_CI_TOOLS/bin:$PATH"
 uv sync --frozen
-exec "$@"
+exec python3 scripts/measure.py "$@"
