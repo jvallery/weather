@@ -10,7 +10,7 @@
 # dependencies install, weather#416, and the build fails below it; the 20261221T120000Z snapshot brings the fixed GStreamer
 # plugin and shadow packages, and the build fails below them). PostgreSQL comes from PGDG, whose source is dropped.
 # git: estate-ci quota-fit.py runs in this image and renders its N-1 baseline from the merge commit's first parent.
-FROM registry.vallery.net/jvallery/weather-node-base@sha256:89c5244bc22a9bc3287d89ebc7e49b9cb5bb84cd40e6175ac3421d5a9f68b95a AS node
+FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS node
 FROM registry.vallery.net/jvallery/weather-app@sha256:d3bcb24645e5f0ba49cb20cc7a3227f2706a77180c60c574ceb06c4197aa03ad AS media_tools
 
 FROM registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql@sha256:29d173bc84f5522171f6254b41b8c11d33e218ac073daec7c0d93694b01bbb02
