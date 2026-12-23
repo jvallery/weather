@@ -6,8 +6,9 @@ import os
 import ssl
 import time
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import URL, text
+from sqlalchemy import URL, event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 # kube-router programs a new pod's NetworkPolicy a few seconds after start, so the first
@@ -23,6 +24,10 @@ class DatabaseConfigurationError(ValueError):
 
 class DatabaseUnavailable(RuntimeError):
     pass
+
+
+def database_tls(directory: Path) -> ssl.SSLContext:
+    return ssl.create_default_context(cafile=str(directory / "ca.crt"))
 
 
 def create_database_engine(
@@ -56,7 +61,7 @@ def create_database_engine(
     try:
         username = (directory / "username").read_text().strip()
         password = (directory / "password").read_text().strip()
-        tls = ssl.create_default_context(cafile=str(directory / "ca.crt"))
+        tls = database_tls(directory)
     except (OSError, ValueError, ssl.SSLError):
         raise DatabaseConfigurationError(
             "Invalid database credential or CA files"
@@ -79,7 +84,7 @@ def create_database_engine(
         port=5432,
         database="weather",
     )
-    return create_async_engine(
+    engine = create_async_engine(
         url,
         echo=False,
         hide_parameters=True,
@@ -89,6 +94,14 @@ def create_database_engine(
         pool_pre_ping=True,
         connect_args={"ssl": tls, "server_settings": settings},
     )
+
+    # CNPG renews this CA every 90 days and the mounted file follows, but a context keeps the CA it
+    # was built with. Reading the file for each new connection saves every service a restart.
+    @event.listens_for(engine.sync_engine, "do_connect")
+    def read_ca(_dialect: Any, _record: Any, _args: Any, parameters: dict[str, Any]) -> None:
+        parameters["ssl"] = database_tls(directory)
+
+    return engine
 
 
 def attempt_seconds(deadline: float) -> float:
