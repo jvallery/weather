@@ -99,6 +99,12 @@ spec:
                 - matchExpressions:
                   - {key: agentfleet.vallery.net/control-plane, operator: NotIn, values: ['true']}
                   - {key: kubernetes.io/hostname, operator: NotIn, values: [vm-k3s-node8]}
+              # A run writes about 30 GB to the node's own disk: prefer a node that is labelled for that.
+              preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                preference:
+                  matchExpressions:
+                  - {key: storage.vallery.net/heavy-scratch, operator: In, values: ['true']}
           securityContext:
             runAsNonRoot: true
             fsGroup: 10001
