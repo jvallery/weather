@@ -9,10 +9,13 @@ Locally, run only `scripts/ci.sh lint typecheck unit` and the image-free supply-
 ARC runners through `.github/workflows/`, which set `WEATHER_CI_IN_CLUSTER=1`.
 The CI entrypoint is `WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh all`;
 it takes uv, Node, pnpm and Python from the CI image. Each mode fetches the other tools that it needs,
-checksum-verified, into disposable `/tmp` storage.
+checksum-verified, into disposable `/tmp` storage. To raise a tool, change its address and checksum in
+`scripts/bootstrap_ci.py`, or `pnpm_version` in `scripts/bootstrap-ci.sh`: the checks fetch that version until the
+image has it.
 
 Checks that do not need each other run side by side (`scripts/side_by_side.py`): each prints its output in one
-piece when it ends, all run to their end, and the last lines name those that failed.
+piece when it ends, all run to their end, and the last lines name those that failed. In CI, one that hangs is
+stopped before its job runs out of time.
 
 The Python production requirements are generated from the lock with
 `uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > requirements.lock`.

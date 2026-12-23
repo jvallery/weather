@@ -191,5 +191,6 @@ mkdir "$wx_pg_root/queue"
 for wx_number in 0 1 2; do
   wx_steps+=("bash scripts/ci_integration.sh tests $wx_pg_root/data $wx_number --queue $wx_pg_root/queue ${wx_files[*]}")
 done
-python3 scripts/side_by_side.py "${wx_steps[@]}"
+# 20 minutes for each; the job has 25 (ci.yml).
+python3 scripts/side_by_side.py 20 "${wx_steps[@]}"
 echo "PostgreSQL $wx_pg_ci / pgvector $wx_vector / Garage integration completed; disposable servers stopped"

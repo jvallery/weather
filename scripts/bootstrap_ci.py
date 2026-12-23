@@ -40,7 +40,7 @@ if "uv" in wanted and not (root / "uv").exists():
     member = next(x for x in archive.namelist() if x.endswith("/scripts/uv"))
     (root / "uv").write_bytes(archive.read(member))
     (root / "uv").chmod(0o755)
-if "node" in wanted and not (root / "node-v24.22.3-linux-x64/bin/node").exists():
+if "node" in wanted and not (root / "nodejs").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
@@ -50,6 +50,8 @@ if "node" in wanted and not (root / "node-v24.22.3-linux-x64/bin/node").exists()
         )
     )
     archive.extractall(root, filter="data")
+    # bootstrap-ci.sh has this directory in the PATH, so that only the address names the version.
+    next(root.glob("node-v*")).rename(root / "nodejs")
 if "gitleaks" in wanted and not (root / "gitleaks").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(

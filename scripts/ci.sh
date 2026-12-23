@@ -8,9 +8,9 @@ fetch() { [[ "${WEATHER_CI_IN_CLUSTER:-}" != "1" ]] || python3 scripts/bootstrap
 # lint, typecheck and supply-chain only collect their commands. They run side by side at the end,
 # so one run shows everything that fails.
 checks=()
-run_checks() {
+run_checks() { # the minutes that a command may take: fewer than its job has in ci.yml
   local code=0
-  if (( ${#checks[@]} )); then python3 scripts/side_by_side.py "${checks[@]}" || code=$?; fi
+  if (( ${#checks[@]} )); then python3 scripts/side_by_side.py "$1" "${checks[@]}" || code=$?; fi
   checks=()
   return "$code"
 }
@@ -44,7 +44,7 @@ while (( $# )); do
       checks+=('uv run --frozen mypy' 'cd web && pnpm typecheck')
       ;;
     unit)
-      run_checks
+      run_checks 12
       fetch gitleaks
       # Several processes share the files that take the longest (--queue), and one runs all others.
       # Each writes the coverage of its tests; the limit is for all of them together.
@@ -59,7 +59,7 @@ while (( $# )); do
       # scripts/web-browser.sh says what the option for Node does.
       checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && NODE_OPTIONS=--max-semi-space-size=1 pnpm test')
       result=0
-      run_checks || result=$?
+      run_checks 20 || result=$?
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage combine --quiet
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage report --show-missing --fail-under=95 || result=$?
       rm -rf "$shared"
@@ -86,9 +86,14 @@ while (( $# )); do
     supply-chain)
       fetch gitleaks
       checks+=('gitleaks dir --redact --no-banner --config .gitleaks.toml .')
+      # The jobs use uv and Node of the image, and none uses syft. So a change of the addresses and checksums, and the
+      # nightly run, which has no commit to compare with, fetch all tools here once.
+      if [[ "${WEATHER_CI_IN_CLUSTER:-}" == 1 ]] && ! git diff --quiet HEAD^ -- scripts/bootstrap_ci.py 2>/dev/null; then
+        checks+=("WEATHER_CI_TOOLS=$(mktemp -d) python3 scripts/bootstrap_ci.py uv node gitleaks syft garage")
+      fi
       if [[ "${1:-}" == "--license-manifest" ]]; then
         shift; fixture="$1"; shift
-        checks+=("uv run --frozen python scripts/license_inventory.py --manifest ${fixture@Q}")
+        checks+=("uv run --frozen python scripts/license_inventory.py --manifest $(printf '%q' "$fixture")")
       else
         checks+=('uv run --frozen python scripts/license_inventory.py')
       fi
@@ -111,4 +116,4 @@ while (( $# )); do
     *) echo "Unknown CI mode: $mode" >&2; exit 2 ;;
   esac
 done
-run_checks
+run_checks 12

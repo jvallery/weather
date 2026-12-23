@@ -28,7 +28,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def pytest_runtestloop(session: pytest.Session) -> bool | None:
     """With --queue, run the next test that no other process has taken until none is left, so the
     processes end together however long each test takes, and together they run every test once."""
-    queue = session.config.getoption("--queue")
+    queue = session.config.getoption("--queue", None)
     if queue is None or session.testsfailed or session.config.option.collectonly:
         return None  # pytest's own loop, which also reports what could not be collected
     for item in session.items:
