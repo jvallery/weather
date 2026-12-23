@@ -5,9 +5,11 @@
 name: ci
 
 on:
+  # A pull request run tests its merge with main, so nothing runs after the merge. main itself runs once a
+  # night, always in full.
   pull_request:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "7 13 * * *"
   workflow_dispatch:
 
 permissions:
@@ -34,6 +36,14 @@ jobs:
   changes:
     uses: ./.github/workflows/estate-changes.yml
     with:
+      # Every manifest except deploy/k8s/database/cluster.yaml, which counts as code: scripts/ci_integration.sh
+      # reads the production PostgreSQL version from it. A new directory counts as code until it is listed here.
+      manifests: >-
+        deploy/acceptance/**/*.yaml deploy/maintenance/*.yaml deploy/k8s/*.yaml
+        deploy/k8s/capture/*.yaml deploy/k8s/intel/*.yaml deploy/k8s/migrate/*.yaml deploy/k8s/pipeline/*.yaml
+        deploy/k8s/preview/*.yaml deploy/k8s/receiver/*.yaml deploy/k8s/restore-drill/*.yaml
+        deploy/k8s/scheduler/*.yaml deploy/k8s/search/*.yaml
+        deploy/k8s/database/kustomization.yaml deploy/k8s/database/*-*.yaml
       # The default list plus version-register.json, which records installed versions and which no test reads.
       metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
 
