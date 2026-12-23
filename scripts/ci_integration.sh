@@ -184,7 +184,7 @@ case "${WEATHER_CI_INTEGRATION_SHARD:-}" in
   *) echo "Unknown WEATHER_CI_INTEGRATION_SHARD: ${WEATHER_CI_INTEGRATION_SHARD}" >&2; exit 2 ;;
 esac
 mkdir "$wx_pg_root/queue"
-for wx_number in 0 1 2 3; do
+for wx_number in 0 1 2; do
   wx_steps+=("bash scripts/ci_integration.sh tests $wx_pg_root/data $wx_number --queue $wx_pg_root/queue ${wx_files[*]}")
 done
 python3 scripts/side_by_side.py "${wx_steps[@]}"

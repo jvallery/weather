@@ -60,6 +60,7 @@ def ffmpeg_available() -> bool:
 
 
 HAVE_FFMPEG = ffmpeg_available()
+pytestmark = pytest.mark.usefixtures("decode_once")
 needs_ffmpeg = pytest.mark.skipif(
     not HAVE_FFMPEG and os.environ.get("WEATHER_CI_IN_CLUSTER") != "1",
     reason="FFmpeg runs in CI (set WEATHER_FFMPEG to run locally)",
@@ -490,7 +491,6 @@ def _decoded(renderer: SegmentRenderer) -> tuple[str, ...]:
 
 
 @needs_ffmpeg
-@pytest.mark.usefixtures("decode_once")
 def test_block_size_and_kill_resume_give_identical_decoded_frames(tmp_path: Path) -> None:
     job = _job(240, 120)
     reference_root = tmp_path / "reference"
@@ -756,7 +756,11 @@ def test_ffmpeg_children_cap_decoder_threads_and_fix_the_mmap_threshold(
 def test_capped_decoders_and_fixed_mmap_threshold_keep_every_output_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from weather.pipeline import render as render_module
+
     specs = rendition_specs(W, H)
+    # Both times FFmpeg makes everything itself, the decoded captures included.
+    monkeypatch.setattr(render_module, "decode_jpeg", ffmpeg.decode_jpeg)
 
     def outputs(tag: str) -> dict[str, str]:
         staging = tmp_path / tag
@@ -1222,7 +1226,6 @@ def test_verify_rate_holds_the_cap_until_the_budget_needs_more() -> None:
 
 
 @needs_ffmpeg
-@pytest.mark.usefixtures("decode_once")
 @CADENCES
 def test_hour_straddling_segment_off_the_hour_renders_every_frame(
     tmp_path: Path, cadence_ms: int

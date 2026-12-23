@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Shared between the test files: `--queue`, and a decoder that does not repeat itself."""
 
-import functools
 import hashlib
 from pathlib import Path
 
@@ -37,16 +36,31 @@ def pytest_runtestloop(session: pytest.Session) -> bool | None:
     return True
 
 
+DECODED: dict[tuple[bytes, int, int], bytes] = {}
+
+
 @pytest.fixture
 def decode_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Decode each distinct JPEG of a test once. Every decode is an FFmpeg process, and a test that
-    renders the same captures again, or few captures into many blocks, repeats most of them."""
-    from weather.pipeline import render
+    """The renderer tests render the same few hundred captures again and again, and each decode is
+    an FFmpeg process: most of the work of these tests. This process decodes each good capture once;
+    one that FFmpeg refuses goes to FFmpeg every time."""
+    from weather.pipeline import ffmpeg, render
 
-    monkeypatch.setattr(render, "decode_jpeg", functools.cache(render.decode_jpeg))
+    def decode(data: bytes, width: int, height: int) -> bytes | None:
+        COUNT[0] += 1
+        key = (data, width, height)
+        if key not in DECODED and (frame := ffmpeg.decode_jpeg(data, width, height)):
+            DECODED[key] = frame
+        return DECODED.get(key)
+
+    monkeypatch.setattr(render, "decode_jpeg", decode)
+
+
+COUNT = [0]
 
 
 # TEMPORARY MEASURING BELOW
+# ruff: noqa: E501
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -90,15 +104,24 @@ def pytest_runtest_call(item: pytest.Item) -> object:
 
     spent = item.config.stash[SPENT]
     spent.clear()
+    COUNT[0] = 0
     started = time.monotonic()
-    own, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    own, children = (
+        resource.getrusage(resource.RUSAGE_SELF),
+        resource.getrusage(resource.RUSAGE_CHILDREN),
+    )
     try:
         return (yield)
     finally:
-        own2, children2 = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+        own2, children2 = (
+            resource.getrusage(resource.RUSAGE_SELF),
+            resource.getrusage(resource.RUSAGE_CHILDREN),
+        )
         cpu = own2.ru_utime + own2.ru_stime - own.ru_utime - own.ru_stime
         sub = children2.ru_utime + children2.ru_stime - children.ru_utime - children.ru_stime
         took = time.monotonic() - started
         if took > 0.8:
             parts = "; ".join(f"{k} {n:.0f}x {t:.1f}s" for k, (n, t) in spent.items())
-            print(f"\nSPENT {took:5.1f} s cpu {cpu:5.1f} + {sub:5.1f} {item.name[:90]} | {parts}")
+            print(
+                f"\nSPENT {took:5.1f} s cpu {cpu:5.1f} + {sub:5.1f} {item.name[:90]} | asked {COUNT[0]} {parts}"
+            )

@@ -2,7 +2,7 @@
 import { defineConfig, devices } from "@playwright/test";
 import { ports, WORKERS } from "./e2e/ports.mjs";
 
-/** The three servers of one worker. The fixtures find their ports as the tests do, by the number of the worker. */
+/** The servers of one worker. The fixtures share a process, and find their ports as the tests do, by the worker's number. */
 function servers(worker: number) {
   const { ingress, api, web, metrics } = ports(worker);
   const server = (command: string, port: number, env: Record<string, string> = {}) => ({
@@ -10,9 +10,8 @@ function servers(worker: number) {
     env: { WEATHER_CI_IN_CLUSTER: "1", TEST_PARALLEL_INDEX: String(worker), ...env },
   });
   return [
-    server("node e2e/fixture-api.mjs", api),
     server("node server.mjs", web, { NODE_ENV: "production", API_ORIGIN: `http://localhost:${api}`, PORT: String(web), METRICS_PORT: String(metrics) }),
-    server("node e2e/fixture-ingress.mjs", ingress),
+    server("node --import ./e2e/fixture-api.mjs e2e/fixture-ingress.mjs", ingress),
   ];
 }
 

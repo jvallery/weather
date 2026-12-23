@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+# ruff: noqa
 """Temporary: run a command and print what it cost (removed before the merge)."""
 
 import subprocess
@@ -35,7 +36,14 @@ def label(command: str) -> str:
     words = [w.rsplit("/", 1)[-1] for w in command.split()]
     keep = [w for w in words[:9] if w and not w.startswith("-psn") and "=" not in w]
     if words and words[0].startswith(("firefox", "chrome-headless", "chrome")):
-        kind = next((w for w in words if w.startswith("--type=") or w in {"tab", "socket", "rdd", "utility", "gpu"}), "main")
+        kind = next(
+            (
+                w
+                for w in words
+                if w.startswith("--type=") or w in {"tab", "socket", "rdd", "utility", "gpu"}
+            ),
+            "main",
+        )
         return f"{words[0]} {kind}"
     if words and words[0] == "postgres:":
         return "postgres"
@@ -47,7 +55,7 @@ def account() -> None:
         try:
             stat = (directory / "stat").read_text().rsplit(")", 1)[1].split()
             command = (directory / "cmdline").read_bytes().replace(b"\0", b" ").decode()[:400]
-        except (OSError, IndexError):
+        except OSError, IndexError:
             continue
         own, children = (int(stat[11]) + int(stat[12])) / 100, (int(stat[13]) + int(stat[14])) / 100
         spent[(directory.name, stat[19])] = (label(command), own, children)
@@ -67,7 +75,16 @@ while True:
         account()
         ticks = len(line) if (line := getattr(sys, "ticks", None)) else 0
         if ticks == 0 or time.monotonic() - start > ticks * 5:
-            sys.ticks = [*(line or []), (round(time.monotonic() - start), anon >> 20, now["file"] >> 20, now.get("kernel", 0) >> 20, round((table("cpu.stat")["usage_usec"] - before["usage_usec"]) / 1e6))]
+            sys.ticks = [
+                *(line or []),
+                (
+                    round(time.monotonic() - start),
+                    anon >> 20,
+                    now["file"] >> 20,
+                    now.get("kernel", 0) >> 20,
+                    round((table("cpu.stat")["usage_usec"] - before["usage_usec"]) / 1e6),
+                ),
+            ]
         if anon > most * 1.02:
             most, at, seen = anon, time.monotonic() - start, processes()
 after = table("cpu.stat")
@@ -80,7 +97,10 @@ print(f"throttled {after.get('throttled_usec', 0) / 1e6:.0f} s in {after.get('nr
 peak = int((GROUP / "memory.peak").read_text()) >> 20
 print(f"MEASURE memory.peak {peak} MiB, most anon {most >> 20} MiB after {at:.0f} s")
 print("MEASURE now", {k: v >> 20 for k, v in memory.items() if k in {"anon", "file", "shmem"}})
-print("MEASURE seconds:anon/file/kernel/cpu", " ".join(f"{a}:{b}/{c}/{d}/{e}" for a, b, c, d, e in getattr(sys, "ticks", [])))
+print(
+    "MEASURE seconds:anon/file/kernel/cpu",
+    " ".join(f"{a}:{b}/{c}/{d}/{e}" for a, b, c, d, e in getattr(sys, "ticks", [])),
+)
 sums: dict[str, list[float]] = {}
 for name, own, children in spent.values():
     row = sums.setdefault(name, [0, 0, 0])
@@ -93,6 +113,10 @@ for size, command in seen:
     print(f"MEASURE at the peak {size:5d} MiB {command}")
 sys.stdout.flush()
 subprocess.run(
-    ["bash", "-c", "df -h . /tmp ~ | cat; pnpm store path; du -smx web/node_modules $(pnpm store path) /tmp/* 2>/dev/null; true"]
+    [
+        "bash",
+        "-c",
+        "df -h . /tmp ~ | cat; pnpm store path; du -smx web/node_modules $(pnpm store path) /tmp/* 2>/dev/null; true",
+    ]
 )
 sys.exit(code)

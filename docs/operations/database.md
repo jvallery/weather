@@ -626,7 +626,9 @@ non-Linux, root or out-of-cluster execution; it creates an isolated temporary
 socket-only PostgreSQL, creates test roles/extension, upgrades an empty
 database (holding only a stand-in drill sentinel schema, which must survive)
 and the test database to head, re-runs the upgrade, checks both Alembic diffs,
-and runs real constraints/privacy/concurrency tests. It checks exact PG/extension versions
+and runs real constraints/privacy/concurrency tests. Several pytest processes share
+those tests, each with a server of its own that starts from a copy of the upgraded
+test database. The script checks exact PG/extension versions
 and the integration marker before destructive **test-only** truncation. A trap
-stops the disposable server and removes only its unique temporary directory.
+stops each disposable server and removes only its unique temporary directory.
 Never run PostgreSQL, these integration tests or image builds on the Mac.

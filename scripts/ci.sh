@@ -53,7 +53,7 @@ while (( $# )); do
       slow=(app/tests/test_keogram.py app/tests/test_pipeline.py app/tests/test_preview.py app/tests/test_cleanup.py)
       pytest="uv run --frozen pytest -s --durations=0 --durations-min=0.05 -m 'not integration' --cov=weather.timemodel --cov-report="
       checks=("COVERAGE_FILE=$shared/unit.0 $pytest ${slow[*]/#/--ignore=}")
-      for number in 1 2 3; do
+      for number in 1 2; do
         checks+=("COVERAGE_FILE=$shared/unit.$number $pytest --queue $shared/queue ${slow[*]}")
       done
       checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && pnpm test')

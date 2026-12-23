@@ -8,7 +8,11 @@ Locally, run only `scripts/ci.sh lint typecheck unit` and the image-free supply-
 `integration`, `all`, image builds, SBOM generation and browser suites run only on the estate-ci
 ARC runners through `.github/workflows/`, which set `WEATHER_CI_IN_CLUSTER=1`.
 The CI entrypoint is `WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh all`;
-it installs checksum-verified tools and the uv-managed pinned interpreter into disposable `/tmp` storage.
+it takes uv, Node, pnpm and Python from the CI image. Each mode fetches the other tools that it needs,
+checksum-verified, into disposable `/tmp` storage.
+
+Checks that do not need each other run side by side (`scripts/side_by_side.py`): each prints its output in one
+piece when it ends, all run to their end, and the last lines name those that failed.
 
 The Python production requirements are generated from the lock with
 `uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > requirements.lock`.

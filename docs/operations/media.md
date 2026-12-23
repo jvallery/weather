@@ -896,6 +896,6 @@ with the pipeline Deployments once the bucket keys exist.
 ## Integration tests
 
 `scripts/ci_integration.sh` starts a loopback, single-node Garage v2.3.0 next
-to the disposable PostgreSQL, with both bucket names and one test key. The
+to each disposable PostgreSQL, with both bucket names and one test key. The
 checksum-pinned binary comes from `scripts/bootstrap_ci.py`. These tests run
 only in-cluster on the estate-ci ARC runners.
