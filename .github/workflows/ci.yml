@@ -33,6 +33,9 @@ jobs:
   # manifests and lint-typecheck-supply-chain (gitleaks) always run.
   changes:
     uses: ./.github/workflows/estate-changes.yml
+    with:
+      # The default list plus version-register.json, which records installed versions and which no test reads.
+      metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
 
   # The former single `application` (~26 min) and `browser`
   # (~16-22 min) jobs run as parallel shards. The required contexts "application /
