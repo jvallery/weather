@@ -19,9 +19,10 @@ concurrency:
 
 jobs:
   # Workflow lint: in-cluster runner labels only, checkout and estate-ci actions only. Context "workflow-lint / lint".
+  # weather-ci-aggregate: small runners for the jobs of less than a minute, so they do not wait behind the suites.
   workflow-lint:
     uses: ./.github/workflows/estate-lint.yml
-    with: {strict: true}
+    with: {strict: true, runner: weather-ci-aggregate}
 
   # Path classes of a pull request (vendored estate-ci changes, context
   # "changes / classify"). When every changed path is Markdown, deployment YAML or
@@ -36,6 +37,7 @@ jobs:
     with:
       # The default list plus version-register.json, which records installed versions and which no test reads.
       metadata: .github/CODEOWNERS .github/ISSUE_TEMPLATE/** .github/pull_request_template.md .github/dependabot.yml renovate.json .gitleaks.toml .gitignore .estate-ci/workflow-lint-allow.txt version-register.json
+      runner: weather-ci-aggregate
 
   # The former single `application` (~26 min) and `browser`
   # (~16-22 min) jobs run as parallel shards. The required contexts "application /
@@ -118,6 +120,7 @@ jobs:
     with:
       name: manifests
       run: bash ci/manifests.sh
-      # The CI image carries uv, which ci/manifests.sh uses to run the project check with PyYAML.
+      runner: weather-ci-aggregate
+      # This runner's image carries uv, which ci/manifests.sh uses to run the project check with PyYAML.
       in-job-image: true
       timeout-minutes: 10
