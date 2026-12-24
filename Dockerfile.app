@@ -2,7 +2,7 @@
 FROM registry.vallery.net/jvallery/weather-python-base@sha256:8548aabd3961a19911cca28aabb3791b9301a018a99af27e5105b49db1b15b12 AS ffmpeg
 # The fixed Debian snapshot pins the entire compiler/libx264 dependency closure.
 # Include the matching security/updates suites: the pinned base already contains security fixes.
-RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261117T000000Z trixie main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261117T000000Z trixie-updates main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261117T000000Z trixie-security main\n' > /etc/apt/sources.list \
+RUN printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261221T120000Z trixie main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261221T120000Z trixie-updates main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261221T120000Z trixie-security main\n' > /etc/apt/sources.list \
  && rm -f /etc/apt/sources.list.d/debian.sources \
  && apt-get update && apt-get install -y --no-install-recommends build-essential nasm pkg-config libx264-dev curl xz-utils ca-certificates
 WORKDIR /src
