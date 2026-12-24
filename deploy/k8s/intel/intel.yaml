@@ -25,6 +25,7 @@ spec:
     metadata:
       labels: *id001
     spec:
+      priorityClassName: estate-app
       enableServiceLinks: false
       automountServiceAccountToken: false
       serviceAccountName: intel

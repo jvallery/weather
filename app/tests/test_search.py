@@ -832,7 +832,7 @@ def test_cortex_key_is_read_only_in_the_api_and_search_has_per_client_edge_limit
         for path in (ROOT / "deploy").rglob("*.yaml")
         if "weather-cortex" in path.read_text()
     )
-    # The api (query embedding), the disabled intel worker and its one-call smoke Job (#23).
+    # The api (query embedding), the intel worker and its one-call smoke Job (#23).
     assert users == [
         "deploy/k8s/intel/intel.yaml",
         "deploy/k8s/intel/smoke-job.yaml",

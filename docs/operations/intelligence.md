@@ -1,6 +1,6 @@
 # Intelligence: AI weather descriptions
 
-The `intel` worker (#23) writes a labelled "AI-generated · sampled-frame analysis" description for every published video from its own web-rendition frames, the segment keogram when one exists (#37), and #14's on-read aggregates. The model only classifies frames into enums; every public sentence is rendered by fixed server templates, and no model-written prose is ever published ([design rules](../architecture.md#design-rules)). Code: `app/weather/ai/`. Schema: `app/migrations/versions/0012_analysis.py`. Templates: [public description text](../contracts/description-text-contract.md). Manifests: `deploy/k8s/intel/` (disabled; see [Enable](#enable)).
+The `intel` worker (#23) writes a labelled "AI-generated · sampled-frame analysis" description for every published video from its own web-rendition frames, the segment keogram when one exists (#37), and #14's on-read aggregates. The model only classifies frames into enums; every public sentence is rendered by fixed server templates, and no model-written prose is ever published ([design rules](../architecture.md#design-rules)). Code: `app/weather/ai/`. Schema: `app/migrations/versions/0012_analysis.py`. Templates: [public description text](../contracts/description-text-contract.md). Manifests: `deploy/k8s/intel/` (enabled; see [Enable](#enable)).
 
 ## How it works
 
@@ -39,8 +39,7 @@ When late telemetry changes a recent revision's measurements (checked every 15 m
 New model revisions use `llm.primary.longctx`. Migration `0023_analysis_primary`
 also accepts the previous `llm.primary.longctx.mm` route to preserve historical
 provenance. Keep the expanded constraint on rollback. Restoring an old worker
-requires restoring its route permission first. The worker stays disabled until
-explicitly enabled. Search uses its separate embedding model.
+requires restoring its route permission first. Search uses its separate embedding model.
 
 ## Enable
 
@@ -48,6 +47,8 @@ explicitly enabled. Search uses its separate embedding model.
 2. Run the [live smoke](#live-smoke) against that digest.
 3. Add `- intel` to the root `deploy/k8s/kustomization.yaml` resources in the same `deploy:` commit. It needs Secrets `weather-cortex`, `weather-media-s3-reader`, `weather-pg-worker` and `weather-pg-ca`.
 4. Verify that Argo `weather` is Synced and Healthy, the `intel` pod is ready, and `weather_ai_queue_depth` drains. The next published video should turn `complete` or `degraded` on its page.
+
+Videos published while the worker was disabled are still `pending`. Those past their slot are all queued within minutes of the start (100 per scheduler tick) and run one at a time, so descriptions of new videos wait behind that backlog. To disable, remove `- intel` and delete the `intel` Deployment by name; descriptions already published stay.
 
 ## Live smoke
 
