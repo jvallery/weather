@@ -72,7 +72,7 @@ spec:
       serviceAccountName: tempest-receiver
       imagePullSecrets:
       - name: zot-origin-cluster-pull
-      priorityClassName: estate-app
+      priorityClassName: estate-production
       terminationGracePeriodSeconds: 45
       affinity:
         nodeAffinity:

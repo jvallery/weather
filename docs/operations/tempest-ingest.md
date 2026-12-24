@@ -79,6 +79,8 @@ The Deployment is `Recreate` with one replica, and the spool PVC is RWO with a l
 
 `terminationGracePeriodSeconds` is 45. On node loss, Kubernetes waits for the node's eviction timeout (about 5 minutes) before rescheduling, and Longhorn must detach the RWO volume from the lost node. Expect a gap of several minutes, and only node6 or node7 can host the pod. If both trunk workers are down, the receiver stays Pending and Home Assistant remains the only listener. `kubectl rollout restart deploy/tempest-receiver` at commissioning left a 12 s `rapid_wind` gap and no `obs_st` gap beyond its 60 s cadence. The new pod drained the one receipt the old pod had left pending, and the spool returned to 0.
 
+The receiver runs at priority `estate-production`. Its readings cannot be collected again and only two workers can host it, so when the eligible worker is full (the other one cordoned or down) it preempts lower-priority pods instead of waiting. A Pending receiver with `Insufficient memory` means nothing lower-priority could make room: free memory on the eligible worker.
+
 ## Spool full
 
 Each datagram is one SQLite WAL/`synchronous=FULL` commit. `/ready` fails at 85% of usable capacity (warning at 70%), and at the limit new datagrams are dropped and counted as `weather_telemetry_capacity_loss_total`; pending rows are never overwritten. A full spool means the drain is not committing: fix the database path (next section). Do not delete, vacuum or force-open the spool.
