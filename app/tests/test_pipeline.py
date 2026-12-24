@@ -14,6 +14,8 @@ import os
 import shutil
 import subprocess
 import tarfile
+import threading
+import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
@@ -1024,6 +1026,47 @@ def test_refresh_reads_every_hour_a_window_touches(tmp_path: Path) -> None:
     window = index.window(lo, hi)
     assert len(window.frames) == 13 * 60
     assert window.frames[-1].slot == hi - 1
+
+
+def test_the_event_loop_runs_while_the_first_index_refresh_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Previews, cleanup and database connections share the loop with the first refresh, which
+    can read chunk headers for a minute after a restart (#473)."""
+    from weather.pipeline import schedule
+    from weather.pipeline.worker import PipelineConfig, Worker
+
+    now = _at("2026-10-23T10:55:00+00:00")
+    ends = now + timedelta(seconds=120)
+    job = SegmentJob("skycam_east", date(2026, 10, 23), "daytime", 1, now, ends, 120)
+    row = schedule.SegmentRow(id=uuid.uuid4(), state="processing", job=job)
+
+    async def active(*_: object) -> list[schedule.SegmentRow]:
+        return [row]
+
+    monkeypatch.setattr(schedule, "active", active)
+    monkeypatch.setattr(SegmentRenderer, "advance", lambda *_, **__: 0)
+    config = PipelineConfig("skycam_east", tmp_path, _expected(), Recipe())
+    worker = Worker(config, None, None, None)  # type: ignore[arg-type]
+    refreshing, other_ran = threading.Event(), threading.Event()
+    in_time: list[bool] = []
+
+    def refresh(*_: object) -> list[object]:
+        refreshing.set()
+        in_time.append(other_ran.wait(5))  # blocks until the other task has run
+        return []
+
+    monkeypatch.setattr(worker.index, "refresh", refresh)
+
+    async def scenario() -> None:
+        step = asyncio.create_task(worker.step(now))
+        while not refreshing.is_set() and not step.done():
+            await asyncio.sleep(0.001)
+        other_ran.set()
+        await step
+
+    asyncio.run(scenario())
+    assert in_time == [True]
 
 
 def test_unavailable_video_needs_no_assets_but_others_do() -> None:
