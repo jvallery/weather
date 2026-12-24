@@ -153,4 +153,4 @@ kubectl --context vallery -n weather get ingressroute weather-search
   and its hour windows (`analysis_mode` `human_edited`); a document's text may reach 9,000
   characters so an 8,000-character description is indexed whole. New web bytes withdraw a
   video's documents at once.
-- Live 429 bursts, seek checks and relevance on the real corpus are #50.
+- Live 429 bursts, seek checks and relevance on the real corpus have not been run.

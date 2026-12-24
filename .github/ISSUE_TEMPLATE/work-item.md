@@ -1,14 +1,11 @@
 ---
-name: Work item
-about: A piece of work with a checkable outcome
+name: Report or proposal
+about: A problem you see, or a change you propose, with a checkable outcome
 ---
 
 ## Outcome
 
 ## Acceptance
 - [ ] ...
-
-## Blocked by
-Native "blocked by" links only.
 
 ## Notes

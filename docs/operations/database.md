@@ -296,7 +296,7 @@ and the [pgvector upgrade instructions](https://github.com/pgvector/pgvector#upg
 
 1. Check the current primary, healthy replicas and WAL archiving. Take a uniquely
    named on-demand Backup using the configured plugin, wait for `completed`, and
-   record its name, backup ID and start/stop times in the issue. Confirm its base
+   record its name, backup ID and start/stop times in the task. Confirm its base
    backup and the required WAL are available in the recovery source. A successful
    backup status alone is not a restore test. Do not overlap a database rollout,
    migration, another restore drill or a worker-loss exercise.
@@ -351,7 +351,7 @@ and the [pgvector upgrade instructions](https://github.com/pgvector/pgvector#upg
    off-site source includes the committed update, then run the regular on-demand
    restore drill. Its receipt must show matching updated versions and row counts,
    and successful cleanup. Remove the completed drill Job after recording its
-   receipt. Keep the issue open until these checks pass.
+   receipt. Keep the task open until these checks pass.
 
 Before commit, `ROLLBACK` is the recovery path. After commit, reverting the drill
 code or image does not undo the extension update: restore a **new** cluster from

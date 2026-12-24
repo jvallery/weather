@@ -2,7 +2,7 @@
 
 Source for **[weather.vallery.net](https://weather.vallery.net)**: a public weather history and timelapse service built from three cameras, direct Tempest UDP telemetry, CNPG PostgreSQL, Garage object storage and local inference. It is MIT licensed, fleet-first and has documented customization points.
 
-The service is live and is deployed from `main` by the Argo CD Application `weather`. Work is tracked in this repository's GitHub issues.
+The service is live and is deployed from `main` by the Argo CD Application `weather`. Planned work is tracked in [tasks.vallery.net, list `weather`](https://tasks.vallery.net/projects/126) (sign-in needed). To report a problem or propose a change, open an issue.
 
 ## Start here
 

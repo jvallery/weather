@@ -2,7 +2,7 @@
 
 Weather #45 owns the child at `https://weather.vallery.net/embed/weather/`;
 jvallery/wordpress#242 owns the parent CSP `frame-src` and the homepage
-block. The combined live check on vallery.net is #36.
+block.
 
 The SSR card (`web/app/routes/embed.weather.tsx`) reads `/api/v1/weather/current`
 and the metric registry through the generated types and shows the API's

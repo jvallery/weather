@@ -36,7 +36,8 @@ Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 |---|---:|---|
 | 2026-10-25 | 2000 (0.5 Hz) | Jason's decision: staging capacity before #19 cleanup exists. At the default 180° shutter rule the 60 fps timelapse loses no quality at 0.5 Hz. |
 
-1 Hz (`cadence_ms: 1000`) is the target once #19 cleanup runs in production: edit
+Staging cleanup now runs, and no change of cadence is planned: the timelapse uses far fewer
+frames than 0.5 Hz captures. To change it, edit
 `capture.json` and, in the same commit, `WEATHER_PIPELINE_CADENCE_MS` in
 `deploy/k8s/pipeline/deployments.yaml` (the renderer rejects frames on any other grid as
 `settings`), merge, and record the new epoch in this table. The change
@@ -52,7 +53,7 @@ Alert `WeatherStagingOccupancyHigh` (monitoring-stack, thresholds 70/85/90%) fir
 `weather_capture_staging_ratio`.
 Watch `weather_capture_staging_ratio` (or `df` on `/staging` inside a collector). If it
 approaches 0.70, scale all three collectors to 0 through Git (below) and leave them there
-until #19 runs or Jason chooses another bound. Do not delete anything to make room: sealed
+until cleanup runs again or Jason chooses another bound. Do not delete anything to make room: sealed
 chunks are renderer input, and other incarnations' tmp files are removed by the cleanup
 after 6 h. At 0.90
 the collector itself stops writing JPEG payloads (below).

@@ -141,7 +141,7 @@ measurements.
 
 | Symptom | Check |
 |---|---|
-| Every search says "Search unavailable" | `curl -s -X POST https://weather.vallery.net/api/v1/search -H 'content-type: application/json' -d '{"start":"2026-07-01T06:00:00Z","end":"2026-07-08T06:00:00Z","query":""}' -o /dev/null -w '%{http_code}'` from outside; anything but 200 is the API or its route, see [search](search.md) (live wiring is #50). 200 with this banner means the browser's request failed: check the browser console for a CSP or network error. |
+| Every search says "Search unavailable" | `curl -s -X POST https://weather.vallery.net/api/v1/search -H 'content-type: application/json' -d '{"start":"2026-07-01T06:00:00Z","end":"2026-07-08T06:00:00Z","query":""}' -o /dev/null -w '%{http_code}'` from outside; anything but 200 is the API or its route, see [search](search.md). 200 with this banner means the browser's request failed: check the browser console for a CSP or network error. |
 | Persistent "Search is busy" | The API's admission or Traefik limits; see [search](search.md) failure modes. |
 
 Fonts are the exact approved Fontsource 5.3.0 IBM Plex Sans Variable and Mono members. Their original

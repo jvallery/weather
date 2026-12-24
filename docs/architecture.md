@@ -1,6 +1,6 @@
 # Weather architecture
 
-This is the current design of the service. The required outcomes R01–R38 are [listed below](#required-outcomes). Work is tracked in GitHub issues.
+This is the current design of the service. The required outcomes R01–R38 are [listed below](#required-outcomes). Open work is tracked in [tasks.vallery.net, list `weather`](https://tasks.vallery.net/projects/126).
 
 ## What it is
 

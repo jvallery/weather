@@ -77,6 +77,6 @@ namespace, database, PVCs, PVs or buckets to redeploy. Database changes use expa
 migrations; restoring data is in [database.md](database.md) and [recovery.md](recovery.md).
 
 If the Application is Degraded on a missing prerequisite, leave the new workload disabled and say
-which prerequisite is missing in its issue. Investigate crash loops with sanitized logs;
+which prerequisite is missing in its task or pull request. Investigate crash loops with sanitized logs;
 configuration failures may identify a field but must never print its value. No startup path may
 download packages, scripts or fonts.
