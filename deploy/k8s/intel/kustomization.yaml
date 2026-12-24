@@ -1,5 +1,4 @@
-# Disabled: not referenced by the root kustomization. docs/operations/intelligence.md, "Enable",
-# adds it in a deploy commit that pins an app digest carrying weather.ai.
+# AI descriptions (#23), enabled. docs/operations/intelligence.md, "Enable and disable".
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
