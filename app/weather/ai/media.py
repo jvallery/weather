@@ -112,13 +112,21 @@ def _jpeg(image: PILImage.Image) -> Image:
     raise MediaError("frame_size")
 
 
+def _any_of(terms: list[str]) -> str:
+    """Sum the terms as a balanced tree: FFmpeg rejects a flat sum of more than about 100."""
+    if len(terms) == 1:
+        return terms[0]
+    middle = len(terms) // 2
+    return f"({_any_of(terms[:middle])}+{_any_of(terms[middle:])})"
+
+
 def sample_frames(path: Path, indices: Sequence[int], directory: Path) -> list[Image]:
     """Decode exactly `indices` (ascending output frame numbers) in one pass, as JPEGs."""
     if not indices:
         return []
     if list(indices) != sorted(set(indices)):
         raise ValueError("Frame indices must be unique and ascending")
-    select = "+".join(f"eq(n,{index})" for index in indices)
+    select = _any_of([f"eq(n,{index})" for index in indices])
     command = [
         binary(),
         "-nostdin",
