@@ -537,6 +537,8 @@ def test_one_ffmpeg_pass_returns_exactly_the_selected_frames(tmp_path: Path) -> 
     images = sample_frames(clip, [0, 37, 119], frames)
     assert len(images) == 3 and all(i.mime == "image/jpeg" for i in images)
     assert not list(frames.iterdir())
+    # A long video has over 100 samples, more than FFmpeg accepts as one flat expression.
+    assert len(sample_frames(clip, list(range(120)), frames)) == 120
 
 
 # Manifests ----------------------------------------------------------------------------------
