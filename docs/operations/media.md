@@ -137,6 +137,22 @@ point finishes under the recipe its blocks used: `Recipe.from_id` rebuilds it fr
 `segment.mezzanine_recipe`. A stored id that does not parse is refused by the release guard.
 v1 segments are never re-rendered (Jason, 2026-10-26: forward only).
 
+## Early publication response
+
+Treat media served less than ten minutes after capture as a privacy incident.
+Record the product, camera and time without copying or sharing the image.
+For a preview age warning, check whether the preview was public: the producer's
+timestamp alone does not prove anyone fetched it.
+
+1. Identify the affected preview or published asset. Have the operator stop
+   public display of the affected item. For a catalog asset, confirm the exact
+   ID before following [Withdraw](#withdraw); withdrawal is irreversible.
+2. Check the capture time, [clock offset](#clock-offset) and publication time.
+   A preview and a published video can have different paths to the reader.
+3. Verify that the public URL no longer serves the early item and that replacement
+   media respects the full delay. Check for new increments of
+   `weather_embargo_served_before_total` before declaring recovery.
+
 ## Withdraw
 
 ```sh
@@ -159,6 +175,15 @@ One transaction writes the tombstones, a `withdrawal` audit row and a
 The API then lists the video with `withdrawn: true`, no media URLs and
 `keogram_state: withdrawn`. The bytes remain in Garage; to remove them see [hard purge](#hard-purge).
 Withdrawing again is a no-op. There is no un-withdraw: the database refuses it.
+
+## Public page or media unavailable
+
+Open the public page and try a published image. Compare the page and media
+probe results. If the page fails, check the web service and its route first.
+If the page loads but the image fails, check the API and compare the response
+with the [media troubleshooting table](#serve). Keep the embargo in force.
+If both work but the probes are missing, check the probe targets and scrape
+health. Confirm both the page and the configured media checks recover.
 
 ## Serve
 

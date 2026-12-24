@@ -103,6 +103,15 @@ Each loop renders one segment's blocks one at a time for at most 30 s
 (`RENDER_BUDGET_SECONDS`), then moves on and starts the next loop at once, so staging cleanup,
 the watermark checks and the hourly pass keep running while a backlog catches up (#19).
 
+## Late segment response
+
+Check the latest published timelapse time for each affected camera. Compare
+the last segment boundary with capture coverage and the pipeline's last
+successful publish. For missing frames check capture first. If frames are
+present, locate the stalled step in [Finalize and publish](#finalize-and-publish)
+and check the writer's last error. Keep a single writer per camera. Confirm the
+next segment publishes within two hours and the missed deadline count stops rising.
+
 ## Finalize and publish
 
 When the last block is durable the pipeline sets `mezzanine_durable_at`,

@@ -188,8 +188,7 @@ set together (a later `pg_rewind` between a member with and one without
 checksums corrupts pages). The procedure that turned them on, for a re-run or a
 copy of this database without them:
 
-1. Pick a time away from the daily base backup (09:00-09:45 UTC) and the Tuesday
-   restore drill (11:40 UTC). Check the cluster is healthy with three ready
+1. Check that no base backup and no restore drill is running. Check the cluster is healthy with three ready
    instances and archiving, and take an on-demand `Backup` (`method: plugin`,
    plugin `barman-cloud.cloudnative-pg.io`); wait for `completed`. Prove it
    restorable with `scripts/restore-drill.sh run <id>` once the off-site copy

@@ -25,6 +25,14 @@ curl -fsS https://weather.vallery.net/api/v1/weather/current | jq '.data_state, 
 
 `weather_telemetry_received_total`, `_spooled_total`, `_committed_total` and `_projected_total` advance together, every `weather_telemetry_rejected_total{reason}` stays flat, and `weather_telemetry_spool_depth` is 0. Without `ip` in the image, read `net1` from `/proc/net/route` (no `net1` rows), `/proc/net/if_inet6` and `/sys/class/net/net1/statistics/tx_packets`.
 
+## Stale observations
+
+Compare the public observation time with the latest station report. If the
+station is current, follow [Health checks](#health-checks) and compare the
+receiver's latest arrival with the last stored observation. Check the spool
+and [drain errors](#drain-errors) before restarting anything. Confirm that
+new observations reach the public page with advancing timestamps.
+
 ## Configuration
 
 Project a public `receiver.json` and Secret `weather-tempest` into `/etc/weather/telemetry` (override with `TELEMETRY_CONFIG_DIRECTORY`).
