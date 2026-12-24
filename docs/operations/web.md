@@ -11,7 +11,9 @@ bounds each request to 6 seconds and 4 MiB. At most sixteen upstream requests ru
 document, because Today reads current conditions, the metric registry, recent events and the latest
 catalog entries concurrently, and a video page reads its catalog entry, the registry and one or two
 event days. API-backed
-document/data responses have four slots and a 15-second absolute deadline, matching the initial
+document/data responses have four slots. When history holds three, one extra history GET can
+wait up to 500 ms for a history slot. The fourth slot stays available to other pages.
+Waiting counts toward the 15-second absolute deadline, matching the initial
 512 MiB web memory limit. Static files, process health, the loader-less About and Search pages and the
 lazy route manifest (`/__manifest`) do not consume those slots. Overload is reported as "Weather is
 busy" with `503` and `Retry-After: 5`, never as "API unavailable": a document request gets that text, and
