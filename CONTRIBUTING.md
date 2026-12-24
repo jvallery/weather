@@ -1,6 +1,6 @@
 # Contributing
 
-Start with [AGENTS.md](AGENTS.md): how to build, test, contribute and release a change, and the hazards. Design context is in [docs/architecture.md](docs/architecture.md). Work items are the GitHub issues; an issue is ready when all of its native "blocked by" issues are closed.
+Start with [AGENTS.md](AGENTS.md): how to build, test, contribute and release a change, and the hazards. Design context is in [docs/architecture.md](docs/architecture.md). The maintainer keeps the list of planned work outside this repository. Issues that others open here are read and answered here.
 
 Every change should name its issue number, preserve the fixed contracts (time model, raw telemetry, privacy and embargo, immutable publication, and recovery), and be the smallest complete change, validated with the cheapest reliable check.
 

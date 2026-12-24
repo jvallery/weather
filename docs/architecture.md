@@ -1,6 +1,6 @@
 # Weather architecture
 
-This is the current design of the service. The required outcomes R01–R38 are [listed below](#required-outcomes). Work is tracked in GitHub issues.
+This is the current design of the service. The required outcomes R01–R38 are [listed below](#required-outcomes).
 
 ## What it is
 
