@@ -53,7 +53,7 @@ Alert `WeatherStagingOccupancyHigh` (monitoring-stack, thresholds 70/85/90%) fir
 `weather_capture_staging_ratio`.
 Watch `weather_capture_staging_ratio` (or `df` on `/staging` inside a collector). If it
 approaches 0.70, scale all three collectors to 0 through Git (below) and leave them there
-until cleanup runs again or Jason chooses another bound. Do not delete anything to make room: sealed
+until cleanup runs again or you choose another bound. Do not delete anything to make room: sealed
 chunks are renderer input, and other incarnations' tmp files are removed by the cleanup
 after 6 h. At 0.90
 the collector itself stops writing JPEG payloads (below).

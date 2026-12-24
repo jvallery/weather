@@ -65,7 +65,7 @@ station identities and exact site coordinates have no fields here.
   inventory overflow. It is never a captured-success or definite-loss assertion.
 
 The monotonic timer advances absolute deadlines and never launches overlapping
-attempts. A slot is overdue, and skipped, only once it is more than half a period
+attempts. A slot is overdue, and skipped, only once it is more than three quarters of a period
 late.
 
 `slot_at_utc` is the canonical grid point
