@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # The commissioned predecessor is immutable; refresh this pin for each web promotion.
-FROM registry.vallery.net/jvallery/weather-web@sha256:d0f317c6597e767e27de2f4424b5e1e5ec73eaeb95579d8a363e80f738b14193 AS previous
+FROM registry.vallery.net/jvallery/weather-web@sha256:2ce2d508f7bc5e7351ce1d18bcb8b3396a57e835f60a83584aca685d4aae85ad AS previous
 FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS build
 RUN npm install --global pnpm@12.15.0
 WORKDIR /app
