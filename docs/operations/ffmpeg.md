@@ -7,7 +7,7 @@ The release archive was downloaded and hashed before this recipe was committed.
 
 Configure flags: `--prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --disable-debug --disable-doc --disable-ffplay`.
 No nonfree components are enabled. The compiler and x264 dependency closure comes from the fixed
-Debian 13 trixie snapshot `20261117T000000Z` (weather#289; bookworm `20261023T000000Z` before); its package versions and the configure output must be
+Debian 13 trixie snapshot `20261221T120000Z` (moved for the Python 3.14.11 base, whose glibc is newer than the 20261117 snapshot holds; weather#289 chose trixie); its package versions and the configure output must be
 retained in the in-cluster build log. The amd64 runtime copies libx264 from that same build stage.
 
 Enabling libx264 makes the resulting FFmpeg distribution GPL, separate from Weather's MIT source.
