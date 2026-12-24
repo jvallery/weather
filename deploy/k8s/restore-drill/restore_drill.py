@@ -264,21 +264,25 @@ class Drill:
         self.created_uid = made["metadata"]["uid"]
 
     def recovery_log(self) -> str:
+        """The log of the restore itself: the full-recovery Job's Pod up to CloudNativePG 1.30,
+        from 1.31 the bootstrap-instance init container of the instance Pod."""
         pods = self.kube.request(
             "GET",
             "/api/v1/namespaces/weather/pods",
             query={"labelSelector": f"batch.kubernetes.io/job-name={self.name}-1-full-recovery"},
         )
+        sources = [(pod["metadata"]["name"], "full-recovery") for pod in pods["items"]]
         text = ""
-        for pod in pods["items"]:
+        for pod, container in sources or [(f"{self.name}-1", "bootstrap-instance")]:
             try:
                 text += self.kube.request(
                     "GET",
-                    f"/api/v1/namespaces/weather/pods/{pod['metadata']['name']}/log",
-                    query={"container": "full-recovery", "tailLines": "400"},
+                    f"/api/v1/namespaces/weather/pods/{pod}/log",
+                    query={"container": container, "tailLines": "400"},
                     raw=True,
                 )
             except RuntimeError:
+                # Not there yet, or (up to 1.30) an instance Pod without that container.
                 continue
         return text
 
@@ -295,6 +299,19 @@ class Drill:
                 return last
             time.sleep(10)
         raise RuntimeError(f"no healthy copy within {self.recovery_timeout} s (phase {phase})")
+
+    def copy_counts(self, dsn: dict, cutoff: dt.datetime) -> dict:
+        """counts() on the copy, retried: CloudNativePG 1.31 replaces the restored Pod once, just
+        after the restore, to drop the plugin sidecar. Read-only, so safe to repeat."""
+        deadline = time.monotonic() + 600
+        while True:
+            try:
+                return asyncio.run(counts(dsn, cutoff))
+            except Exception as err:
+                if time.monotonic() > deadline:
+                    raise
+                log("copy_not_reachable", error=type(err).__name__)
+                time.sleep(15)
 
     def delete(self) -> None:
         if self.created_uid is None:
@@ -330,7 +347,7 @@ class Drill:
             tls = ssl.create_default_context(cafile=self.ca)
             source_dsn = {**self.credentials, "host": "weather-pg-ro", "ssl": tls}
             # Fall back to the newest restored row when the recovery log was not readable.
-            probe = asyncio.run(counts(copy_dsn, now()))
+            probe = self.copy_counts(copy_dsn, now())
             point = last or probe["newest_rapid_wind"]
             if point is None:
                 raise RuntimeError("no restored point: no recovery log line and no rows")
@@ -341,7 +358,7 @@ class Drill:
                 (healthy - point).total_seconds()
             )
             cutoff = point - MARGIN
-            copy = asyncio.run(counts(copy_dsn, cutoff))
+            copy = self.copy_counts(copy_dsn, cutoff)
             source = asyncio.run(counts(source_dsn, cutoff))
             problems = compare(copy["rows"], source["rows"])
             self.receipt["window"] = [(cutoff - WINDOW).isoformat(), cutoff.isoformat()]

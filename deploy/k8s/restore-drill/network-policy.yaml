@@ -1,4 +1,5 @@
-# weather#33: isolation for the restore drill. The copy's pods (instance and full-recovery job)
+# weather#33: isolation for the restore drill. The copy's pods (the instance, and up to
+# CloudNativePG 1.30 the full-recovery Job)
 # reach only DNS, TLS to public addresses (B2) and the API endpoint port, and accept only the
 # CNPG operator and the drill runner. The runner reaches only DNS, the API endpoint port and the copy on 5432; its
 # database-role label adds the standby read through weather-database-clients.
