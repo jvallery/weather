@@ -48,7 +48,7 @@ requires restoring its route permission first. Search uses its separate embeddin
 3. Add `- intel` to the root `deploy/k8s/kustomization.yaml` resources in the same `deploy:` commit. It needs Secrets `weather-cortex`, `weather-media-s3-reader`, `weather-pg-worker` and `weather-pg-ca`.
 4. Verify that Argo `weather` is Synced and Healthy, the `intel` pod is ready, and `weather_ai_queue_depth` drains. The next published video should turn `complete` or `degraded` on its page.
 
-Videos published while the worker was disabled are still `pending`. The nightly retry (02:00 America/Denver) queues up to 100 of them a night. To disable, remove `- intel` and delete the `intel` Deployment by name; descriptions already published stay.
+Videos published while the worker was disabled are still `pending`. Those past their slot are all queued within minutes of the start (100 per scheduler tick) and run one at a time, so descriptions of new videos wait behind that backlog. To disable, remove `- intel` and delete the `intel` Deployment by name; descriptions already published stay.
 
 ## Live smoke
 

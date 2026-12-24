@@ -535,9 +535,9 @@ def test_one_ffmpeg_pass_returns_exactly_the_selected_frames(tmp_path: Path) -> 
 # Manifests ----------------------------------------------------------------------------------
 
 
-def test_intel_ships_disabled_with_reader_key_bounded_egress_and_one_call_smoke() -> None:
+def test_intel_ships_enabled_with_reader_key_bounded_egress_and_one_call_smoke() -> None:
     root = yaml.safe_load((ROOT / "deploy/k8s/kustomization.yaml").read_text())
-    assert "intel" not in root["resources"] and "intel" not in (root.get("components") or [])
+    assert "intel" in root["resources"]
     intel = ROOT / "deploy/k8s/intel"
     deployment = yaml.safe_load((intel / "intel.yaml").read_text())
     assert deployment["spec"]["replicas"] == 1
