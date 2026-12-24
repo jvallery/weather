@@ -449,7 +449,7 @@ migrator creates, so a later function is private until granted.
 
 ## Expand/contract migrations
 
-The head is `0013_editorial` (on `0012_analysis`, after `0008_keograms` on `0011_gc_kept`). `0001_baseline` has run on production, so every change is
+The head is `0023_analysis_primary`; the chain runs `0001_baseline` … `0013_editorial` … `0023_analysis_primary` (check `app/migrations/versions/` for the newest head). `0001_baseline` has run on production, so every change is
 expand/contract. Add a new revision with inline DDL; never edit an applied
 revision or import current application modules into one. `models.metadata`
 describes the current schema for `alembic check` and must change in the same
