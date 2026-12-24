@@ -33,7 +33,14 @@ from ai_support import (
 )
 from PIL import Image as PILImage
 from weather.ai import analyze, render, store, validate
-from weather.ai.analyze import Analyzer, CortexDown, Run, visual_events, visual_request
+from weather.ai.analyze import (
+    VISUAL_TOKENS,
+    Analyzer,
+    CortexDown,
+    Run,
+    visual_events,
+    visual_request,
+)
 from weather.ai.client import (
     MAX_IMAGE_BYTES,
     Cortex,
@@ -568,3 +575,17 @@ def test_intel_ships_enabled_with_reader_key_bounded_egress_and_one_call_smoke()
     smoke = job["spec"]["template"]["spec"]
     assert smoke["containers"][0]["command"] == ["weather", "intel", "smoke"]
     assert [v["secret"]["secretName"] for v in smoke["volumes"]] == ["weather-cortex"]
+
+
+def test_visual_token_budget_holds_a_full_reply() -> None:
+    """Eleven categories, each citing all eight frames of a window, pretty-printed."""
+    ids = [f"f-00000000-0-{second}" for second in range(100, 900, 100)]
+    observation = {
+        "category": "ground_snow",
+        "assessment": "not_observed",
+        "confidence": "medium",
+        "evidence_ids": ids,
+    }
+    reply = json.dumps({"schema_version": 2, "observations": [observation] * 11}, indent=2)
+    # About three characters a token for this JSON; the live cut-off replies ran near 2.8.
+    assert len(reply) / 2.5 < VISUAL_TOKENS
