@@ -255,7 +255,7 @@ class Analyzer:
                 spent = await store.spend_call(
                     connection, run.video_id, run.publication_id, MAX_CALLS_PER_RUN
                 )
-        except (SQLAlchemyError, OSError):
+        except SQLAlchemyError, OSError:
             raise CortexDown("slot_unavailable") from None
         if not spent:
             raise BudgetSpent("Call budget spent")
