@@ -450,7 +450,7 @@ and the day page.
   revision; retirement is one-way (trigger). The retired original stays archived.
 - **Retention.** Five years (`retain_until`, `RETENTION_YEARS`), independent of video. Video
   expiry or withdrawal never touches a still: no still FK points at a video, and a video
-  withdrawal withdraws only video and keogram assets. No deletion job exists (#79).
+  withdrawal withdraws only video and keogram assets. No deletion job is enabled.
 - **Withdraw.** `weather media withdraw <asset_id>` on a derivative tombstones that hour's still
   product: the API lists the slot as `withdrawn` with no images, and it is never republished.
 - **Media origin gate.** `0009_stills` redefines `public_api.assets` so a `still` image is
@@ -569,7 +569,7 @@ for a current segment, its unreleased input stay on staging. Resolve it:
    `weather pipeline abandon <segment_id> --actor jason`. It is recorded
    `unavailable`/`abandoned` and finalized, with the actor in `render_result` (only a segment
    that has ended); the next cleanup pass releases its chunks and
-   its render directory through the normal audited path. Record it in the issue.
+   its render directory through the normal audited path. Record it in the task or pull request for the incident.
 
 Also removed, with the same audit row: other incarnations' `tmp/<camera>/` files whose
 slot-window end and mtime are both older than `WEATHER_CLEANUP_TMP_HOURS` (6; a live writer
@@ -810,7 +810,7 @@ candidates (`candidates` by `rule:class`) and applies only the enabled ones:
 | hourly | `WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED`, `WEATHER_HOURLY_ARCHIVE_RETENTION_YEARS` (5) | Stills, originals and keograms whose America/Denver calendar date is older |
 
 An asset that an unexpired product also publishes is kept. Video expiry never touches stills,
-events, `weather_day` or slot rows. Both flags stay off until #79; #38 extends the hourly rule
+events, `weather_day` or slot rows. Both flags are off; enabling them is planned work, tracked outside this repository. #38 extends the hourly rule
 to its slot rows. Metric: `weather_expiry_candidates{rule}`.
 
 ### Orphan and tombstone GC
@@ -835,7 +835,7 @@ unless
 `WEATHER_RECOVERY_B2_VERSION_RETENTION_DAYS` (storage-infra's custody version retention) are
 set and grace ≥ max(both) + 7 days. Originals need `WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED`.
 With `WEATHER_GC_ENABLED` false (the default) it only counts candidates. The scheduler runs it
-for `weather-media` only once #36 enables it and mounts a key; metrics `weather_gc_candidates`,
+for `weather-media` only once it is enabled and given a key; metrics `weather_gc_candidates`,
 `weather_gc_deletions_total`, `weather_gc_refusals_total{reason}`.
 
 ### Hard purge
@@ -858,11 +858,11 @@ Third-party privacy can override grace, **only on Jason's explicit instruction**
    `weather staging cleanup --camera <id> --dry-run` to see whether the chunk is already
    eligible; if not, delete `/staging/sealed/<camera>/<chunk>` by hand only after that
    segment's mezzanine is past it (`segment.mezzanine_through` ≥ the chunk's slot-window end),
-   and record it in the issue. The next pass marks the row `missing`.
+   and record it in the task. The next pass marks the row `missing`.
 3. Ask storage-infra to purge the same object key from the B2 custody mirror, including its
    hidden versions; Weather keys cannot. Database backups hold only the catalog row, never
    the bytes.
-4. Record the instruction, the asset id and the command result in the issue that asked for
+4. Record the instruction, the asset id and the command result in the task that asked for
    it.
 
 ## Failure isolation

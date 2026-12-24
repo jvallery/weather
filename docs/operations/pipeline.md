@@ -328,7 +328,7 @@ commissioned 0.5 Hz (`--cadence-ms 1000` for 1 Hz) (target ≥ 3× real time) an
 (`weather-pipeline-bench-1` to `-3`) for the three-camera case: the namespace LimitRange
 caps one container at 8 CPU / 16 GiB, so three cameras never fit a single Job. Set the image
 digest under test and the expiry date, keep the Jobs off busy hosts, apply, read each JSON
-line from the logs (`"pass": true`), record them in the issue and delete the Jobs. Never run
+line from the logs (`"pass": true`), record them in the task and delete the Jobs. Never run
 it on a workstation.
 
 ## Metrics

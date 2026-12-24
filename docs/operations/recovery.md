@@ -2,8 +2,8 @@
 
 This page covers restoring weather media from its offsite custody copy, and the
 recovery times measured when it was done (#77). The current database recovery
-contract is in [database.md](database.md). [Weather#33](https://github.com/jvallery/weather/issues/33)
-tracks the isolated offsite-only database restore.
+contract is in [database.md](database.md). The isolated offsite-only database restore
+is the weekly drill described there.
 
 ## What can be restored, and from where
 
@@ -114,8 +114,8 @@ No RTO or RPO target has been set for weather media. The values above are
 measured results, and a future media target remains a proposal. At the time
 of this drill, the catalog base from the historical B2 store was older
 than the copied media. The recorded catalog recovery point was October 31, 2026,
-and the measured media RPO was 14.8 hours. Weather#33 tracks the separate
-offsite-only database proof against the current recovery contract.
+and the measured media RPO was 14.8 hours. The separate offsite-only database proof
+against the current recovery contract is now the weekly restore drill.
 
 Earlier attempts that day (operations `a` to `j`) failed closed and were torn
 down by UID. Each found a drill-harness defect, fixed in the commits on this
