@@ -457,9 +457,9 @@
   {
     "ecosystem": "npm",
     "name": "@react-router/express",
-    "version": "8.5.4",
+    "version": "8.5.5",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fexpress/8.5.4"
+    "source": "https://registry.npmjs.org/%40react-router%2Fexpress/8.5.5"
   },
   {
     "ecosystem": "npm",
@@ -471,9 +471,9 @@
   {
     "ecosystem": "npm",
     "name": "@react-router/node",
-    "version": "8.5.4",
+    "version": "8.5.5",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fnode/8.5.4"
+    "source": "https://registry.npmjs.org/%40react-router%2Fnode/8.5.5"
   },
   {
     "ecosystem": "npm",
@@ -502,6 +502,13 @@
     "version": "0.14.2",
     "license": "MIT",
     "source": "https://registry.npmjs.org/%40remix-run%2Fnode-fetch-server/0.14.2"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@remix-run/node-fetch-server",
+    "version": "1.2.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40remix-run%2Fnode-fetch-server/1.2.0"
   },
   {
     "ecosystem": "npm",
@@ -632,16 +639,16 @@
   {
     "ecosystem": "npm",
     "name": "@tanstack/query-core",
-    "version": "5.108.7",
+    "version": "5.108.8",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.108.7"
+    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.108.8"
   },
   {
     "ecosystem": "npm",
     "name": "@tanstack/react-query",
-    "version": "5.108.7",
+    "version": "5.108.8",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.108.7"
+    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.108.8"
   },
   {
     "ecosystem": "npm",
@@ -2333,9 +2340,9 @@
   {
     "ecosystem": "npm",
     "name": "react-router",
-    "version": "8.5.4",
+    "version": "8.5.5",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/react-router/8.5.4"
+    "source": "https://registry.npmjs.org/react-router/8.5.5"
   },
   {
     "ecosystem": "npm",
