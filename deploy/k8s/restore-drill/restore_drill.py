@@ -264,21 +264,25 @@ class Drill:
         self.created_uid = made["metadata"]["uid"]
 
     def recovery_log(self) -> str:
+        """The log of the restore itself: the full-recovery Job's Pod up to CloudNativePG 1.30,
+        from 1.31 the bootstrap-instance init container of the instance Pod."""
         pods = self.kube.request(
             "GET",
             "/api/v1/namespaces/weather/pods",
             query={"labelSelector": f"batch.kubernetes.io/job-name={self.name}-1-full-recovery"},
         )
+        sources = [(pod["metadata"]["name"], "full-recovery") for pod in pods["items"]]
         text = ""
-        for pod in pods["items"]:
+        for pod, container in sources or [(f"{self.name}-1", "bootstrap-instance")]:
             try:
                 text += self.kube.request(
                     "GET",
-                    f"/api/v1/namespaces/weather/pods/{pod['metadata']['name']}/log",
-                    query={"container": "full-recovery", "tailLines": "400"},
+                    f"/api/v1/namespaces/weather/pods/{pod}/log",
+                    query={"container": container, "tailLines": "400"},
                     raw=True,
                 )
             except RuntimeError:
+                # Not there yet, or (up to 1.30) an instance Pod without that container.
                 continue
         return text
 

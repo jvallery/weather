@@ -204,6 +204,26 @@ class DatabaseManifestTests(unittest.TestCase):
         self.assertEqual(set(cluster["spec"]["inheritedMetadata"]), {"labels"})
         self.assertEqual(cluster["spec"]["postgresql"]["parameters"]["log_statement"], "none")
 
+    def test_drill_reads_the_recovery_log_from_the_job_or_else_the_init_container(self):
+        class Kube:
+            def __init__(self, job_pods):
+                self.job_pods, self.read = job_pods, []
+
+            def request(self, method, path, query=None, raw=False):
+                if not raw:
+                    return {"items": [{"metadata": {"name": name}} for name in self.job_pods]}
+                self.read.append((path.split("/")[-2], query["container"]))
+                return "log"
+
+        for job_pods, expected in (
+            (["copy-1-full-recovery-x"], ("copy-1-full-recovery-x", "full-recovery")),
+            ([], (drill.COPY + "-1", "bootstrap-instance")),
+        ):
+            run = drill.Drill.__new__(drill.Drill)
+            run.name, run.kube = drill.COPY, Kube(job_pods)
+            self.assertEqual(run.recovery_log(), "log")
+            self.assertEqual(run.kube.read, [expected])
+
     def test_drill_copy_is_owned_by_its_job(self):
         owner = {"apiVersion": "batch/v1", "kind": "Job", "name": "j", "uid": "u"}
         self.assertEqual(self._copy(owner)["metadata"]["ownerReferences"], [owner])
