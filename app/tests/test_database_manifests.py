@@ -5,6 +5,7 @@ import datetime as dt
 import importlib.util
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -223,6 +224,20 @@ class DatabaseManifestTests(unittest.TestCase):
             run.name, run.kube = drill.COPY, Kube(job_pods)
             self.assertEqual(run.recovery_log(), "log")
             self.assertEqual(run.kube.read, [expected])
+
+    def test_drill_retries_the_copy_while_its_pod_is_replaced(self):
+        calls = []
+
+        async def counts(dsn, cutoff):
+            calls.append(cutoff)
+            if len(calls) == 1:
+                raise ConnectionRefusedError
+            return {"rows": {}}
+
+        with mock.patch.object(drill, "counts", counts), mock.patch.object(drill.time, "sleep"):
+            run = drill.Drill.__new__(drill.Drill)
+            self.assertEqual(run.copy_counts({}, None), {"rows": {}})
+        self.assertEqual(len(calls), 2)
 
     def test_drill_copy_is_owned_by_its_job(self):
         owner = {"apiVersion": "batch/v1", "kind": "Job", "name": "j", "uid": "u"}
