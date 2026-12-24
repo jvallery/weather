@@ -60,7 +60,8 @@ REPAIRS = 1
 MAX_CALLS_PER_RUN = 80
 SLOT_WAIT_SECONDS = 600.0
 BACKOFF_SECONDS = (5.0, 20.0)
-VISUAL_TOKENS = 1024
+# Room for every category, each citing every frame of its window; 1024 cut full replies off.
+VISUAL_TOKENS = 4096
 EVIDENCE_LOOKBACK = timedelta(days=3)
 EVIDENCE_INTERVAL = timedelta(minutes=15)
 MAX_REFRESHES = 3
@@ -254,7 +255,7 @@ class Analyzer:
                 spent = await store.spend_call(
                     connection, run.video_id, run.publication_id, MAX_CALLS_PER_RUN
                 )
-        except (SQLAlchemyError, OSError):
+        except SQLAlchemyError, OSError:
             raise CortexDown("slot_unavailable") from None
         if not spent:
             raise BudgetSpent("Call budget spent")
