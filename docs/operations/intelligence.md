@@ -32,7 +32,7 @@ When late telemetry changes a recent revision's measurements (checked every 15 m
 
 ## Metrics
 
-`/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules belong to monitoring-stack (#50).
+`/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules belong to monitoring-stack.
 
 ## Model changes
 
