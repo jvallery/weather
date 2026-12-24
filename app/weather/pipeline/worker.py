@@ -460,8 +460,12 @@ class Worker:
                 rendered_through = (
                     renderer.geometry.owned(0, renderer.rendered)[1] if renderer.rendered else None
                 )
-                for chunk in self.index.refresh(
-                    renderer.geometry.start, min(renderer.geometry.end, current)
+                # In a thread: after a restart this reads every staged chunk's header, up to a
+                # minute (#473). Every reader of the index is awaited by this loop: no lock.
+                for chunk in await asyncio.to_thread(
+                    self.index.refresh,
+                    renderer.geometry.start,
+                    min(renderer.geometry.end, current),
                 ):
                     if rendered_through is not None and not chunk.readded and not resumed:
                         late = sum(
