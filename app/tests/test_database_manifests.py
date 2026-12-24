@@ -5,7 +5,6 @@ import datetime as dt
 import importlib.util
 import sys
 import unittest
-from unittest import mock
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -234,7 +233,7 @@ class DatabaseManifestTests(unittest.TestCase):
                 raise ConnectionRefusedError
             return {"rows": {}}
 
-        with mock.patch.object(drill, "counts", counts), mock.patch.object(drill.time, "sleep"):
+        with patch.object(drill, "counts", counts), patch.object(drill.time, "sleep"):
             run = drill.Drill.__new__(drill.Drill)
             self.assertEqual(run.copy_counts({}, None), {"rows": {}})
         self.assertEqual(len(calls), 2)
