@@ -32,6 +32,12 @@ FRAME_WIDTH = 768
 JPEG_QUALITY = 80
 KEOGRAM_MIN_WIDTH = 256
 DECODE_SECONDS = 900
+# FFmpeg sizes its decoder, filter and encoder pools by the host's cores, not by the container's
+# limit of 2 CPUs, and was throttled in nearly every period. Two decoder threads with one filter
+# and one encoder thread stay inside the limit, are no slower, and select the same bytes.
+DECODE_THREADS = "2"
+FILTER_THREADS = "1"
+ENCODE_THREADS = "1"
 # The web rendition and keogram are bounded by the publication contract; refuse anything else.
 MAX_RENDITION_BYTES = 2 * 1024 * 1024 * 1024
 MAX_KEOGRAM_PIXELS = 4096 * 1024
@@ -133,6 +139,10 @@ def sample_frames(path: Path, indices: Sequence[int], directory: Path) -> list[I
         "-hide_banner",
         "-loglevel",
         "error",
+        "-filter_threads",
+        FILTER_THREADS,
+        "-threads",
+        DECODE_THREADS,
         "-i",
         str(path),
         "-an",
@@ -143,6 +153,8 @@ def sample_frames(path: Path, indices: Sequence[int], directory: Path) -> list[I
         # The qualified FFmpeg has no PNG encoder; near-lossless MJPEG, re-encoded below.
         "-c:v",
         "mjpeg",
+        "-threads",
+        ENCODE_THREADS,
         "-q:v",
         "2",
         "-pix_fmt",
