@@ -541,6 +541,28 @@ def test_one_ffmpeg_pass_returns_exactly_the_selected_frames(tmp_path: Path) -> 
     assert len(sample_frames(clip, list(range(120)), frames)) == 120
 
 
+def test_the_frame_decode_caps_every_ffmpeg_thread_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        commands.append(command)
+        PILImage.new("RGB", (32, 18)).save(tmp_path / "frame-00001.jpg")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr("weather.ai.media.binary", lambda: "ffmpeg")
+    monkeypatch.setattr("weather.ai.media.subprocess.run", run)
+    assert len(sample_frames(tmp_path / "clip.mp4", [0], tmp_path)) == 1
+    (command,) = commands
+    source = command.index("-i")
+    # Each pool otherwise defaults to the host's cores; the container has 2 CPUs.
+    decoder, encoder = command[:source], command[source:]
+    assert decoder[decoder.index("-threads") + 1] == "2"
+    assert decoder[decoder.index("-filter_threads") + 1] == "1"
+    assert encoder[encoder.index("-threads") + 1] == "1"
+
+
 # Manifests ----------------------------------------------------------------------------------
 
 
