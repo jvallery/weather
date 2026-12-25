@@ -5,8 +5,7 @@
 # Credentials: Secret weather-pg-archive-s3-writer (bucket weather-pg-archive, read/write), minted
 # by the storage owner's Garage executor on 2026-11-28. No plaintext value is in Git. The keys this
 # store selects are attested in weather-pg-backup-credential-contract.yaml.
-# The previous stores stay declared and are no longer written: weather-pg-local (to 2026-11-28)
-# and weather-pg-b2 (to 2026-10-31).
+# The previous store weather-pg-local (to 2026-11-28) stays declared and is no longer written.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:

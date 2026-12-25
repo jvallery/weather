@@ -99,12 +99,6 @@ do not bypass admission or alert rules.
   measured by the weekly restore drill from B2 (see "Restore drill"). Longhorn B2
   backups of the Garage volumes (storage-infra#1567) are no longer the
   database's offsite route.
-- **Historical B2 store.** `weather-pg-b2` (`s3://weather-db-vallery/cnpg/weather-pg`,
-  writer `weather-pg-backup-b2-writer`, which cannot permanently erase versions,
-  storage-infra#1112) has received nothing since 2026-10-31. It has no
-  `retentionPolicy`; its B2 lifecycle hides objects after 33 days and deletes
-  hidden versions 7 days later, so its history expires on its own. Don't add a
-  retention policy to it.
 - Alerts (monitoring-stack): `WeatherDbBaseBackupStale` (>26 h) and
   `WeatherDbWalArchiveStale` (>30 min). Inspect with
   `kubectl -n weather get backups.postgresql.cnpg.io,scheduledbackups,objectstores`
@@ -122,8 +116,8 @@ The WAL archiver and the daily base backup write to ObjectStore `weather-pg-arch
 archiving continues during a WAN outage. While the NAS-backed Garage is unreachable, WAL
 archiving fails and `pg_wal` grows until it is back; watch the volume.
 The restore drill reads the B2 custody copy of `weather-pg-archive`, not the archive itself
-(see "Restore drill"). The retired stores `weather-pg-local` (to 2026-11-28) and
-`weather-pg-b2` (to 2026-10-31) stay declared for their history.
+(see "Restore drill"). The retired store `weather-pg-local` (to 2026-11-28) stays declared
+for its history.
 The writer and reader Secrets (`weather-pg-archive-s3-{writer,reader}`) are provided by the
 storage owner and carry only `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; the Garage
 region `garage` comes from the sidecar env in `object-store-archive.yaml`, not from the

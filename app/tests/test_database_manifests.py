@@ -50,12 +50,10 @@ class DatabaseManifestTests(unittest.TestCase):
 
     def test_production_retention_and_authority(self):
         cluster = yaml.safe_load((ROOT / "deploy/k8s/database/cluster.yaml").read_text())
-        store = yaml.safe_load((ROOT / "deploy/k8s/database/object-store.yaml").read_text())
-        for obj in (cluster, store):
-            self.assertEqual(
-                obj["metadata"]["annotations"]["argocd.argoproj.io/sync-options"],
-                "Prune=false,Delete=false",
-            )
+        self.assertEqual(
+            cluster["metadata"]["annotations"]["argocd.argoproj.io/sync-options"],
+            "Prune=false,Delete=false",
+        )
         self.assertEqual(
             cluster["spec"]["inheritedMetadata"]["annotations"]["argocd.argoproj.io/sync-options"],
             "Prune=false,Delete=false",
@@ -79,12 +77,7 @@ class DatabaseManifestTests(unittest.TestCase):
         self.assertEqual(parameters["log_min_error_statement"], "panic")
         self.assertEqual(parameters["log_min_duration_statement"], "-1")
         self.assertEqual(parameters["log_duration"], "off")
-        self.assertNotIn("retentionPolicy", store["spec"])
         self.assertNotIn("retentionPolicy", cluster["spec"].get("backup", {}))
-        self.assertEqual(
-            {r["name"] for r in store["spec"]["configuration"]["s3Credentials"].values()},
-            {"weather-pg-backup-b2-writer"},
-        )
         roles = cluster["spec"]["managed"]["roles"]
         self.assertEqual(
             {r["name"] for r in roles},
@@ -119,7 +112,7 @@ class DatabaseManifestTests(unittest.TestCase):
 
     def test_wal_archiver_is_the_nas_backed_archive_store(self):
         # weather#334: base backups and WAL go to the NAS-backed Garage bucket, and the
-        # retired stores stay declared, keep their history and are never pruned.
+        # retired store stays declared, keeps its history and is never pruned.
         cluster = yaml.safe_load((ROOT / "deploy/k8s/database/cluster.yaml").read_text())
         archive = yaml.safe_load(
             (ROOT / "deploy/k8s/database/object-store-archive.yaml").read_text()
@@ -146,7 +139,7 @@ class DatabaseManifestTests(unittest.TestCase):
         kustomization = yaml.safe_load(
             (ROOT / "deploy/k8s/database/kustomization.yaml").read_text()
         )
-        for name in ("object-store-archive.yaml", "object-store-local.yaml", "object-store.yaml"):
+        for name in ("object-store-archive.yaml", "object-store-local.yaml"):
             self.assertIn(name, kustomization["resources"])
         local = yaml.safe_load((ROOT / "deploy/k8s/database/object-store-local.yaml").read_text())
         self.assertEqual(local["metadata"]["name"], "weather-pg-local")
