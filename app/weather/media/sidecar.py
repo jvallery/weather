@@ -49,7 +49,8 @@ def _video(document: Document, segment: Segment) -> Document:
     shares = list(exposure["frames"])[:frames]
     shares += shares[-1:] * (frames - len(shares))
     filled = []
-    for run in exposure["filled"]:
+    # The first sidecars were written before gaps were filled and have no such list.
+    for run in exposure.get("filled", []):
         for first, last in _ranges([(run["first"], run["last"])], stored, frames):
             filled.append({**run, "first": first, "last": last})
     provenance = {k: v for k, v in document["provenance"].items() if k != "inputs"}
@@ -72,7 +73,7 @@ def _video(document: Document, segment: Segment) -> Document:
                 **exposure,
                 "rendered": frames - sum(last - first for first, last in gaps),
                 "gaps": gaps,
-                "filled": filled,
+                **({"filled": filled} if "filled" in exposure else {}),
                 "frames": shares,
             },
         },
