@@ -3,7 +3,6 @@ kind: Kustomization
 namespace: weather
 resources:
   - cluster.yaml
-  - object-store.yaml
   - object-store-local.yaml
   - object-store-archive.yaml
   - scheduled-backup.yaml
