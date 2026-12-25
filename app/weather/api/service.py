@@ -4,7 +4,8 @@
 import asyncio
 import math
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from typing import Any
@@ -18,6 +19,7 @@ from weather.products import almanac
 from weather.timemodel import SiteConfig, WeatherDay, day_for, weather_day
 
 from . import events as feed
+from .admission import REASONS, Admission, Busy
 from .cursors import CursorCodec, EventPosition, Position
 from .models import (
     MAX_POINTS,
@@ -50,6 +52,7 @@ from .registry import (
     DEFAULT_CADENCES,
     ENTRIES,
     REGISTRY,
+    REPORT_SECONDS,
     Cadence,
     Entry,
     Family,
@@ -78,6 +81,10 @@ AGGREGATE_WINDOW = {"obs_st": timedelta(days=92), "rapid_wind": timedelta(days=7
 # A year of local-day bins (366 per statistic) for station reports: the History year view.
 DAY_WINDOW = {"obs_st": timedelta(days=366), "rapid_wind": timedelta(days=7)}
 ROSE_MAX_BINS = 400
+# What a read costs: days of one-minute reports scanned, once per metric. The most is every
+# metric over the widest interval window; a year of one metric takes about 4 s.
+MAX_COST = 8 * 92
+HEAVY_COST = 62
 VARIABLE_RESULTANT = 0.1
 # Almanac windows are whole local days; one window reads at most a year of one-minute reports.
 MAX_ALMANAC_DAYS = 366
@@ -242,6 +249,14 @@ class ApiMetrics:
         self.db_errors = Counter(
             "weather_api_db_errors_total", "Failed database reads", ["operation"], registry=registry
         )
+        self.refusals = Counter(
+            "weather_api_history_refusals_total",
+            "History reads answered 429 by reason",
+            ["reason"],
+            registry=registry,
+        )
+        for reason in REASONS:
+            self.refusals.labels(reason)
         for result in ("live", "cached", "unavailable"):
             self.cache.labels(result)
         for operation in (
@@ -296,7 +311,9 @@ class WeatherService:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
         site: SiteConfig | None = None,
+        admission: Admission | None = None,
     ) -> None:
+        self.admission = admission or Admission()
         self.reader, self.cursors, self.cadences = reader, cursors, dict(cadences)
         # Observer for derived astronomy: the app passes the public point (`read_site`).
         self.site = site
@@ -365,9 +382,40 @@ class WeatherService:
         recent = self._monotonic() - self._db_ok_at < READY_SECONDS
         return recent or self._servable() is not None
 
+    # History admission --------------------------------------------------------------------
+
+    @asynccontextmanager
+    async def _admitted(
+        self, client: str | None, cost: float, operation: str
+    ) -> AsyncIterator[float]:
+        """A slot for one request, which ends by the deadline whatever it is waiting for."""
+        try:
+            async with self.admission.enter(client, heavy=cost > HEAVY_COST) as deadline:
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    yield deadline
+        except Busy as error:
+            self.metrics.refusals.labels(error.reason).inc()
+            raise PublicError("busy", "Weather history is busy; retry shortly.") from None
+        except TimeoutError:
+            self.metrics.db_errors.labels(operation).inc()
+            raise unavailable() from None
+
+    @staticmethod
+    def _require_cost(cost: float) -> None:
+        if cost > MAX_COST:
+            raise PublicError(
+                "range_too_large", "Too much history in one request; select fewer metrics or days."
+            )
+
+    def _cost(self, family: Family, start: datetime, end: datetime) -> float:
+        reports = REPORT_SECONDS / self.cadences[family].interval_seconds
+        return (end - start) / timedelta(days=1) * reports
+
     # Observations ------------------------------------------------------------------------
 
-    async def observations(self, query: ObservationQuery) -> Observations:
+    async def observations(
+        self, query: ObservationQuery, client: str | None = None
+    ) -> Observations:
         entries = [sourced(metric) for metric in query.metrics]
         families = {source.family for _, source in entries}
         if len(families) != 1:
@@ -391,14 +439,16 @@ class WeatherService:
         )
         rows_per_page = max(1, query.limit // len(query.metrics))
         try:
-            rows, snapshot = await self.reader.observations(
-                family,
-                end=query.end,
-                snapshot=position.snapshot if position else None,
-                after_time=position.after_time if position else query.start,
-                after_id=position.after_id if position else UUID(int=0),
-                rows=rows_per_page + 1,
-            )
+            # One page is one short statement, whatever the window.
+            async with self._admitted(client, 0, "observations"):
+                rows, snapshot = await self.reader.observations(
+                    family,
+                    end=query.end,
+                    snapshot=position.snapshot if position else None,
+                    after_time=position.after_time if position else query.start,
+                    after_id=position.after_id if position else UUID(int=0),
+                    rows=rows_per_page + 1,
+                )
         except SourceUnavailable:
             self.metrics.db_errors.labels("observations").inc()
             raise unavailable() from None
@@ -511,7 +561,7 @@ class WeatherService:
 
     # Aggregates --------------------------------------------------------------------------
 
-    async def aggregates(self, query: AggregateQuery) -> Aggregates:
+    async def aggregates(self, query: AggregateQuery, client: str | None = None) -> Aggregates:
         selected = [sourced(metric) for metric in query.metrics]
         for entry, _ in selected:
             for statistic in query.statistics:
@@ -525,6 +575,8 @@ class WeatherService:
                 raise PublicError(
                     "range_too_large", "The aggregate window is too long for this metric."
                 )
+        cost = sum(self._cost(source.family, query.start, query.end) for _, source in selected)
+        self._require_cost(cost)
         bins = bin_spec(query)
         count = len(bin_list(bins))
         if count * len(query.metrics) * len(query.statistics) > MAX_POINTS:
@@ -541,9 +593,12 @@ class WeatherService:
                 "range_too_large", "Too many wind-rose intervals; choose a coarser resolution."
             )
         items: list[Aggregate] = []
-        for entry, _ in selected:
-            items.extend(await self._summaries(entry, query.statistics, bins, "aggregates"))
-        imported = await self._imported()
+        async with self._admitted(client, cost, "aggregates") as deadline:
+            for entry, _ in selected:
+                items.extend(
+                    await self._summaries(entry, query.statistics, bins, "aggregates", deadline)
+                )
+            imported = await self._imported()
         return Aggregates(
             generated_at=self.now(),
             start=query.start,
@@ -566,7 +621,12 @@ class WeatherService:
         return ImportedHistory(source=row["source"], start=row["start"], last=row["last"])
 
     async def _summaries(
-        self, entry: Entry, statistics: list[str], bins: BinSpec, operation: str
+        self,
+        entry: Entry,
+        statistics: list[str],
+        bins: BinSpec,
+        operation: str,
+        deadline: float,
     ) -> list[Aggregate]:
         """The one on-read aggregate engine every product uses (no second recipe)."""
         assert entry.source is not None
@@ -577,6 +637,7 @@ class WeatherService:
                 cap=timedelta(seconds=self.cadences[entry.source.family].cap_seconds),
                 wind=entry.metric == "wind_direction",
                 rose="rose" in statistics,
+                deadline=deadline,
             )
         except SourceUnavailable:
             self.metrics.db_errors.labels(operation).inc()
@@ -585,8 +646,18 @@ class WeatherService:
 
     # Almanac (#42) -----------------------------------------------------------------------
 
-    async def almanac(self, query: AlmanacQuery) -> Almanac:
+    async def almanac(self, query: AlmanacQuery, client: str | None = None) -> Almanac:
         """Local almanac products computed on read from the same aggregates."""
+        if query.product == "astronomy":
+            return await self._almanac(query, math.inf)
+        windows = [(query.start, query.end), *([query.comparison] if query.comparison else [])]
+        # A comparison reads each window twice: as a whole and by day.
+        cost = sum(self._cost("obs_st", *window) for window in windows) * len(windows)
+        self._require_cost(cost)
+        async with self._admitted(client, cost, "almanac") as deadline:
+            return await self._almanac(query, deadline)
+
+    async def _almanac(self, query: AlmanacQuery, deadline: float) -> Almanac:
         days = almanac_days(query.start, query.end)
         comparison_days = almanac_days(*query.comparison) if query.comparison else []
         entry: Entry | None = None
@@ -618,7 +689,7 @@ class WeatherService:
         metric, statistic = query.metric, query.statistic
         if product == "record":
             assert entry is not None and statistic is not None
-            windows = await self._summaries(entry, [statistic], day_bins(days), "almanac")
+            windows = await self._summaries(entry, [statistic], day_bins(days), "almanac", deadline)
             items = almanac.record_items(
                 windows, descending=statistic != "min", history_start=history_start
             )
@@ -626,14 +697,14 @@ class WeatherService:
         elif product == "rain_day":
             entry = REGISTRY["precipitation"]
             metric, statistic, unit = entry.metric, "sum", entry.unit
-            windows = await self._summaries(entry, ["sum"], day_bins(days), "almanac")
+            windows = await self._summaries(entry, ["sum"], day_bins(days), "almanac", deadline)
             items = almanac.rain_day_items(windows, history_start=history_start)
             label = "Observed rain per local day; partial days are never scaled up"
         elif product == "wind_rose_bin":
             entry = REGISTRY["wind_direction"]
             metric, statistic, unit = entry.metric, "rose", "m/s"
             windows = await self._summaries(
-                entry, ["rose"], whole_bin(query.start, query.end), "almanac"
+                entry, ["rose"], whole_bin(query.start, query.end), "almanac", deadline
             )
             items = almanac.rose_items(windows[0])
             label = (
@@ -652,8 +723,12 @@ class WeatherService:
                 ((query.start, query.end), days),
                 (query.comparison, comparison_days),
             ):
-                (whole,) = await self._summaries(entry, [statistic], whole_bin(*side), "almanac")
-                daily = await self._summaries(entry, [statistic], day_bins(side_days), "almanac")
+                (whole,) = await self._summaries(
+                    entry, [statistic], whole_bin(*side), "almanac", deadline
+                )
+                daily = await self._summaries(
+                    entry, [statistic], day_bins(side_days), "almanac", deadline
+                )
                 windows.append(whole)
                 sides.append(almanac.comparison_window(whole, daily))
             items = [almanac.compare(*sides)]

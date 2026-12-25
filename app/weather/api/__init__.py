@@ -36,9 +36,10 @@ from .timelapses import Catalog, DatabaseSource, TimelapseCursor
 CURSOR_KEY = Path("/var/run/weather-api-cursor/CURSOR_HMAC_KEY")
 # The optional weather-site Secret; only its dawn and dusk offsets are used (`public_site`).
 SITE_FILE = Path("/var/run/weather-site/site.json")
-# Four connections per pod, no overflow: two replicas plus a surge pod stay far below the
-# weather_api role's limit of 40, and a saturated API pool cannot starve other roles.
-POOL_SIZE = 4
+# Five connections per pod, no overflow (history reads hold at most three): two replicas plus a
+# surge pod stay far below the weather_api role's limit of 40, and a saturated API pool cannot
+# starve other roles.
+POOL_SIZE = 5
 log = logging.getLogger("weather.api")
 
 

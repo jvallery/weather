@@ -39,6 +39,10 @@ ERRORS: dict[int | str, dict[str, Any]] = {
     400: {"model": Problem, "description": "Invalid request."},
     503: {"model": Problem, "description": "Weather data is temporarily unavailable."},
 }
+HISTORY_ERRORS: dict[int | str, dict[str, Any]] = {
+    **ERRORS,
+    429: {"model": Problem, "description": "History is busy; retry after Retry-After."},
+}
 STATUS = {"unavailable": 503, "busy": 429}
 # A search body is a few hundred bytes; refuse to parse anything far larger.
 MAX_SEARCH_BODY = 16 * 1024
@@ -70,6 +74,12 @@ def etag_matches(header: str | None, tag: str) -> bool:
         return False
     wanted = tag.removeprefix("W/")
     return any(item.strip().removeprefix("W/") in (wanted, "*") for item in header.split(","))
+
+
+def visitor(request: Request) -> str | None:
+    """The visitor's address as Cloudflare states it. Page renders and in-cluster callers have
+    none; the web bounds its visitors itself."""
+    return request.headers.get("cf-connecting-ip")
 
 
 def _service(request: Request) -> WeatherService:
@@ -116,12 +126,12 @@ async def get_current(
     "/api/v1/weather/observations",
     response_model=Observations,
     operation_id="getObservations",
-    responses=ERRORS,
+    responses=HISTORY_ERRORS,
 )
 async def get_observations(
     request: Request, response: Response, query: Annotated[ObservationQuery, Query()]
 ) -> Observations:
-    result = await _service(request).observations(query)
+    result = await _service(request).observations(query, visitor(request))
     response.headers["Cache-Control"] = "no-store"
     return result
 
@@ -130,12 +140,12 @@ async def get_observations(
     "/api/v1/weather/aggregates",
     response_model=Aggregates,
     operation_id="getAggregates",
-    responses=ERRORS,
+    responses=HISTORY_ERRORS,
 )
 async def get_aggregates(
     request: Request, response: Response, query: Annotated[AggregateQuery, Query()]
 ) -> Aggregates:
-    result = await _service(request).aggregates(query)
+    result = await _service(request).aggregates(query, visitor(request))
     response.headers["Cache-Control"] = "public, max-age=60"
     return result
 
@@ -144,12 +154,12 @@ async def get_aggregates(
     "/api/v1/weather/almanac",
     response_model=Almanac,
     operation_id="getAlmanac",
-    responses=ERRORS,
+    responses=HISTORY_ERRORS,
 )
 async def get_almanac(
     request: Request, response: Response, query: Annotated[AlmanacQuery, Query()]
 ) -> Almanac:
-    result = await _service(request).almanac(query)
+    result = await _service(request).almanac(query, visitor(request))
     response.headers["Cache-Control"] = "public, max-age=60"
     return result
 
