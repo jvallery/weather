@@ -7,6 +7,18 @@ import variants from "../fixtures/analysis.json";
 
 const parse = (value: unknown) => analysisField.parse(value);
 
+test("missing analysis leaves playback available on both video and day pages", () => {
+  const unavailable = { ...variants.pending, state: "unavailable" };
+  const missing = parse({ ...unavailable, reason: "no_analysis" });
+  const media = parse({ ...unavailable, reason: "media_unavailable" });
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(<AnalysisPanel analysis={missing} compact={compact} />);
+    expect(html).toContain("No AI description is available.");
+    expect(html).not.toMatch(/Pending|retried|no playable media/);
+    expect(renderToStaticMarkup(<AnalysisPanel analysis={media} compact={compact} />)).toContain("no playable media");
+  }
+});
+
 test("every state carries the AI label, its state and, when complete or degraded, provenance and coverage", () => {
   for (const [state, value] of Object.entries(variants)) {
     const html = renderToStaticMarkup(<AnalysisPanel analysis={parse(value)} />);

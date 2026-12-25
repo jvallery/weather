@@ -9,7 +9,7 @@ const STATES: Record<Analysis["state"], string> = {
   complete: "Complete",
   degraded: "Degraded · not every hour was reviewed visually",
   failed: "Failed · no description could be validated",
-  unavailable: "Unavailable · no playable media to analyse",
+  unavailable: "Unavailable",
 };
 const REASONS: Record<string, string> = {
   cortex_unavailable: "The inference service was unavailable; it is retried nightly for 7 days.",
@@ -45,9 +45,12 @@ export function AnalysisPanel({ analysis, compact = false }: { analysis: Analysi
   const coverage = analysis.coverage;
   const provenance = analysis.provenance;
   const why = reason(analysis);
+  const status = analysis.state === "unavailable" && analysis.reason === "media_unavailable"
+    ? "Unavailable · no playable media to analyse"
+    : STATES[analysis.state];
   const ai = analysis.author === "ai";
   return <div className="analysis">
-    <p className="provenance"><strong>{LABELS[analysis.author]}</strong> · {STATES[analysis.state]}</p>
+    <p className="provenance"><strong>{LABELS[analysis.author]}</strong> · {status}</p>
     {analysis.description ? <p className="description">{analysis.description}</p> : <p className="muted">No AI description is available.</p>}
     {analysis.stale && <p className="notice">Station measurements changed after this description; a refreshed summary is queued.</p>}
     {!compact && why && <p className="small">{why}</p>}

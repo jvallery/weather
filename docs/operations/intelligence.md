@@ -19,7 +19,7 @@ States (`weather.analysis.state`, served as `analysis.state` on `/api/v1/timelap
 | `complete` | Every available hour window passed Stage A validation. |
 | `degraded` | Some windows did not (`visual_partial`), none did (`visual_invalid`), or the call budget ran out (`call_budget`): the text covers the reviewed windows plus the measured summary. |
 | `failed` | The rendition is missing or invalid, neither imagery nor measurements yielded a sentence, or it was still pending 7 days after its first attempt (a head queued while intel is disabled never expires unattempted). |
-| `unavailable` | API only: the video has no playable media. |
+| `unavailable` | The API returns `media_unavailable` for unplayable media and `no_analysis` for a playable video with no analysis record. Nightly retries require an existing pending record. |
 
 When late telemetry changes a recent revision's measurements (checked every 15 min for 3 days after the video ends), the head is marked `stale` and one `analysis.synthesize` job per video, base revision and local day re-renders the templates from the stored observations and the new packet (refresh `measurements`), keeping the model, prompt and schema hashes that produced the observations. It makes no Cortex call, so it never waits on Cortex or the breaker. A video gets at most 3 such refreshes.
 
