@@ -18,10 +18,12 @@ PVCs or the namespace to redeploy.**
   memory bounds stay unchanged. Recheck node capacity, namespace quota and actual
   SQL/HTTP latency before changing these bounds.
 - Image: the `linux/amd64` build of upstream `ghcr.io/cloudnative-pg/postgresql:16.16-<build>-standard-trixie`,
-  copied into `jvallery/weather-cnpg-postgresql` through `mirrors.txt` (#335), pinned as
-  `:16.16-<build>-standard-trixie@sha256:…` with `imagePullSecrets: zot-origin-cluster-pull`
-  in `cluster.yaml`, the restore-drill copy and the acceptance role-logins check. To move it, add the
-  newer build to `mirrors.txt`, merge, then repin all three in a second pull request.
+  from the shared upstream copy `jvallery/mirror-ghcr-io-cloudnative-pg-postgresql`, pinned as
+  `:16.16-<build>-standard-trixie-<first 12 digits of the digest>@sha256:…` with
+  `imagePullSecrets: zot-origin-cluster-pull` in `cluster.yaml`, the restore-drill copy and the
+  acceptance role-logins check. The maintainer adds a newer build to that copy; then repin all three in
+  one pull request. A new name or digest rolls the database, so take an on-demand backup first. The older
+  copy `jvallery/weather-cnpg-postgresql` (`mirrors.txt`, #335) holds the same digest and stays as the rollback.
   CNPG admission rejects a digest-only `imageName`. The image ships pgvector 1.0.0; the
   installed extension stays at its created version until `ALTER EXTENSION vector UPDATE`.
 - Database `weather` is owned by `weather_migrator`. Managed login roles are
