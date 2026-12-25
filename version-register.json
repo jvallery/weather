@@ -111,7 +111,7 @@
       "installed": {
         "version": "16.16-202612210809-standard-trixie",
         "digest": "sha256:710cad96fcad1be7e3906d4a151a253b6ffe11ec987171067ec8699351b8fb75",
-        "image": "registry.vallery.net/jvallery/weather-cnpg-postgresql",
+        "image": "registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql",
         "source": "deploy/k8s/database/cluster.yaml (CNPG Cluster imageName)",
         "read_at": "2026-12-22"
       },
