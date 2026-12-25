@@ -295,11 +295,15 @@ def analysis_row(video: UUID, **changes: Any) -> dict[str, Any]:
 
 
 def test_analysis_is_labelled_pinned_and_never_raw() -> None:
-    done, waiting, broken, moved = row(1), row(2), row(3, web_asset_id=None), row(4)
-    api, source = client([done, waiting, broken, moved])
+    done, missing, broken, moved = row(1), row(2), row(3, web_asset_id=None), row(4)
+    queued = row(5)
+    api, source = client([done, missing, broken, moved, queued])
     source.analysis_rows = {
         done["id"]: analysis_row(done["id"]),
         broken["id"]: analysis_row(broken["id"]),
+        queued["id"]: analysis_row(
+            queued["id"], state="pending", reason=None, revision=None, revision_state=None,
+        ),
         # A new media revision: the head is pending and the old revision does not join.
         moved["id"]: analysis_row(
             moved["id"], state="pending", reason="cortex_unavailable", revision=None,
@@ -324,10 +328,14 @@ def test_analysis_is_labelled_pinned_and_never_raw() -> None:
         "keogram_used": False,
     }
     assert complete["coverage"]["windows_reviewed"] == 10
-    assert items[str(waiting["id"])]["state"] == "pending"
-    assert items[str(waiting["id"])]["description"] is None
+    absent = items[str(missing["id"])]
+    assert absent["state"] == "unavailable" and absent["reason"] == "no_analysis"
+    assert absent["description"] is None and absent["revision"] is None
+    assert items[str(broken["id"])]["reason"] == "media_unavailable"
     assert items[str(broken["id"])]["state"] == "unavailable"
     assert items[str(broken["id"])]["description"] is None
+    fresh = items[str(queued["id"])]
+    assert fresh["state"] == "pending" and fresh["reason"] is None
     pending = items[str(moved["id"])]
     assert pending["state"] == "pending" and pending["reason"] == "cortex_unavailable"
     assert pending["description"] is None and pending["claims"] == []

@@ -391,9 +391,9 @@ ANALYSIS_COLUMNS = (
 )
 
 
-def _no_analysis(state: Literal["pending", "unavailable"], reason: str | None) -> Analysis:
+def _no_analysis(reason: str) -> Analysis:
     return Analysis(
-        state=state,
+        state="unavailable",
         reason=reason,
         stale=False,
         revision=None,
@@ -409,7 +409,7 @@ def _no_analysis(state: Literal["pending", "unavailable"], reason: str | None) -
 def build_analysis(
     row: dict[str, Any] | None, playable: bool, human: str | None = None
 ) -> Analysis:
-    """Pending until intel reports; unavailable without playable media. Content appears only
+    """Unavailable without playable media or an analysis record. Content appears only
     with a validated revision of the current media; the state is the head's own. An active
     human revision (#44) replaces the AI text: the author is then `editor`, under the editor's
     label, with no AI claims, coverage or model provenance."""
@@ -437,9 +437,9 @@ def build_analysis(
 
 def _automated_analysis(row: dict[str, Any] | None, playable: bool) -> Analysis:
     if not playable:
-        return _no_analysis("unavailable", "media_unavailable")
+        return _no_analysis("media_unavailable")
     if row is None:
-        return _no_analysis("pending", None)
+        return _no_analysis("no_analysis")
     content = row["revision_state"] in ("complete", "degraded")
     state = row["state"]
     if state in ("complete", "degraded") and not content:
