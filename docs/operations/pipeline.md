@@ -116,7 +116,7 @@ next segment publishes within two hours and the missed deadline count stops risi
 
 When the last block is durable the pipeline sets `mezzanine_durable_at`,
 moves the segment to `processing` and, in one FFmpeg run that also checks every block's hash (below), concatenates the
-blocks and encodes `native` (source geometry, CRF 20), `web` (≤1920 wide, CRF
+blocks and encodes `native` (source geometry, CRF 30), `web` (≤1920 wide, CRF
 21) and `mobile` (≤1280 wide, CRF 23): H.264 High, yuv420p, BT.709 tags, even
 dimensions, no upscaling, `setsar=1`, CFR 60, exactly N frames, no audio,
 `+faststart`, track and movie timescales 60000. Validation parses the MP4
