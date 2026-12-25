@@ -451,6 +451,10 @@ def test_a_trickling_download_is_ended_and_a_slow_store_is_not() -> None:
     assert body.closed and sample(metrics, "weather_media_cancels_total", reason="slow") == 1
     assert sample(metrics, "weather_media_streams") == 0
 
+    whole, _, metrics = origin_for(FakeBody(chunk=len(DATA)), **limits)
+    assert asyncio.run(call(whole, f"/media/{ASSET}", trickle=0.1)).complete
+    assert sample(metrics, "weather_media_cancels_total", reason="slow") == 0
+
     fast_enough, _, metrics = origin_for(FakeBody(), min_rate=100, rate_window=0.05)
     assert asyncio.run(call(fast_enough, f"/media/{ASSET}", trickle=0.02)).complete
     slow_store, _, metrics = origin_for(FakeBody(delay=0.02), **limits)

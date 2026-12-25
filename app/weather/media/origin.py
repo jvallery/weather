@@ -442,6 +442,11 @@ class MediaOrigin:
             async for chunk in chunks:
                 if not chunk:
                     continue
+                # Checked with bytes still to send: a finished download is never "slow".
+                if waited >= self._rate_window:
+                    if moved < self._min_rate * waited:
+                        return "slow"
+                    waited, moved = 0.0, 0
                 if first and breach is not None:
                     # Counted as the first body bytes are handed over, before the send.
                     self._metrics.served_before.labels(breach).inc()
@@ -457,10 +462,6 @@ class MediaOrigin:
                 self._metrics.bytes.labels(label).inc(len(chunk))
                 # Only the time the client took counts, never a slow store.
                 waited, moved = waited + time.monotonic() - offered, moved + len(chunk)
-                if waited >= self._rate_window:
-                    if moved < self._min_rate * waited:
-                        return "slow"
-                    waited, moved = 0.0, 0
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return "complete"
 
