@@ -13,7 +13,9 @@ than If-Range are ignored: responses are `no-store`, so a 304 or 412 would do no
 
 Memory is bounded per stream: one upstream chunk is in flight and every write waits for the
 client (uvicorn's flow control). A client disconnect cancels the upstream read at once; a
-client that stops reading for `write_timeout` is cut off. After the headers, any failure
+client that stops reading for `write_timeout`, or reads slower than `min_rate` over
+`rate_window` of waiting for it, is cut off. One visitor holds at most `client_streams` of the
+`streams`. After the headers, any failure
 aborts the connection; nothing is ever appended to media bytes.
 
 Breach detector (#49): a representation that carries its capture upper bound and the database
@@ -27,6 +29,7 @@ import asyncio
 import json
 import re
 import time
+from collections import Counter as Counts
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -44,8 +47,14 @@ from uuid import UUID
 from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram
 
 CHUNK = 64 * 1024
-STREAMS = 32
+STREAMS = 48
+# A month of covers is 31 images at once; this many still leave a third of the pod to others.
+CLIENT_STREAMS = 32
 WRITE_TIMEOUT = 60.0
+# Bytes per second that a client has to take, on average over each window of waiting for it. A
+# player that pauses is cut off like a stalled one and continues with a new range.
+MIN_RATE = 16 * 1024
+RATE_WINDOW = 60.0
 RETRY_AFTER = b"5"
 UUID_PATTERN = rb"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -204,6 +213,7 @@ def _problem(code: str, message: str) -> bytes:
 NOT_FOUND = _problem("not_found", "No such media.")
 INVALID_RANGE = _problem("invalid_range", "Send at most one valid byte range.")
 UNSATISFIABLE = _problem("range_not_satisfiable", "The range selects no bytes.")
+BUSY = _problem("busy", "Too many media requests at once; retry shortly.")
 METHOD = _problem("method_not_allowed", "Use GET or HEAD.")
 BASE = [(b"cache-control", b"no-store, no-transform"), (b"x-content-type-options", b"nosniff")]
 
@@ -236,7 +246,7 @@ class MediaMetrics:
         )
         self.cancels = Counter(
             "weather_media_cancels_total",
-            "Streams ended early by a disconnect or a stalled client",
+            "Streams ended early by a disconnect, a stalled client or a slow one",
             ["route", "reason"],
             registry=registry,
         )
@@ -274,12 +284,19 @@ class MediaOrigin:
         metrics: MediaMetrics,
         *,
         streams: int = STREAMS,
+        client_streams: int = CLIENT_STREAMS,
         write_timeout: float = WRITE_TIMEOUT,
+        min_rate: float = MIN_RATE,
+        rate_window: float = RATE_WINDOW,
     ) -> None:
         self.routes = tuple(routes)
         self._body, self._metrics = body, metrics
         self._streams, self._write_timeout = streams, write_timeout
+        self._client_streams = client_streams
+        self._min_rate, self._rate_window = min_rate, rate_window
         self._active = 0
+        # Open requests per visitor; Cloudflare states the address, in-cluster probes have none.
+        self._clients: Counts[str] = Counts()
 
     def route_for(self, scope: Message) -> Route | None:
         """The route whose prefix claims this path, raw or decoded; anything under a prefix
@@ -325,12 +342,22 @@ class MediaOrigin:
         if self._active >= self._streams:
             metrics.denials.labels(label, "overload").inc()
             return await _unavailable(send)
+        client = next(iter(_headers(scope, b"cf-connecting-ip")), None)
+        if client and self._clients[client] >= self._client_streams:
+            metrics.denials.labels(label, "client_limit").inc()
+            return await _error(send, 429, BUSY, head, [(b"retry-after", RETRY_AFTER)])
         self._active += 1
+        if client:
+            self._clients[client] += 1
         metrics.streams.labels(label).inc()
         try:
             return await self._respond(route, identity, method, scope, receive, send, started)
         finally:
             self._active -= 1
+            if client:
+                self._clients[client] -= 1
+                if not self._clients[client]:
+                    del self._clients[client]
             metrics.streams.labels(label).dec()
 
     async def _respond(
@@ -406,17 +433,19 @@ class MediaOrigin:
         started: float,
         breach: str | None = None,
     ) -> str:
-        """Copy chunks until done, a disconnect or a stall; returns which one happened.
+        """Copy chunks until done, a disconnect, a stall or a trickle; returns which one happened.
         `breach` names the product when its first byte out is an embargo breach."""
 
         async def copy() -> str:
             first = True
+            waited, moved = 0.0, 0
             async for chunk in chunks:
                 if not chunk:
                     continue
                 if first and breach is not None:
                     # Counted as the first body bytes are handed over, before the send.
                     self._metrics.served_before.labels(breach).inc()
+                offered = time.monotonic()
                 try:
                     async with asyncio.timeout(self._write_timeout):
                         await send({"type": "http.response.body", "body": chunk, "more_body": True})
@@ -426,6 +455,12 @@ class MediaOrigin:
                     self._metrics.ttfb.labels(label).observe(time.monotonic() - started)
                     first = False
                 self._metrics.bytes.labels(label).inc(len(chunk))
+                # Only the time the client took counts, never a slow store.
+                waited, moved = waited + time.monotonic() - offered, moved + len(chunk)
+                if waited >= self._rate_window:
+                    if moved < self._min_rate * waited:
+                        return "slow"
+                    waited, moved = 0.0, 0
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return "complete"
 

@@ -143,6 +143,7 @@ async def call(
     *,
     disconnect_after: int | None = None,
     stall_after: int | None = None,
+    trickle: float = 0.0,
 ) -> Result:
     result = Result()
     gone = asyncio.Event()
@@ -163,6 +164,8 @@ async def call(
             return
         if stall_after is not None and len(result.body) >= stall_after:
             await stalled.wait()
+        if trickle and message.get("body"):
+            await asyncio.sleep(trickle)
         result.body += message.get("body", b"")
         if not message.get("more_body", False):
             result.complete = True
@@ -436,6 +439,41 @@ def test_stalled_client_is_cut_off() -> None:
     assert not result.complete and result.body == DATA[:20]
     assert result.seconds < 1 and len(body.closed) == 1
     assert sample(metrics, "weather_media_cancels_total", reason="stalled") == 1
+
+
+def test_a_trickling_download_is_ended_and_a_slow_store_is_not() -> None:
+    # 16 bytes every 20 ms are 800 bytes a second.
+    limits: dict[str, Any] = {"min_rate": 2000, "rate_window": 0.05}
+    body = FakeBody()
+    origin, _, metrics = origin_for(body, **limits)
+    result = asyncio.run(call(origin, f"/media/{ASSET}", trickle=0.02))
+    assert result.status == 200 and not result.complete and 0 < len(result.body) < len(DATA)
+    assert body.closed and sample(metrics, "weather_media_cancels_total", reason="slow") == 1
+    assert sample(metrics, "weather_media_streams") == 0
+
+    fast_enough, _, metrics = origin_for(FakeBody(), min_rate=100, rate_window=0.05)
+    assert asyncio.run(call(fast_enough, f"/media/{ASSET}", trickle=0.02)).complete
+    slow_store, _, metrics = origin_for(FakeBody(delay=0.02), **limits)
+    assert asyncio.run(call(slow_store, f"/media/{ASSET}")).complete
+    assert sample(metrics, "weather_media_cancels_total", reason="slow") == 0
+
+
+def test_one_visitor_leaves_streams_for_the_others() -> None:
+    async def scenario() -> None:
+        origin, _, metrics = origin_for(FakeBody(delay=0.05), streams=4, client_streams=3)
+        path, one = f"/media/{ASSET}", [("cf-connecting-ip", "192.0.2.1")]
+        held = [asyncio.create_task(call(origin, path, headers=one)) for _ in range(10)]
+        await asyncio.sleep(0.01)
+        other = await call(origin, path, headers=[("cf-connecting-ip", "192.0.2.2")])
+        assert other.status == 200 and other.complete
+        results = await asyncio.gather(*held)
+        refused = [result for result in results if result.status == 429]
+        assert len(refused) == 7 and all(r.header("retry-after") == "5" for r in refused)
+        assert sample(metrics, "weather_media_denials_total", reason="client_limit") == 7
+        # Every stream is given back.
+        assert (await call(origin, path, headers=one)).status == 200
+
+    asyncio.run(scenario())
 
 
 def test_saturated_origin_answers_503_before_any_lookup() -> None:
