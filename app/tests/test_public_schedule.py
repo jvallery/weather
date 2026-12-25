@@ -452,6 +452,15 @@ def test_a_sidecar_on_the_public_schedule_is_served_byte_for_byte() -> None:
     assert public_document(joined, PUBLIC)["time_map"]["frames"] == segment.frame_count
 
 
+def test_a_first_sidecar_without_filled_ranges_is_served() -> None:
+    document = video_sidecar(next(iter(stored_segments(NORTH))))
+    for name in ("fill", "filled"):
+        del document["coverage"]["exposure"][name]
+    public = public_document(document, PUBLIC)
+    assert public["source_interval"] != document["source_interval"]
+    assert "filled" not in public["coverage"]["exposure"]
+
+
 def test_sidecar_responses_have_ranges_and_fail_closed() -> None:
     item = identity("one")
     old = next(iter(stored_segments(NORTH)))
