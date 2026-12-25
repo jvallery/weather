@@ -8,10 +8,21 @@ const ALLOWED = /^\/api\/v1\/(?:weather\/(?:current|observations|aggregates|alma
 const requests = (register.getSingleMetric("weather_web_api_requests_total") as Counter<"route" | "result"> | undefined) || new Counter({ name: "weather_web_api_requests_total", help: "Bounded SSR public API reads by result", labelNames: ["route", "result"] });
 const inFlight = (register.getSingleMetric("weather_web_api_inflight") as Gauge | undefined) || new Gauge({ name: "weather_web_api_inflight", help: "Active bounded SSR API reads" });
 let active = 0;
+// All reads of one document end within this, before server.mjs cuts the response at 15 s.
+export const LOADER_BUDGET_MS = 12_000;
+const deadlines = new WeakMap<AbortSignal, number>();
+/** What is left of the document's budget, counted from its first read. */
+function remaining(signal: AbortSignal): number {
+  const now = performance.now();
+  const deadline = deadlines.get(signal) ?? now + LOADER_BUDGET_MS;
+  deadlines.set(signal, deadline);
+  return Math.max(0, Math.floor(deadline - now));
+}
 // Four reads per admitted SSR document (Today; a video page) across server.mjs's four slots.
 const API_SLOTS = 16;
 /** Overload is "busy, retry", never "API unavailable": the root boundary renders it with Retry-After. */
 export function busy() { return data("busy", { status: 503, headers: { "Retry-After": "5" } }); }
+class Overloaded extends Error {}
 function origin(): string {
   const value = new URL(process.env.API_ORIGIN || "http://api");
   const production = value.protocol === "http:" && value.hostname === "api" && value.port === "";
@@ -30,7 +41,9 @@ export async function publicReadResult<T>(path: string, parse: Parser<T>, reques
   try {
     const target = new URL(path, origin());
     target.search = params.toString();
-    const response = await fetch(target, { signal: AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]), redirect: "error", headers: { Accept: "application/json" } });
+    const response = await fetch(target, { signal: AbortSignal.any([requestSignal, AbortSignal.timeout(Math.min(timeoutMs, remaining(requestSignal)))]), redirect: "error", headers: { Accept: "application/json" } });
+    // The API's history queue is full: the page says "busy, retry", never "unavailable".
+    if (response.status === 429) { requests.labels(route, "overloaded").inc(); await response.body?.cancel(); throw new Overloaded(); }
     if ((!response.ok && response.status !== 400) || !response.body) { requests.labels(route, "http_error").inc(); return { kind: "unavailable" }; }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -56,7 +69,7 @@ export async function publicReadResult<T>(path: string, parse: Parser<T>, reques
     const parsed = parse(json);
     requests.labels(route, parsed !== null ? "ok" : "invalid_response").inc();
     return parsed !== null ? { kind: "ok", data: parsed } : { kind: "unavailable" };
-  } catch (error) { requests.labels(route, error instanceof SyntaxError ? "invalid_response" : "network_error").inc(); return { kind: "unavailable" }; }
+  } catch (error) { if (error instanceof Overloaded) throw busy(); requests.labels(route, error instanceof SyntaxError ? "invalid_response" : "network_error").inc(); return { kind: "unavailable" }; }
   finally { active -= 1; inFlight.dec(); }
 }
 export async function publicRead<T>(path: string, parse: Parser<T>, requestSignal: AbortSignal, params = new URLSearchParams()): Promise<T | null> {
@@ -77,7 +90,7 @@ export async function catalogRead(request: Request, extra = new URLSearchParams(
 }
 export async function aggregatesRead(request: Request, params: URLSearchParams) {
   // A year of local-day bins (the History year view) takes several seconds on the database.
-  return publicReadResult("/api/v1/weather/aggregates", parseAggregates, request.signal, params, params.get("resolution") === "day" ? 15_000 : 6000);
+  return publicReadResult("/api/v1/weather/aggregates", parseAggregates, request.signal, params, params.get("resolution") === "day" ? LOADER_BUDGET_MS : 6000);
 }
 /** The archive month page: its month (or other filters) and at most 100 entries per page. */
 export async function archiveRead(request: Request, params: URLSearchParams) {

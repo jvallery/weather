@@ -36,6 +36,6 @@ export function ErrorBoundary() {
   // Embed errors stay a renderable card inside the parent frame, under the same framing policy.
   if (embed) return <html lang="en"><head><meta charSet="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Current weather unavailable</title><Links /></head><body><EmbedUnavailableCard /></body></html>;
   const status = isRouteErrorResponse(error) ? error.status : 503;
-  const busy = isRouteErrorResponse(error) && error.status === 503 && error.data === "busy";
+  const busy = isRouteErrorResponse(error) && (error.status === 503 || error.status === 429) && error.data === "busy";
   return <html lang="en"><head><meta charSet="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>{busy ? "Weather is busy" : "Weather unavailable"}</title><Links /></head><body><main className="shell error-page"><span className="eyebrow">Weather</span><h1>{busy ? "Weather is busy" : status === 404 ? "Page not found" : status === 400 ? "Check the requested dates or filters" : "Weather is temporarily unavailable"}</h1><p>{busy ? "Too many pages are loading at once. Please retry in a few seconds." : "The requested page could not be loaded. No internal service details are included here."}</p><p><a className="button-link" href="/">Return to Now</a></p></main></body></html>;
 }

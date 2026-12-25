@@ -6,7 +6,7 @@ import { PageHead, Pager, SEGMENT_LABELS, Status, VideoLink, videoPath } from ".
 import { EventStrip } from "../components/events";
 import { KeogramPanel } from "../components/keogram";
 import { HourLinks, StillsNote } from "../components/stills";
-import { CAMERA_LABELS, dateShift, dayTitle, localDayStart, shortTime } from "../lib/format";
+import { adjacentDays, CAMERA_LABELS, dateShift, dayTitle, localDate, shortTime } from "../lib/format";
 import { catalogRead, eventsRead, keogramsRead, stillsRead } from "../lib/public-api.server";
 import { calendarDate } from "../lib/route-params";
 import { playable } from "../lib/weather-api";
@@ -19,13 +19,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     stillsRead(request, new URLSearchParams({ date })),
     keogramsRead(request, new URLSearchParams({ cycle_date: date })),
   ]);
-  return { date, catalog, events: events?.items || null, stills: stills?.items || null, keograms: keograms?.items || null };
+  return { date, today: localDate(new Date().toISOString()), catalog, events: events?.items || null, stills: stills?.items || null, keograms: keograms?.items || null };
 }
 export default function Day() {
-  const { date, catalog, events, stills, keograms } = useLoaderData<typeof loader>();
+  const { date, today, catalog, events, stills, keograms } = useLoaderData<typeof loader>();
+  const { previous, next } = adjacentDays(date, today);
   return <>
-    <PageHead eyebrow={`Solar cycle · ${date}`} title={dayTitle(date)} lede={<>Civil dawn to the next civil dawn. Overnight runs into {dayTitle(dateShift(date, 1), "short")}. <Link to={`/weather/history/?${new URLSearchParams({ start: localDayStart(date), end: localDayStart(dateShift(date, 1)) })}`}>Station history for this day</Link></>}>
-      <Pager label="Adjacent solar cycles" previous={`/day/${dateShift(date, -1)}/`} next={`/day/${dateShift(date, 1)}/`} previousLabel="Previous day" nextLabel="Next day" />
+    <PageHead eyebrow={`Solar cycle · ${date}`} title={dayTitle(date)} lede={<>Civil dawn to the next civil dawn. Overnight runs into {dayTitle(dateShift(date, 1), "short")}. <Link to={`/weather/history/?${new URLSearchParams({ from: date, to: date })}`}>Station history for this day</Link></>}>
+      <Pager label="Adjacent solar cycles" previous={previous && `/day/${previous}/`} next={next && `/day/${next}/`} previousLabel="Previous day" nextLabel="Next day" />
     </PageHead>
     {!catalog && <p className="fault">Day metadata API unavailable. Twilight bounds and capture coverage cannot be confirmed.</p>}
     <div className="day-grid">{Object.entries(CAMERA_LABELS).map(([camera, label]) => <section className="card" key={camera} aria-labelledby={`camera-${camera}`}><h2 id={`camera-${camera}`}>{label}</h2>{(["daytime", "overnight"] as const).map((segment) => {

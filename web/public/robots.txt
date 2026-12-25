@@ -1,5 +1,5 @@
-# Station history query variants are unbounded (every render links fresh start/end
-# timestamps), so crawlers stay on the bare page.
+# Station history accepts any start and end, so its query variants are unbounded and
+# crawlers stay on the bare page.
 User-agent: *
 Disallow: /weather/history/?
 Disallow: /weather/history?

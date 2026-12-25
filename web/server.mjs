@@ -5,6 +5,7 @@ import { clearTimeout, setTimeout } from "node:timers";
 import express from "express";
 import { createRequestHandler } from "@react-router/express";
 import { collectDefaultMetrics, register, Histogram, Gauge, Counter } from "prom-client";
+import { createAdmission } from "./admission.mjs";
 import { securityHeaders } from "./security-headers.mjs";
 
 const app = express();
@@ -46,13 +47,12 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static("build/client", { immutable: true, maxAge: "1y", setHeaders(res) { res.setHeader("Cache-Control", "public, max-age=31536000, immutable"); } }));
-let rendering = 0;
-// Station history is the expensive, crawlable route (unbounded start/end query variants); it may
-// hold at most 3 of the 4 slots, so the home page and other API-backed routes keep one.
+// Station history is the expensive route; it may hold at most 3 of the 4 slots, and one visitor at
+// most 3 (2 for history), so other visitors and the home page keep one (admission.mjs).
+const admit = createAdmission();
 const HISTORY = /^\/weather\/history(?:\/|\/_\.data|\.data)?$/;
-let historyRendering = 0;
 const renderFailures = new Counter({ name: "weather_web_ssr_failures_total", help: "Bounded SSR failures by cause", labelNames: ["reason"] });
-for (const reason of ["overloaded", "deadline", "render_error"]) renderFailures.labels(reason).inc(0);
+for (const reason of ["overloaded", "client_limit", "deadline", "render_error"]) renderFailures.labels(reason).inc(0);
 const activeRenders = new Gauge({ name: "weather_web_ssr_inflight", help: "Active bounded document/data responses" });
 // Only routes whose loaders read the API take a slot. Loader-less pages (the editor fetches its
 // private data in the browser, #44), their data requests and
@@ -60,14 +60,15 @@ const activeRenders = new Gauge({ name: "weather_web_ssr_inflight", help: "Activ
 const UNMETERED = /^\/(?:(?:about|search|editor)(?:\/|\/_\.data|\.data)?|__manifest)$/;
 app.use((req, res, next) => {
   if (UNMETERED.test(req.path)) return next();
-  // A hydrated client turns a plain 503 on its single-fetch .data request into a route error response
+  // A hydrated client turns a plain 503 or 429 on its single-fetch .data request into a route error response
   // whose data is this body; "busy" is the marker the root ErrorBoundary renders as the busy state.
-  const history = HISTORY.test(req.path);
-  if (rendering >= 4 || (history && historyRendering >= 3)) { renderFailures.labels("overloaded").inc(); res.setHeader("Retry-After", "5"); return res.status(503).type("text").send(req.path.endsWith(".data") ? "busy" : "Weather is busy. Please retry shortly."); }
-  rendering += 1; activeRenders.inc(); if (history) historyRendering += 1;
+  // Cloudflare sets the visitor's address; the TCP peer and X-Forwarded-For are the tunnel's.
+  const slot = admit(req.headers["cf-connecting-ip"], HISTORY.test(req.path));
+  if (slot.refused) { renderFailures.labels(slot.refused).inc(); res.setHeader("Retry-After", "5"); return res.status(slot.refused === "client_limit" ? 429 : 503).type("text").send(req.path.endsWith(".data") ? "busy" : "Weather is busy. Please retry shortly."); }
+  activeRenders.inc();
   let released = false;
   const timer = setTimeout(() => { renderFailures.labels("deadline").inc(); res.destroy(); }, 15_000); timer.unref();
-  const release = () => { if (!released) { released = true; rendering -= 1; activeRenders.dec(); if (history) historyRendering -= 1; clearTimeout(timer); } };
+  const release = () => { if (!released) { released = true; slot.release(); activeRenders.dec(); clearTimeout(timer); } };
   res.once("finish", release); res.once("close", release);
   next();
 });

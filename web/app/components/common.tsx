@@ -20,9 +20,9 @@ export function SourceInterval({ video }: { video: Pick<Timelapse, "source_inter
 export function PageHead({ eyebrow, title, lede, children }: { eyebrow: string; title: ReactNode; lede?: ReactNode; children?: ReactNode }) {
   return <div className="page-head"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1>{lede && <p className="lede">{lede}</p>}</div>{children}</div>;
 }
-/** Previous / next links for a dated page. */
-export function Pager({ label, previous, next, previousLabel, nextLabel }: { label: string; previous: string; next: string; previousLabel: string; nextLabel: string }) {
-  return <nav className="pager" aria-label={label}><Link to={previous}>← {previousLabel}</Link><Link to={next}>{nextLabel} →</Link></nav>;
+/** Previous / next links for a dated page; an end of the archive has no link. */
+export function Pager({ label, previous, next, previousLabel, nextLabel }: { label: string; previous: string | null; next: string | null; previousLabel: string; nextLabel: string }) {
+  return <nav className="pager" aria-label={label}>{previous && <Link to={previous}>← {previousLabel}</Link>}{next && <Link to={next}>{nextLabel} →</Link>}</nav>;
 }
 export function cycleLabel(date: string, segment: string): string {
   return segment === "overnight" ? `${dayTitle(date, "short")} → ${dayTitle(dateShift(date, 1), "short")}` : dayTitle(date, "short");

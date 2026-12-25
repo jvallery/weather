@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, expect, test, vi } from "vitest";
-import { aggregatesRead, currentRead, publicRead } from "./public-api.server";
+import { aggregatesRead, currentRead, LOADER_BUDGET_MS, publicRead } from "./public-api.server";
 import { parseCurrent } from "./weather-api";
 import fixture from "../fixtures/current.json";
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -57,4 +57,25 @@ test("a successful unavailable response is distinct from an upstream transport f
   expect((await currentRead(new Request("https://weather.example"))).apiUnavailable).toBe(false);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
   expect((await currentRead(new Request("https://weather.example"))).apiUnavailable).toBe(true);
+});
+
+test("a full API history queue is busy, never unavailable", async () => {
+  vi.stubEnv("API_ORIGIN", "http://api");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 429 })));
+  await expect(aggregatesRead(new Request("https://weather.example/history"), new URLSearchParams())).rejects.toMatchObject({ data: "busy", init: { status: 503 } });
+});
+test("consecutive reads of one document share one budget below the server's 15 s", async () => {
+  expect(LOADER_BUDGET_MS).toBeLessThan(15_000);
+  vi.stubEnv("API_ORIGIN", "http://api");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(fixture))));
+  const limits = vi.spyOn(AbortSignal, "timeout"), clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+  try {
+    const request = new Request("https://weather.example/history"), day = new URLSearchParams({ resolution: "day" });
+    await aggregatesRead(request, day);
+    clock.mockReturnValue(6000);
+    await aggregatesRead(request, day);
+    clock.mockReturnValue(60_000);
+    await aggregatesRead(request, day);
+    expect(limits.mock.calls.map(([ms]) => ms)).toEqual([LOADER_BUDGET_MS, LOADER_BUDGET_MS - 5000, 0]);
+  } finally { clock.mockRestore(); limits.mockRestore(); }
 });

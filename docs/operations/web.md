@@ -162,8 +162,8 @@ and live pinned web image have passed. Source tests alone do not establish those
 
 Metrics `weather_web_api_requests_total{route,result}`, `weather_web_api_inflight` and
 `weather_web_ssr_inflight` distinguish API transport/shape/body-budget/admission failures from an HTTP
-200 degraded page. `weather_web_ssr_failures_total{reason}` records overload, absolute deadline
-termination and uncaught render failures, including connections closed before an HTTP finish event. Labels are fixed route templates and a bounded result vocabulary; no query,
+200 degraded page. `weather_web_ssr_failures_total{reason}` records overload, `client_limit`
+(below), absolute deadline termination and uncaught render failures, including connections closed before an HTTP finish event. Labels are fixed route templates and a bounded result vocabulary; no query,
 station identity or upstream address is logged. `weather_web_request_duration_seconds` covers HTTP
 status and asset 404s. Monitoring-stack owns scraping and alert/probe policy.
 
@@ -232,6 +232,18 @@ preserving the distinction between the two repeated 01:15 observations. The tabl
 source timestamps. uPlot sizes its canvas using CSP-permitted JavaScript style properties;
 qualification checks serialized HTML for inline style attributes, rather than forbidding those
 legitimate computed dimensions.
+
+## Page slots
+
+A pod renders 4 pages that read the API at once, at most 3 of them station history
+(`web/admission.mjs`). One visitor (`Cf-Connecting-Ip`) holds at most 3, and 2 for history; the next
+request gets 429 with `Retry-After: 5` and counts as `client_limit`. `overloaded` (503) means that
+several visitors together filled the pod. The reads of one page share a 12 s budget
+(`LOADER_BUDGET_MS`), below the 15 s at which the server cuts the response.
+
+History links name a relative range (`?range=7d`), and every window is whole minutes. The day,
+recording, stills and month links stop at the first recorded day (`FIRST_DAY` in `app/lib/format.ts`)
+and today, so following links ends.
 
 ## Edge rate limits (#148)
 

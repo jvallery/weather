@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { afterEach, expect, test, vi } from "vitest";
-import { loader, resolutionFor } from "./history";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { renderToStaticMarkup } from "react-dom/server";
+import HistoryPage, { loader, resolutionFor } from "./history";
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 const DAY = 86_400_000;
 
@@ -36,4 +38,26 @@ test("more than a year, or a reversed or malformed range, is rejected", async ()
     const { result } = await run(query);
     await expect(result).rejects.toBeInstanceOf(Response);
   }
+});
+
+test("relative and explicit windows are whole minutes, and an unknown range is rejected", async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-11-20T18:30:42.517Z"), toFake: ["Date"] });
+  try {
+    const week = await (await run("range=7d")).result;
+    expect([week.start, week.end, week.range]).toEqual(["2026-11-13T18:30:00.000Z", "2026-11-20T18:30:00.000Z", "7d"]);
+    const fixed = await (await run("start=2026-11-01T06:00:12.345Z&end=2026-11-01T06:00:20Z")).result;
+    expect([fixed.start, fixed.end, fixed.range]).toEqual(["2026-11-01T06:00:00.000Z", "2026-11-01T06:01:00.000Z", null]);
+  } finally { vi.useRealTimers(); }
+  for (const query of ["range=8d", "range=toString", "start=invalid"]) await expect((await run(query)).result).rejects.toBeInstanceOf(Response);
+});
+
+async function hrefs(query: string) {
+  await run(query); // stubs the API
+  const router = createMemoryRouter([{ path: "/weather/history/", loader, Component: HistoryPage }], { initialEntries: [`/weather/history/?${query}`] });
+  await vi.waitFor(() => expect(router.state.initialized).toBe(true));
+  return [...renderToStaticMarkup(<RouterProvider router={router} />).matchAll(/href="\/weather\/history\/\?([^"]*)"/g)].map((match) => match[1].replaceAll("&amp;", "&"));
+}
+test("range links are relative, so a page never links a new instant", async () => {
+  expect(await hrefs("metric=humidity")).toEqual(["metric=humidity", "range=7d&metric=humidity", "range=31d&metric=humidity", "range=90d&metric=humidity", "range=365d&metric=humidity"]);
+  expect((await hrefs("from=2026-11-01&to=2026-11-02")).join()).not.toMatch(/start=|end=/);
 });

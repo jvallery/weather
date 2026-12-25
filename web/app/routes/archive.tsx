@@ -2,7 +2,7 @@
 import { useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { Link } from "../components/unit-link";
 import { PageHead, Pager, SEGMENT_LABELS, Status, VideoLink } from "../components/common";
-import { CAMERA_LABELS, localDate, monthTitle } from "../lib/format";
+import { CAMERA_LABELS, FIRST_DAY, localDate, monthTitle, neighbours } from "../lib/format";
 import { archiveRead } from "../lib/public-api.server";
 import { catalogParams } from "../lib/route-params";
 import type { ArchivePage } from "../lib/weather-api";
@@ -33,8 +33,9 @@ export default function Archive() {
   const [year, month] = selectedMonth.split("-").map(Number);
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const lead = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
-  const previous = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
-  const next = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7);
+  const before = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
+  const after = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7);
+  const { previous, next } = neighbours(selectedMonth, before, after, FIRST_DAY.slice(0, 7), today.slice(0, 7));
   const link = (changes: Record<string, string | null>, target = selectedMonth) => {
     const query = new URLSearchParams(filters);
     for (const [key, value] of Object.entries(changes)) { if (value === null) query.delete(key); else query.set(key, value); }
@@ -48,7 +49,7 @@ export default function Archive() {
   const first = catalog?.items.reduce<string | null>((low, video) => (low === null || video.cycle_date < low ? video.cycle_date : low), null) ?? null;
   return <>
     <PageHead eyebrow="Timelapses · civil dawn to civil dawn" title={monthTitle(selectedMonth)} lede="Each day is one solar cycle: a daytime and an overnight recording from each of three cameras. Pick a day to see them side by side.">
-      <Pager label="Archive months" previous={link({}, previous)} next={link({}, next)} previousLabel={monthTitle(previous)} nextLabel={monthTitle(next)} />
+      <Pager label="Archive months" previous={previous && link({}, previous)} next={next && link({}, next)} previousLabel={previous ? monthTitle(previous) : ""} nextLabel={next ? monthTitle(next) : ""} />
     </PageHead>
     <div className="actions" role="group" aria-label="Filters">
       <ul className="chips" aria-label="Camera"><li><Link to={link({ camera: null })} aria-current={!filters.camera ? "page" : undefined}>All cameras</Link></li>{CAMERAS.map((camera) => <li key={camera}><Link to={link({ camera })} aria-current={filters.camera === camera ? "page" : undefined}>{CAMERA_LABELS[camera]}</Link></li>)}</ul>
