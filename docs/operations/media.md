@@ -850,8 +850,8 @@ Measured from the catalog on 2026-12-25 (217.0 GB, equal to the bucket's own fig
 | Product | GB a day, last 7 days | GB a day, last 14 days | Steady state at CRF 20 | At CRF 30 (since 2026-12) |
 |---|---|---|---|---|
 | Video, `native` | 2.70 | 2.65 | 1,431 GB | 304 GB |
-| Video, `web` | 0.45 | 0.45 | 256 GB | 256 GB |
-| Video, `mobile` | 0.13 | 0.13 | 74 GB | 74 GB |
+| Video, `web` | 0.45 | 0.45 | 257 GB | 257 GB |
+| Video, `mobile` | 0.13 | 0.13 | 73 GB | 73 GB |
 | Posters and sidecars | 0.01 | 0.01 | 3 GB | 3 GB |
 | Stills | 0.08 | 0.08 | 152 GB | 152 GB |
 | Keograms | 0.004 | 0.003 | 7 GB | 7 GB |
