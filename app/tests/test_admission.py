@@ -82,8 +82,8 @@ def test_ten_slow_callers_do_not_block_an_eleventh_cheap_one(one_address: bool) 
         busy = [e for e in done if isinstance(e, PublicError) and e.code == "busy"]
         running = 1 if one_address else 2
         assert len(busy) == 10 - running and len(reader.deadlines) == running + 1
-        assert refused(registry, "client_limit") == (4 if one_address else 0)
-        assert refused(registry, "wait") == (5 if one_address else 8)
+        assert refused(registry, "client_limit") == (1 if one_address else 0)
+        assert refused(registry, "wait") == 8
 
     asyncio.run(scenario())
 
@@ -139,13 +139,54 @@ def test_a_cancelled_or_failed_read_gives_its_place_back() -> None:
     asyncio.run(scenario())
 
 
+def test_a_third_year_view_waits_for_its_turn() -> None:
+    """At a tenth of the real times: a year read takes about 4 s."""
+
+    async def scenario() -> None:
+        admission = Admission()
+        scale = 0.1
+        admission._wait_seconds *= scale
+
+        async def year() -> None:
+            async with admission.enter(None, heavy=True):
+                await asyncio.sleep(4.5 * scale)
+
+        await asyncio.gather(year(), year(), year())
+
+    asyncio.run(scenario())
+
+
+def test_the_deadline_ends_a_request_wherever_it_hangs() -> None:
+    class Hangs(SlowReader):
+        async def observations(self, *_: Any, **__: Any) -> Any:
+            await asyncio.sleep(60)
+
+        async def imported(self) -> None:
+            await asyncio.sleep(60)
+
+        async def history_start(self, _now: datetime) -> None:
+            await asyncio.sleep(60)
+
+    weather, registry = service(Hangs(), total_seconds=0.05)
+    client = TestClient(build_app(weather))
+    for operation, path in (
+        ("aggregates", "aggregates?resolution=3600&metrics=temperature&statistics=mean"),
+        ("observations", "observations?metrics=temperature"),
+        ("almanac", "almanac?product=rain_day"),
+    ):
+        window = "&start=2026-06-30T06:00:00Z&end=2026-07-01T06:00:00Z"
+        assert client.get(f"/api/v1/weather/{path}{window}").status_code == 503
+        name, labels = "weather_api_db_errors_total", {"operation": operation}
+        assert registry.get_sample_value(name, labels) == 1
+
+
 def test_every_statement_of_a_request_shares_one_deadline() -> None:
     async def scenario() -> None:
         reader = SlowReader()
         weather, _ = service(reader)
         await weather.aggregates(query(1, ("temperature", "humidity", "station_pressure")))
         assert len(reader.deadlines) == 3 and len(set(reader.deadlines)) == 1
-        assert reader.deadlines[0] - time.monotonic() <= 9
+        assert reader.deadlines[0] - time.monotonic() <= 11
 
         class Spent(WeatherReader):
             async def _run(self, *_: Any, **__: Any) -> Any:

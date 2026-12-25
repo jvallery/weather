@@ -385,13 +385,27 @@ class WeatherService:
     # History admission --------------------------------------------------------------------
 
     @asynccontextmanager
-    async def _admitted(self, client: str | None, cost: float) -> AsyncIterator[float]:
+    async def _admitted(
+        self, client: str | None, cost: float, operation: str
+    ) -> AsyncIterator[float]:
+        """A slot for one request, which ends by the deadline whatever it is waiting for."""
         try:
             async with self.admission.enter(client, heavy=cost > HEAVY_COST) as deadline:
-                yield deadline
+                async with asyncio.timeout(deadline - time.monotonic()):
+                    yield deadline
         except Busy as error:
             self.metrics.refusals.labels(error.reason).inc()
             raise PublicError("busy", "Weather history is busy; retry shortly.") from None
+        except TimeoutError:
+            self.metrics.db_errors.labels(operation).inc()
+            raise unavailable() from None
+
+    @staticmethod
+    def _require_cost(cost: float) -> None:
+        if cost > MAX_COST:
+            raise PublicError(
+                "range_too_large", "Too much history in one request; select fewer metrics or days."
+            )
 
     def _cost(self, family: Family, start: datetime, end: datetime) -> float:
         reports = REPORT_SECONDS / self.cadences[family].interval_seconds
@@ -426,7 +440,7 @@ class WeatherService:
         rows_per_page = max(1, query.limit // len(query.metrics))
         try:
             # One page is one short statement, whatever the window.
-            async with self._admitted(client, 0):
+            async with self._admitted(client, 0, "observations"):
                 rows, snapshot = await self.reader.observations(
                     family,
                     end=query.end,
@@ -562,10 +576,7 @@ class WeatherService:
                     "range_too_large", "The aggregate window is too long for this metric."
                 )
         cost = sum(self._cost(source.family, query.start, query.end) for _, source in selected)
-        if cost > MAX_COST:
-            raise PublicError(
-                "range_too_large", "Too much history in one request; select fewer metrics or days."
-            )
+        self._require_cost(cost)
         bins = bin_spec(query)
         count = len(bin_list(bins))
         if count * len(query.metrics) * len(query.statistics) > MAX_POINTS:
@@ -582,7 +593,7 @@ class WeatherService:
                 "range_too_large", "Too many wind-rose intervals; choose a coarser resolution."
             )
         items: list[Aggregate] = []
-        async with self._admitted(client, cost) as deadline:
+        async with self._admitted(client, cost, "aggregates") as deadline:
             for entry, _ in selected:
                 items.extend(
                     await self._summaries(entry, query.statistics, bins, "aggregates", deadline)
@@ -642,7 +653,8 @@ class WeatherService:
         windows = [(query.start, query.end), *([query.comparison] if query.comparison else [])]
         # A comparison reads each window twice: as a whole and by day.
         cost = sum(self._cost("obs_st", *window) for window in windows) * len(windows)
-        async with self._admitted(client, cost) as deadline:
+        self._require_cost(cost)
+        async with self._admitted(client, cost, "almanac") as deadline:
             return await self._almanac(query, deadline)
 
     async def _almanac(self, query: AlmanacQuery, deadline: float) -> Almanac:

@@ -40,10 +40,12 @@ class Admission:
         *,
         slots: int = 3,
         heavy: int = 2,
-        queue: int = 8,
-        client_queue: int = 5,
-        wait_seconds: float = 4.0,
-        total_seconds: float = 9.0,
+        queue: int = 12,
+        client_queue: int = 8,
+        # Longer than a year view takes (about 4 s), so the third at once still gets its turn; the
+        # total stays below the 12 s after which the web gives up.
+        wait_seconds: float = 6.0,
+        total_seconds: float = 11.0,
     ) -> None:
         self._slots, self._heavy = slots, heavy
         self._queue, self._client_queue = queue, client_queue
