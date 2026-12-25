@@ -31,10 +31,28 @@ spec:
   # Open media requests per visitor (#20). A page loads many small images at once:
   # Now fetches about 18 (posters, keogram thumbnails, previews) and a month calendar
   # up to 31 covers over one HTTP/2 connection, and 6 refused most of them with 429
-  # (2026-10-27). A player holds one or two ranges; each api pod still refuses more
-  # than 32 streams with a 503 before any body, and the rate limit bounds volume.
+  # (2026-10-27). A player holds one or two ranges. Each api pod also bounds its streams, in
+  # total and per visitor, and ends one that is read too slowly (app/weather/media/origin.py).
   inFlightReq:
     amount: 40
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: weather-in-flight
+  namespace: weather
+  labels:
+    app.kubernetes.io/part-of: weather
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
+spec:
+  # Open page or API requests per visitor, on each of the two routes that use it. A video page
+  # sends about eight at once. The finer limits per visitor are in the web and the api, which
+  # count what they refuse; this one keeps unfinished requests from piling up in front of them.
+  inFlightReq:
+    amount: 24
     sourceCriterion:
       requestHeaderName: Cf-Connecting-Ip
 ---
@@ -71,6 +89,7 @@ spec:
     kind: Rule
     middlewares:
     - name: weather-rate-limit
+    - name: weather-in-flight
     - name: weather-security-headers
     services:
     - name: api
@@ -112,6 +131,7 @@ spec:
     kind: Rule
     middlewares:
     - name: weather-rate-limit
+    - name: weather-in-flight
     - name: weather-security-headers
     services:
     - name: web

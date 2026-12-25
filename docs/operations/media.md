@@ -196,6 +196,7 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
   an attachment named `weather-<camera>-<cycle-date>-<segment>-native.mp4`.
   `deploy/k8s/ingress.yaml` sends both prefixes to `api` with the per-visitor
   rate limit and `weather-media-in-flight` (40 open requests per visitor: a page of images loads at once; 6 refused most of the Now page and the calendar, 2026-10-27).
+- **Fair use.** A pod serves 48 streams, at most 32 of them to one visitor (`Cf-Connecting-Ip`; more is a 429, `weather_media_denials_total{reason="client_limit"}`). A client that takes less than 16 KiB/s over 60 s of waiting for it is cut off (`weather_media_cancels_total{reason="slow"}`), like one that stops reading for 60 s (`stalled`); a player continues with a new range. `overload` denials mean that several visitors filled the pod.
 - **Sidecars.** The api reads a sidecar whole (at most 1 MiB) before it answers. One on the
   [public schedule](time-model.md#public-schedule) is served as stored. An older one is rewritten
   in memory with the public interval and time map, without slot counts, weather summary or capture
@@ -223,7 +224,7 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
   NetworkPolicy `api-garage-egress`. Without the Secret the api still starts,
   HEAD answers from the catalog and GET answers 503; restart `deploy/api` after
   the Secret appears.
-- **Limits.** 32 streams per pod (503 before any body beyond that), one 64 KiB
+- **Limits.** 48 streams per pod (503 before any body beyond that), one 64 KiB
   upstream chunk in flight per stream, a client that stops reading for 60 s is
   cut off, and a disconnect closes the Garage read at once. A Garage error
   before the headers is 503 `Retry-After: 5`; after them the connection is cut

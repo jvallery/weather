@@ -258,9 +258,10 @@ requests at 5–200 parallel got 67–81 × 200, which is one bucket (60 + 30/s 
 an 800-request burst at 200 parallel got 666 × 200 in 3.3 s, which is about 5 buckets.
 
 Jason's decision (2026-10-26): keep the per-pod values and accept the bounded ≤5×. Dividing by
-5 would make the limit 5× too strict whenever traffic concentrates. The api pods' own caps (32
-media streams per pod, the search slot) bound the expensive paths. A shared Redis-backed limiter
+5 would make the limit 5× too strict whenever traffic concentrates. The api pods' own caps (48
+media streams per pod, 32 of them for one visitor, and the search slot) bound the expensive paths. A shared Redis-backed limiter
 in `traefik-apps` (network-infra) is the exact option if abuse appears.
+`weather-in-flight` allows 24 open requests per visitor on the page route and on the API route.
 `/assets/*` carries no rate limit: 300 requests at 100 parallel all returned 200.
 
 Probe a burst from one client:

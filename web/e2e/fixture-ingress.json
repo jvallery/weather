@@ -4,6 +4,12 @@
   "network-infra/apps-strip-auth-headers"
  ],
  "middlewares": {
+  "weather-in-flight": {
+   "inFlightReq": {
+    "amount": 24,
+    "header": "Cf-Connecting-Ip"
+   }
+  },
   "weather-media-in-flight": {
    "inFlightReq": {
     "amount": 40,
@@ -93,6 +99,7 @@
    "match": "Host(`weather.vallery.net`) && PathPrefix(`/api/`)",
    "middlewares": [
     "weather-rate-limit",
+    "weather-in-flight",
     "weather-security-headers"
    ],
    "priority": 100,
@@ -110,6 +117,7 @@
    "match": "Host(`weather.vallery.net`)",
    "middlewares": [
     "weather-rate-limit",
+    "weather-in-flight",
     "weather-security-headers"
    ],
    "priority": 10,
