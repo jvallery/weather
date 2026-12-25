@@ -8,7 +8,7 @@ import { cycleLabel, PageHead, Pager, SEGMENT_LABELS, SourceInterval, Status } f
 import { EventStrip } from "../components/events";
 import { LinkedPlayback } from "../components/linked-playback";
 import { cameraSchema, segmentSchema, type Camera, type Segment } from "../lib/contracts";
-import { CAMERA_LABELS, dateShift, dayTitle, localTime } from "../lib/format";
+import { adjacentDays, CAMERA_LABELS, dateShift, dayTitle, localDate, localTime } from "../lib/format";
 import { catalogRead, eventsRead, metricRegistryRead } from "../lib/public-api.server";
 import { calendarDate, unitsFrom } from "../lib/route-params";
 import { instant } from "../lib/time-map";
@@ -35,7 +35,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const events = eventPages.some((page) => page === null) ? null : [...unique.values()]
     .filter((event) => !video || (Date.parse(event.source_interval.start) < Date.parse(video.source_interval.end) && Date.parse(event.source_interval.end) > Date.parse(video.source_interval.start)))
     .sort((a, b) => Date.parse(a.source_interval.start) - Date.parse(b.source_interval.start) || (a.id < b.id ? -1 : 1));
-  return { camera: camera.data, segment: segment.data, date, video, apiUnavailable: catalog === null, events, requested, registry, units: unitsFrom(url) };
+  return { camera: camera.data, segment: segment.data, date, today: localDate(new Date().toISOString()), video, apiUnavailable: catalog === null, events, requested, registry, units: unitsFrom(url) };
 }
 
 const path = (camera: string, date: string, segment: string, units: string) => `/timelapses/${camera}/${date}/${segment}/${units === "metric" ? "?units=metric" : ""}`;
@@ -60,10 +60,11 @@ function Side({ video, camera, segment, date, units, panel }: { video: Timelapse
   </>;
 }
 export default function VideoPage() {
-  const { camera, segment, date, video, apiUnavailable, events, requested, registry, units } = useLoaderData<typeof loader>();
+  const { camera, segment, date, today, video, apiUnavailable, events, requested, registry, units } = useLoaderData<typeof loader>();
+  const { previous, next } = adjacentDays(date, today);
   return <>
     <PageHead eyebrow={`Timelapse · ${cycleLabel(date, segment)}`} title={`${CAMERA_LABELS[camera]} · ${SEGMENT_LABELS[segment]}`}>
-      <Pager label="Adjacent recordings" previous={path(camera, dateShift(date, -1), segment, units)} next={path(camera, dateShift(date, 1), segment, units)} previousLabel="Previous date" nextLabel="Next date" />
+      <Pager label="Adjacent recordings" previous={previous && path(camera, previous, segment, units)} next={next && path(camera, next, segment, units)} previousLabel="Previous date" nextLabel="Next date" />
     </PageHead>
     {!video ? <>
       <p className={apiUnavailable ? "fault" : "notice"}>{apiUnavailable ? "Recording API unavailable. Source times and playback cannot be confirmed." : "No recording is available for this camera and segment yet."}</p>

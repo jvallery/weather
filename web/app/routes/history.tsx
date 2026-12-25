@@ -11,7 +11,11 @@ import { unitsFrom } from "../lib/route-params";
 import type { MetricDefinition } from "../lib/weather-api";
 export const meta = () => [{ title: "Measured weather history · Weather" }];
 export const links = () => [{ rel: "stylesheet", href: plotStyles }];
+const MINUTE = 60_000;
 const DAY = 86_400_000;
+const floorMinute = (instant: string) => Math.floor(Date.parse(instant) / MINUTE) * MINUTE;
+/** The relative windows, named in links (`?range=7d`) so that a page never links a new instant. */
+const RANGES: Record<string, { label: string; ms: number }> = { "24h": { label: "24 h", ms: DAY }, "7d": { label: "7 days", ms: 7 * DAY }, "31d": { label: "31 days", ms: 31 * DAY }, "90d": { label: "90 days", ms: 90 * DAY }, "365d": { label: "365 days", ms: 365 * DAY } };
 /** The statistics charted for a metric: mean with its range, or the metric's own summary. */
 export function chartStatistics(definition?: MetricDefinition): string[] {
   const statistics = definition?.statistics || ["observed", "mean", "min", "max"];
@@ -29,11 +33,20 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // A local date range (the date selector: first and last day, inclusive) or explicit UTC bounds.
   const from = url.searchParams.get("from"), to = url.searchParams.get("to");
   if ((from || to) && !(from && to && DATE.test(from) && DATE.test(to) && from <= to)) throw new Response("Invalid history dates", { status: 400 });
-  const end = from && to ? localDayStart(dateShift(to, 1)) : url.searchParams.get("end") || new Date(now).toISOString();
-  const start = from && to ? localDayStart(from) : url.searchParams.get("start") || new Date(now - DAY).toISOString();
+  const chosen = url.searchParams.get("range") || "24h";
+  if (!Object.hasOwn(RANGES, chosen)) throw new Response("Invalid history range", { status: 400 });
+  const givenStart = url.searchParams.get("start"), givenEnd = url.searchParams.get("end");
+  const relative = !(from && to) && !givenStart && !givenEnd;
+  let end = from && to ? localDayStart(dateShift(to, 1)) : givenEnd || new Date(now).toISOString();
+  let start = from && to ? localDayStart(from) : givenStart || new Date(now - (relative ? RANGES[chosen].ms : DAY)).toISOString();
   const metric = url.searchParams.get("metric") || "temperature";
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(metric) || !intervalSchema.safeParse({ start, end }).success) throw new Response("Invalid history range", { status: 400 });
+  // Whole minutes: requests within one minute read the same window.
+  const first = floorMinute(start);
+  [start, end] = [new Date(first).toISOString(), new Date(Math.max(floorMinute(end), first + MINUTE)).toISOString()];
   const span = Date.parse(end) - Date.parse(start);
+  // What this page's links repeat: the relative range (none for the default 24 h), the dates or the bounds.
+  const selection: Record<string, string> = from && to ? { from, to } : !relative ? { start, end } : chosen === "24h" ? {} : { range: chosen };
   if (span > 366 * DAY) throw new Response("Select a history interval of a year (366 days) or less; older data remains available in successive intervals", { status: 400 });
   const registry = await metricRegistryRead(request);
   const definition = registry?.metrics.find((item) => item.metric === metric);
@@ -46,10 +59,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const result = await aggregatesRead(request, parameters);
   const raw = new URLSearchParams({ start, end, metrics: metric, limit: "5000" });
   // The raw export reads at most 31 days per request; longer views export the charted intervals.
-  return { aggregates: result.kind === "ok" ? result.data : null, issue: result.kind === "invalid" ? result.issue : null, registry, start, end, metric, statistics, resolution, units: unitsFrom(url), now, exportUrl: span <= 31 * DAY ? `/api/v1/weather/observations?${raw}` : null, from: from && to ? from : localDate(start), to: from && to ? to : localDate(new Date(Date.parse(end) - 1).toISOString()) };
+  return { aggregates: result.kind === "ok" ? result.data : null, issue: result.kind === "invalid" ? result.issue : null, registry, start, end, metric, statistics, resolution, units: unitsFrom(url), range: relative ? chosen : null, selection, exportUrl: span <= 31 * DAY ? `/api/v1/weather/observations?${raw}` : null, from: from && to ? from : localDate(start), to: from && to ? to : localDate(new Date(Date.parse(end) - 1).toISOString()) };
 }
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const PRESETS = [["24 h", DAY], ["7 days", 7 * DAY], ["31 days", 31 * DAY], ["90 days", 90 * DAY], ["365 days", 365 * DAY]] as const;
 /** Low, mean, high (or total) over the window, from the interval statistics; gaps are skipped, never zero. */
 export function summarize(rows: HistoryRow[], statistics: string[]): { label: string; value: number; at?: string }[] {
   const series = (statistic: string) => rows.flatMap((row) => row.values[statistic] === null || row.values[statistic] === undefined ? [] : [{ value: row.values[statistic]!, at: row.start }]);
@@ -68,25 +80,22 @@ export function summarize(rows: HistoryRow[], statistics: string[]): { label: st
   return [];
 }
 export default function HistoryPage() {
-  const { aggregates, issue, registry, start, end, metric, statistics, resolution, units, exportUrl, now, from, to } = useLoaderData<typeof loader>();
+  const { aggregates, issue, registry, start, end, metric, statistics, resolution, units, exportUrl, range, selection, from, to } = useLoaderData<typeof loader>();
   const definition = registry?.metrics.find((row) => row.metric === metric);
   const rows = aggregates ? historyRows(aggregates, metric, statistics) : [];
   const hasValues = rows.some((row) => row.values[statistics[0]] !== null);
   const step = resolution === "day" ? "local day" : `${Number(resolution) / 60}-minute`;
-  const span = Date.parse(end) - Date.parse(start);
-  const live = Math.abs(now - Date.parse(end)) < 15 * 60_000;
-  const query = (changes: Record<string, string>) => `?${new URLSearchParams({ start, end, metric, ...(units === "metric" ? { units } : {}), ...changes })}`;
-  const preset = (ms: number) => query({ start: new Date(now - ms).toISOString(), end: new Date(now).toISOString() });
+  const query = (window: Record<string, string>, name = metric) => `?${new URLSearchParams({ ...window, metric: name, ...(units === "metric" ? { units } : {}) })}`;
   const summary = summarize(rows, statistics);
   const coverage = rows.length ? rows.reduce((sum, row) => sum + row.coverage, 0) / rows.length : null;
   const metrics = registry ? registry.metrics.filter((item) => chartStatistics(item).length > 0) : [];
   return <>
     <PageHead eyebrow="Station history · America/Denver" title={metricLabel(metric, definition)} lede={<><time dateTime={start}>{shortDateTime(start)}</time> → <time dateTime={end}>{shortDateTime(end)}</time> · one point per {step} interval; gaps stay empty, never zero.</>} />
     <div className="actions" role="group" aria-label="History selection">
-      <ul className="chips" aria-label="Range">{PRESETS.map(([label, ms]) => <li key={label}><Link to={preset(ms)} rel="nofollow" aria-current={live && Math.abs(span - ms) < 60_000 ? "page" : undefined}>{label}</Link></li>)}</ul>
+      <ul className="chips" aria-label="Range">{Object.entries(RANGES).map(([key, { label }]) => <li key={key}><Link to={query(key === "24h" ? {} : { range: key })} rel="nofollow" aria-current={range === key ? "page" : undefined}>{label}</Link></li>)}</ul>
     </div>
     <Form key={`${from}|${to}|${metric}`} method="get" className="filters date-range" aria-label="Date range"><label>From<input type="date" name="from" defaultValue={from} max={to} required /></label><label>To<input type="date" name="to" defaultValue={to} required /></label><input type="hidden" name="metric" value={metric} />{units === "metric" && <input type="hidden" name="units" value="metric" />}<button type="submit">Show</button><span className="small">Local days, America/Denver; up to a year. Longer than 31 days shows one point per day.</span></Form>
-    {metrics.length > 0 && <ul className="chips chips-sm" aria-label="Measurement">{metrics.map((item) => <li key={item.metric}><Link to={query({ metric: item.metric })} rel="nofollow" aria-current={item.metric === metric ? "page" : undefined}>{item.label}</Link></li>)}</ul>}
+    {metrics.length > 0 && <ul className="chips chips-sm" aria-label="Measurement">{metrics.map((item) => <li key={item.metric}><Link to={query(selection, item.metric)} rel="nofollow" aria-current={item.metric === metric ? "page" : undefined}>{item.label}</Link></li>)}</ul>}
     {!conversionAvailable(definition?.canonical_unit || "", units, definition) && <p className="notice">Display conversions unavailable; source units shown.</p>}
     <section className="section" aria-labelledby="history-title"><h2 id="history-title" className="screen-reader">{metricLabel(metric, definition)} over the selected window</h2>
     {issue ? <p className="fault">The API rejected this history selection. Select a shorter interval or another metric.{issue.suggestedResolutionSeconds !== null && ` The suggested minimum resolution is ${issue.suggestedResolutionSeconds} seconds.`}</p> : !aggregates ? <p className="fault">History API unavailable. No substitute history or zero-filled series is displayed.</p> : rows.length === 0 ? <p>No intervals were returned for this source window.</p> : <>

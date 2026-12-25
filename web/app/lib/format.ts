@@ -61,6 +61,17 @@ export function dateShift(value: string, offset: number): string {
   return day.toISOString().slice(0, 10);
 }
 
+/** The first day with recordings; the previous/next links stop here and at today. */
+export const FIRST_DAY = "2026-10-24";
+/** The neighbours of a day (or of a month, YYYY-MM) inside [first, last], or null past an end. A page outside the range links back to its nearest end. */
+export function neighbours(value: string, previous: string, next: string, first: string, last: string): { previous: string | null; next: string | null } {
+  const clamp = (target: string) => target < first ? first : target > last ? last : target;
+  return { previous: value > first ? clamp(previous) : null, next: value < last ? clamp(next) : null };
+}
+export function adjacentDays(date: string, today: string, step = 1) {
+  return neighbours(date, dateShift(date, -step), dateShift(date, step), FIRST_DAY, today);
+}
+
 const SHORT_TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", hour: "numeric", minute: "2-digit" });
 const SHORT_DATE_TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** "6:42 AM", America/Denver: for display where the page states the zone once. */
