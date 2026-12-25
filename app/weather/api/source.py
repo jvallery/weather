@@ -5,6 +5,7 @@ Identifiers in the SQL come only from the registry; request values are always bi
 """
 
 import asyncio
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -221,12 +222,12 @@ class WeatherReader:
         *,
         statement_ms: int = 1500,
         aggregate_ms: int = 10000,
-        aggregate_slots: int = 2,
+        aggregate_slots: int = 3,
         schedule: PublicSchedule | None = None,
     ) -> None:
         self._engine, self._schedule = engine, schedule
         self._statement_ms, self._aggregate_ms = statement_ms, aggregate_ms
-        # Waiting, not fail-fast: excess aggregate requests queue behind the pool budget.
+        # Background readers wait here; the api admits its requests first (admission.py).
         self._aggregate_slots = asyncio.Semaphore(aggregate_slots)
 
     async def _run(
@@ -345,8 +346,21 @@ class WeatherReader:
         return rows if schedule is None else [video_row(schedule, row) for row in rows]
 
     async def aggregates(
-        self, source: Source, bins: BinSpec, *, cap: timedelta, wind: bool, rose: bool
+        self,
+        source: Source,
+        bins: BinSpec,
+        *,
+        cap: timedelta,
+        wind: bool,
+        rose: bool,
+        deadline: float | None = None,
     ) -> tuple[list[Row], list[Row]]:
+        """`deadline` (monotonic) bounds all reads of one request, whatever each may take."""
+        budget_ms = self._aggregate_ms
+        if deadline is not None:
+            budget_ms = min(budget_ms, int((deadline - time.monotonic()) * 1000))
+            if budget_ms <= 0:
+                raise SourceUnavailable()
         reach = max(cap, timedelta(seconds=REPORT_SECONDS), timedelta(seconds=IMPORT_CAP_SECONDS))
         parameters: dict[str, Any] = {
             "start": bins.start,
@@ -367,12 +381,12 @@ class WeatherReader:
         if rose:
             statements.append((rose_sql(source, day=bins.day), parameters))
         try:
-            async with asyncio.timeout(self._aggregate_ms / 1000):
+            async with asyncio.timeout(budget_ms / 1000):
                 await self._aggregate_slots.acquire()
         except TimeoutError:
             raise SourceUnavailable() from None
         try:
-            results = await self._run(statements, self._aggregate_ms, AGGREGATE_WORK_MEM)
+            results = await self._run(statements, budget_ms, AGGREGATE_WORK_MEM)
         finally:
             self._aggregate_slots.release()
         return results[0], results[1] if rose else []

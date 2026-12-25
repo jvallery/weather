@@ -4752,6 +4752,16 @@
             },
             "description": "Invalid request."
           },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History is busy; retry after Retry-After."
+          },
           "503": {
             "content": {
               "application/problem+json": {
@@ -4928,6 +4938,16 @@
               }
             },
             "description": "Invalid request."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History is busy; retry after Retry-After."
           },
           "503": {
             "content": {
@@ -5112,6 +5132,16 @@
               }
             },
             "description": "Invalid request."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "History is busy; retry after Retry-After."
           },
           "503": {
             "content": {

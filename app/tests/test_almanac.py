@@ -83,7 +83,7 @@ class Reader:
         return None
 
     async def aggregates(
-        self, source: Any, bins: BinSpec, *, cap: timedelta, wind: bool, rose: bool
+        self, source: Any, bins: BinSpec, *, cap: timedelta, wind: bool, rose: bool, deadline: float
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         self.bins.append(bins)
         starts = set(bins.bounds[:-1])

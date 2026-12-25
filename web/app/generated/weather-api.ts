@@ -1982,6 +1982,15 @@ export interface operations {
                     readonly "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description History is busy; retry after Retry-After. */
+            readonly 429: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Weather data is temporarily unavailable. */
             readonly 503: {
                 headers: {
@@ -2023,6 +2032,15 @@ export interface operations {
             };
             /** @description Invalid request. */
             readonly 400: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History is busy; retry after Retry-After. */
+            readonly 429: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
@@ -2134,6 +2152,15 @@ export interface operations {
             };
             /** @description Invalid request. */
             readonly 400: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description History is busy; retry after Retry-After. */
+            readonly 429: {
                 headers: {
                     readonly [name: string]: unknown;
                 };
