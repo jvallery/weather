@@ -322,6 +322,13 @@ def test_rendition_geometry_is_even_and_never_upscaled() -> None:
     assert small == {"native": (32, 16), "web": (32, 16), "mobile": (32, 16)}
 
 
+def test_rendition_quality_matches_the_bucket_capacity_plan() -> None:
+    # Lowering a value makes every new video larger. Before changing one, redo the projection in
+    # docs/operations/media.md ("Media bucket capacity").
+    specs = {s.role: s.crf for s in rendition_specs(4096, 1856)}
+    assert specs == {"native": 30, "web": 21, "mobile": 23}
+
+
 def test_gap_ranges_and_poster_choice_avoid_slates() -> None:
     slates = [True, False, False, True, True, False, True]
     assert gap_ranges(slates) == [(0, 1), (3, 5), (6, 7)]

@@ -838,6 +838,36 @@ An asset that an unexpired product also publishes is kept. Video expiry never to
 events, `weather_day` or slot rows. Both flags are off; enabling them is planned work, tracked outside this repository. #38 extends the hourly rule
 to its slot rows. Metric: `weather_expiry_candidates{rule}`.
 
+### Media bucket capacity
+
+The quota of `weather-media` is 1,099.5 GB (1 TiB). The plan keeps the steady state below 80% of
+it (880 GB). Videos level off after 455 days: 365 days of retention plus the 90-day GC grace.
+Stills and keograms are kept for five years, so they level off only after 1,916 days. This
+holds only when expiry and GC run: with both off, every product grows without end.
+
+Measured from the catalog on 2026-12-25 (217.0 GB, equal to the bucket's own figure):
+
+| Product | GB a day, last 7 days | GB a day, last 14 days | Steady state at CRF 20 | At CRF 30 (since 2026-12) |
+|---|---|---|---|---|
+| Video, `native` | 2.70 | 2.65 | 1,431 GB | 304 GB |
+| Video, `web` | 0.45 | 0.45 | 257 GB | 257 GB |
+| Video, `mobile` | 0.13 | 0.13 | 73 GB | 73 GB |
+| Posters and sidecars | 0.01 | 0.01 | 3 GB | 3 GB |
+| Stills | 0.08 | 0.08 | 152 GB | 152 GB |
+| Keograms | 0.004 | 0.003 | 7 GB | 7 GB |
+| Total | 3.37 | 3.33 | 1,924 GB, 175% | 796 GB, 72% |
+
+A daytime hour costs about three times as many bytes as a night hour, so a winter week understates
+the year. The steady states use the measured bytes per hour of day and of night with the year's
+mean civil day of 13.1 hours. No summer has been measured yet: the plan stays below 80% while
+videos are up to 13% larger than projected. Repeat the measurement in July.
+
+The native ratio comes from 27 daytime and 6 night samples of all three cameras: CRF 30 needs 21
+to 24% of the bytes of CRF 20 by day and 15 to 19% by night. In the native video fine sensor grain
+is gone and a dark night sky is slightly softer; CRF 32 showed blocks there. `web` and `mobile`,
+which the player chooses by itself, are unchanged. Posters are taken from the native video. Videos
+published before the change keep their files.
+
 ### Orphan and tombstone GC
 
 ```sh

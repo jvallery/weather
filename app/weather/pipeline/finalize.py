@@ -90,7 +90,9 @@ POSTERS = (
     (960, "poster_960", "poster_webp960"),
     (480, "poster_480", "poster_webp480"),
 )
-CRF = {"native": 20, "web": 21, "mobile": 23}
+# Native was 20 until 2026-12: it held 80% of the media bytes, and a year of it did not fit the
+# bucket. docs/operations/media.md ("Media bucket capacity") has the figures behind each value.
+CRF = {"native": 30, "web": 21, "mobile": 23}
 WIDTHS = {"native": None, "web": 1920, "mobile": 1280}
 PUBLISH_DEADLINE = timedelta(hours=1)
 
