@@ -35,7 +35,7 @@ from collections.abc import (
     MutableMapping,
     Sequence,
 )
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -93,6 +93,8 @@ class Representation:
     product: str | None = None
     captured_upper: datetime | None = None
     resolved_at: datetime | None = None
+    # Bytes the resolver already holds (a sidecar); the store is not opened for them.
+    data: bytes | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -100,6 +102,7 @@ class Representation:
             or not SHA256.fullmatch(self.sha256)
             or not MIME.fullmatch(self.content_type)
             or (self.filename is not None and not FILENAME.fullmatch(self.filename))
+            or (self.data is not None and len(self.data) != self.length)
         ):
             raise ValueError("Invalid media representation")
 
@@ -125,6 +128,22 @@ class Body(Protocol):
     def open(
         self, representation: Representation, first: int, last: int
     ) -> AbstractAsyncContextManager[AsyncIterator[bytes]]: ...
+
+
+class MemoryBody:
+    """Serves a representation that carries its own bytes."""
+
+    @asynccontextmanager
+    async def open(
+        self, representation: Representation, first: int, last: int
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        data = representation.data or b""
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for start in range(first, last + 1, CHUNK):
+                yield data[start : min(start + CHUNK, last + 1)]
+
+        yield chunks()
 
 
 Resolve = Callable[[UUID], Awaitable[Representation | None]]
@@ -335,7 +354,7 @@ class MediaOrigin:
             return await _error(send, 404, NOT_FOUND, method == "HEAD")
         length = representation.length
         if method == "HEAD":
-            # HEAD ignores Range and If-Range entirely and never touches the store.
+            # HEAD ignores Range and If-Range entirely and opens no body.
             await send(_start(200, representation, 0, length - 1))
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return 200
@@ -356,12 +375,13 @@ class MediaOrigin:
             )
         first, last = span or (0, length - 1)
         status = 200 if span is None else 206
-        if self._body is None:
+        body = self._body if representation.data is None else MemoryBody()
+        if body is None:
             metrics.upstream_errors.labels(label, "store", "open").inc()
             return await _unavailable(send)
         sent = False
         try:
-            async with self._body.open(representation, first, last) as chunks:
+            async with body.open(representation, first, last) as chunks:
                 await send(_start(status, representation, first, last))
                 sent = True
                 breach = representation.product if representation.early else None

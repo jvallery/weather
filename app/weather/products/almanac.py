@@ -282,7 +282,7 @@ def astronomy_day(day: WeatherDay, site: SiteConfig | None) -> AstronomyItem:
     if site is None:
         reasons.append("site_not_configured")
     else:
-        # The same observer the wrapper builds: private position, horizon at elevation 0.
+        # The same observer the wrapper builds: the given site, horizon at elevation 0.
         observer = Observer(site.latitude, site.longitude, elevation=0)
         try:
             cycle = solar_cycle(day.local_date, site)

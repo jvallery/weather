@@ -38,6 +38,7 @@ from weather.timemodel import (
     SolarCycle,
     allocate_frames,
     day_for,
+    public_site,
     solar_cycle,
 )
 
@@ -106,6 +107,40 @@ def render_whole_segments_per_step(monkeypatch: pytest.MonkeyPatch) -> None:
 async def rows(db: AsyncEngine, sql: str, **params: Any) -> list[Any]:
     async with db.connect() as connection:
         return list(await connection.execute(text(sql), params))
+
+
+def test_planned_cycles_join_the_public_schedule_without_a_gap() -> None:
+    async def check() -> None:
+        worker = engine("weather_worker")
+        start = date(2026, 12, 20)
+        other = replace(SITE, latitude=SITE.latitude + 0.2, longitude=SITE.longitude - 0.15)
+        planned = [solar_cycle(start + timedelta(days=n), other) for n in range(4)]
+        # The next day's job: three planned days again, and one new one.
+        public = [solar_cycle(start + timedelta(days=n), public_site(other)) for n in range(1, 6)]
+        try:
+            async with worker.begin() as connection:
+                assert await schedule.freeze(connection, other, planned) == 4
+            async with worker.begin() as connection:
+                assert await schedule.freeze(connection, public_site(other), public[:4]) == 1
+                assert await schedule.freeze(connection, public_site(other), public[4:]) == 1
+            segments = await rows(
+                worker, "SELECT * FROM weather.segment ORDER BY camera_id,starts_at"
+            )
+            assert len(segments) == 6 * 6 and all(s.current for s in segments)
+            for camera in ("skycam_east", "skycam_west", "frontyard_1"):
+                mine = [s for s in segments if s.camera_id == camera]
+                assert len({(s.cycle_date, s.kind) for s in mine}) == len(mine) == 12
+                assert all(a.ends_at == b.starts_at for a, b in zip(mine, mine[1:], strict=False))
+                assert mine[7].ends_at == planned[-1].next_dawn
+                assert mine[8].ends_at == public[3].dusk
+                assert (mine[-1].starts_at, mine[-1].frames) == (
+                    public[4].dusk,
+                    public[4].allocation.night_frames,
+                )
+        finally:
+            await worker.dispose()
+
+    asyncio.run(check())
 
 
 def test_schedule_freezes_days_ahead_matches_time_model_and_is_idempotent() -> None:

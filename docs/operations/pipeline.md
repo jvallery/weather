@@ -22,7 +22,7 @@ Cycles are written once and never changed (`site`, `cycle_date` key; the
 private site hash and Astral/tzdata versions are provenance only). A
 recomputation that disagrees is counted (`weather_schedule_failures_total{reason="drift"}`)
 and ignored. When a new day's recomputed dawn differs from the frozen previous
-next dawn (a rotated `dawn_offset_seconds` or a library upgrade), the new cycle
+next dawn (a rotated `dawn_offset_seconds`, the move to the public schedule or a library upgrade), the new cycle
 starts at the frozen next dawn and its allocation is recomputed from its real
 lengths (`weather_schedule_anchored_total`); only a cycle that cannot start
 there fails (`reason="discontinuity"`). Current segments of one camera can never
@@ -42,9 +42,10 @@ exposure threshold), and stores the `RenderResult` in `segment.render_result`.
 
 ### The site Secret
 
-The schedule reads the private site from Secret `weather-site` (key
-`site.json`, the `load_site` JSON format, see [time model](time-model.md)),
-mounted optionally at `/var/run/weather-site` in the scheduler. Without it the
+The schedule reads Secret `weather-site` (key `site.json`, the `load_site`
+JSON format, see [time model](time-model.md)) and plans every segment for the
+[public point](time-model.md#public-schedule) with the Secret's dawn and dusk
+offsets. It is mounted optionally at `/var/run/weather-site` in the scheduler. Without it the
 scheduler still starts, but every `schedule:` job fails visibly:
 `weather_schedule_site_configured` is 0,
 `weather_schedule_failures_total{reason="site"}` grows, the log says

@@ -196,6 +196,11 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
   an attachment named `weather-<camera>-<cycle-date>-<segment>-native.mp4`.
   `deploy/k8s/ingress.yaml` sends both prefixes to `api` with the per-visitor
   rate limit and `weather-media-in-flight` (40 open requests per visitor: a page of images loads at once; 6 refused most of the Now page and the calendar, 2026-10-27).
+- **Sidecars.** The api reads a sidecar whole (at most 1 MiB) before it answers. One on the
+  [public schedule](time-model.md#public-schedule) is served as stored. An older one is rewritten
+  in memory with the public interval and time map, without slot counts, weather summary or capture
+  times; its ETag is that of the bytes served, and `bytes` in the API is an upper bound. One that
+  cannot be read this way is a 404. The stored object never changes.
 - **Probe target (#49).** `/media/latest/{video,poster,keogram,still}` serves
   the newest asset of that kind (the web rendition for `video`) whose source
   ended in the last 14 days (2 days for stills), chosen from `public_api.videos` or

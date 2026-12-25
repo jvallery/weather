@@ -933,7 +933,8 @@ def test_timelapse_catalog_reads_public_views(tmp_path: Path) -> None:
             month = CatalogQuery(first=october, last=date(2026, 10, 31), limit=1)
             first = await source.videos(month, None, None)
             assert len(first) == 2
-            second = await source.videos(month, (first[0]["starts_at"], first[0]["id"]), None)
+            after = (first[0]["cycle_date"], first[0]["segment"], first[0]["id"])
+            second = await source.videos(month, after, None)
             assert len(second) == 1 and second[0]["id"] != first[0]["id"]
             everything = await source.videos(CatalogQuery(), None, None)
             assert len(everything) == 3
