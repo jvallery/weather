@@ -75,6 +75,14 @@ spec:
         ports:
         - name: metrics
           containerPort: 9000
+        # STD-HA-06: Ready once the metrics server is up, which main() starts before it waits for the
+        # database.
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: metrics
+          periodSeconds: 15
+          timeoutSeconds: 5
         volumeMounts:
         - name: database
           mountPath: /var/run/weather-db
