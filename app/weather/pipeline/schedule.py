@@ -8,8 +8,9 @@ unpublished becomes unavailable with a reason). Keys are idempotent. Every camer
 rows whether or not its pipeline runs, so a stopped camera still shows up as unavailable.
 
 Cycles are written once and never changed: a later computation that disagrees is logged and
-counted, not applied. The site comes from the optional `weather-site` Secret; without it the
-schedule job fails visibly (metric, log, failed job) and nothing is invented.
+counted, not applied. Boundaries are calculated for the public point (`public_site`) with the
+dawn and dusk offsets of the optional `weather-site` Secret; without it the schedule job fails
+visibly (metric, log, failed job) and nothing is invented.
 """
 
 import json
@@ -38,6 +39,7 @@ from weather.timemodel import (
     allocate_frames,
     day_for,
     load_site,
+    public_site,
     solar_cycle,
     weather_day,
 )
@@ -235,7 +237,8 @@ async def periodic(connection: AsyncConnection, now: datetime) -> None:
 async def schedule_job(context: JobContext) -> None:
     start = date.fromisoformat(str(context.job.payload["start"]))
     try:
-        site = load_site()
+        # Boundaries are published, so they are calculated for the public point.
+        site = public_site(load_site())
     except ScheduleError:
         metrics.SITE_CONFIGURED.set(0)
         metrics.SCHEDULE_FAILURES.labels("site").inc()

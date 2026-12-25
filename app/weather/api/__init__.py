@@ -20,7 +20,8 @@ from weather.config import Settings
 from weather.media.catalog import CatalogResolver, media_routes
 from weather.media.garage import GarageBody, media_store
 from weather.media.origin import MediaMetrics, MediaOrigin
-from weather.timemodel import ScheduleError, SiteConfig, load_site
+from weather.media.sidecar import SidecarResolver
+from weather.timemodel import PublicSchedule, ScheduleError, SiteConfig, load_site, public_site
 
 from .cursors import CursorCodec
 from .keograms import DatabaseSource as KeogramSource
@@ -33,7 +34,7 @@ from .stills import DatabaseSource as StillSource
 from .timelapses import Catalog, DatabaseSource, TimelapseCursor
 
 CURSOR_KEY = Path("/var/run/weather-api-cursor/CURSOR_HMAC_KEY")
-# Private site position for derived astronomy (#42), from the optional weather-site Secret.
+# The optional weather-site Secret; only its dawn and dusk offsets are used (`public_site`).
 SITE_FILE = Path("/var/run/weather-site/site.json")
 # Four connections per pod, no overflow: two replicas plus a surge pod stay far below the
 # weather_api role's limit of 40, and a saturated API pool cannot starve other roles.
@@ -49,11 +50,12 @@ def read_cursor_key(path: Path = CURSOR_KEY) -> bytes:
 
 
 def read_site(path: Path = SITE_FILE) -> SiteConfig | None:
-    """Astronomy is reported unavailable, never guessed, while the site is absent or invalid."""
+    """The public observer: a fixed city-centre point with the configured offsets. Astronomy is
+    reported unavailable, never guessed, while the site is absent or invalid."""
     if not path.is_file():
         return None
     try:
-        return load_site(path)
+        return public_site(load_site(path))
     except ScheduleError:
         # The message names no field values.
         log.warning("Private site configuration is invalid; astronomy is unavailable")
@@ -122,9 +124,11 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
         },
     )
     key = read_cursor_key()
+    site = read_site()
+    schedule = PublicSchedule(site)
     service = WeatherService(
-        WeatherReader(engine), CursorCodec(key), cadences=cadences(settings),
-        registry=registry, site=read_site(),
+        WeatherReader(engine, schedule=schedule), CursorCodec(key), cadences=cadences(settings),
+        registry=registry, site=site,
     )
     # Without Cortex configuration or its key, search stays available as lexical/numeric.
     embedder = load_embedder(
@@ -132,7 +136,7 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
         settings.search_profile,
     )
     search = SearchService(
-        SearchReader(engine),
+        SearchReader(engine, schedule),
         embedder,
         profile_id=settings.search_profile,
         cadences=cadences(settings),
@@ -141,9 +145,12 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
     # The read-only weather-media key is optional: without it media GET answers 503.
     store = media_store()
     resolver = CatalogResolver(engine)
+    body = GarageBody(store) if store is not None else None
     origin = MediaOrigin(
-        media_routes(resolver.asset, resolver.download, resolver.latest),
-        GarageBody(store) if store is not None else None,
+        media_routes(
+            SidecarResolver(resolver.asset, body, schedule), resolver.download, resolver.latest
+        ),
+        body,
         MediaMetrics(registry),
     )
 
@@ -168,9 +175,9 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
             await engine.dispose()
 
     app = build_app(service, search, origin)
-    app.state.timelapses = Catalog(DatabaseSource(engine), TimelapseCursor(key))
+    app.state.timelapses = Catalog(DatabaseSource(engine, schedule), TimelapseCursor(key))
     app.state.stills = StillSource(engine)
-    app.state.keograms = KeogramSource(engine)
+    app.state.keograms = KeogramSource(engine, schedule)
     app.router.lifespan_context = lifespan
     return app
 

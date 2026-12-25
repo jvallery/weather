@@ -28,7 +28,9 @@ from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from weather.products.public_segments import search_row
 from weather.search.cortex import Embedder, EmbeddingUnavailable, vector_text
+from weather.timemodel import PublicSchedule
 
 from .models import (
     Coverage,
@@ -84,7 +86,7 @@ COLUMNS = """d.id,d.video_id,d.kind,d.camera_id,d.segment,d.video_start,d.video_
 # English plain-text parsing: user text never becomes tsquery operators or SQL.
 QUERY = "plainto_tsquery('pg_catalog.english', CAST(:text AS text))"
 TERMS_SQL = f"SELECT numnode({QUERY}) AS terms"
-VIDEOS_SQL = f"""SELECT DISTINCT d.video_id,d.video_start,d.video_end
+VIDEOS_SQL = f"""SELECT DISTINCT d.video_id,d.segment,d.video_start,d.video_end
 FROM public_api.search_documents d WHERE d.kind='video' AND {FILTER} LIMIT :cap"""
 SEMANTIC_SQL = f"""SELECT d.id,d.video_id FROM public_api.search_documents d
 JOIN public_api.search_vectors v ON v.document_id=d.id AND v.profile_id=:profile
@@ -92,10 +94,16 @@ WHERE d.kind='video' AND {FILTER}
 ORDER BY v.embedding OPERATOR(public.<=>) CAST(CAST(:vector AS text) AS public.vector), d.id
 LIMIT {CANDIDATES}"""
 # A SECURITY DEFINER function (0004) so the partial GIN index serves `@@`; it applies the
-# same public filter as the view, ranks by ts_rank_cd(…, 1) then document ID.
-LEXICAL_SQL = f"""SELECT id,video_id FROM public_api.search_lexical(CAST(:text AS text),
+# same public filter as the view, ranks by ts_rank_cd(…, 1) then document ID. The query has to
+# match the description: the document's own interval line is not searchable.
+LEXICAL_SQL = f"""SELECT f.id,f.video_id FROM public_api.search_lexical(CAST(:text AS text),
   CAST(:start AS timestamptz),CAST(:end AS timestamptz),CAST(:cameras AS text[]),
-  CAST(:segments AS text[]),CAST(:restricted AS boolean),CAST(:videos AS uuid[]),{CANDIDATES})"""
+  CAST(:segments AS text[]),CAST(:restricted AS boolean),CAST(:videos AS uuid[]),{CANDIDATES})
+  WITH ORDINALITY AS f(id,video_id,position)
+JOIN public_api.search_documents d ON d.id=f.id
+WHERE to_tsvector('pg_catalog.english', regexp_replace(d.text,'(^|\\n)Interval: [^\\n]*','','g'))
+  @@ {QUERY}
+ORDER BY f.position"""
 NEWEST_SQL = f"""SELECT {COLUMNS} FROM public_api.search_documents d
 WHERE d.kind='video' AND {FILTER} ORDER BY d.source_start DESC, d.video_id LIMIT :top_k"""
 HYDRATE_SQL = f"""SELECT {COLUMNS} FROM public_api.search_documents d
@@ -132,8 +140,25 @@ class Filters:
 class SearchSession:
     """Statements of one READ ONLY transaction, each bounded by what is left of the budget."""
 
-    def __init__(self, connection: AsyncConnection, deadline: float) -> None:
-        self._connection, self._deadline = connection, deadline
+    def __init__(
+        self,
+        connection: AsyncConnection,
+        deadline: float,
+        schedule: PublicSchedule | None = None,
+    ) -> None:
+        self._connection, self._deadline, self._schedule = connection, deadline, schedule
+
+    def _filters(self, filters: Filters) -> dict[str, Any]:
+        """The filter's bounds select by the public boundaries, not the stored ones."""
+        parameters, schedule = filters.params(), self._schedule
+        if schedule is not None:
+            parameters["start"] = schedule.clear_of_boundary(filters.start, at_boundary_after=True)
+            parameters["end"] = schedule.clear_of_boundary(filters.end, at_boundary_after=False)
+        return parameters
+
+    def _public(self, rows: list[Row]) -> list[Row]:
+        schedule = self._schedule
+        return rows if schedule is None else [search_row(schedule, row) for row in rows]
 
     async def _rows(self, sql: str, parameters: Mapping[str, Any]) -> list[Row]:
         remaining = int((self._deadline - time.monotonic()) * 1000)
@@ -148,7 +173,7 @@ class SearchSession:
         return int((await self._rows(TERMS_SQL, {"text": query}))[0]["terms"])
 
     async def videos(self, filters: Filters, cap: int) -> list[Row]:
-        return await self._rows(VIDEOS_SQL, {**filters.params(), "cap": cap})
+        return self._public(await self._rows(VIDEOS_SQL, {**self._filters(filters), "cap": cap}))
 
     async def measurements(
         self, source: MetricSource, intervals: Sequence[tuple[datetime, datetime]], cap: float
@@ -174,25 +199,28 @@ class SearchSession:
 
     async def semantic(self, filters: Filters, vector: Sequence[float], profile: str) -> list[Row]:
         return await self._rows(
-            SEMANTIC_SQL, {**filters.params(), "vector": vector_text(vector), "profile": profile}
+            SEMANTIC_SQL,
+            {**self._filters(filters), "vector": vector_text(vector), "profile": profile},
         )
 
     async def lexical(self, filters: Filters, query: str) -> list[Row]:
-        return await self._rows(LEXICAL_SQL, {**filters.params(), "text": query})
+        return await self._rows(LEXICAL_SQL, {**self._filters(filters), "text": query})
 
     async def newest(self, filters: Filters, top_k: int) -> list[Row]:
-        return await self._rows(NEWEST_SQL, {**filters.params(), "top_k": top_k})
+        return self._public(
+            await self._rows(NEWEST_SQL, {**self._filters(filters), "top_k": top_k})
+        )
 
     async def hydrate(self, ids: Sequence[UUID]) -> list[Row]:
-        return await self._rows(HYDRATE_SQL, {"ids": list(ids)})
+        return self._public(await self._rows(HYDRATE_SQL, {"ids": list(ids)}))
 
     async def backlog(self, profile: str) -> int:
         return int((await self._rows(BACKLOG_SQL, {"profile": profile}))[0]["backlog"])
 
 
 class SearchReader:
-    def __init__(self, engine: AsyncEngine) -> None:
-        self._engine = engine
+    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+        self._engine, self._schedule = engine, schedule
 
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[SearchSession]:
@@ -208,7 +236,7 @@ class SearchReader:
                             "SET LOCAL max_parallel_workers_per_gather = 0",
                         ):
                             await connection.execute(text(statement))
-                        yield SearchSession(connection, deadline)
+                        yield SearchSession(connection, deadline, self._schedule)
                 except BaseException:
                     # A cancelled or timed-out statement may still be running: never reuse it.
                     await connection.invalidate()

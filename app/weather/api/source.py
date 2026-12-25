@@ -14,6 +14,10 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from weather.products.public_segments import video_row
+from weather.timemodel import PublicSchedule
+from weather.timemodel.public import NEAR
+
 from .registry import COLUMNS, IMPORT_CAP_SECONDS, REPORT_SECONDS, Family, Source
 
 EPOCH_ORIGIN = datetime.fromisoformat("1970-01-01T00:00:00+00:00")
@@ -218,8 +222,9 @@ class WeatherReader:
         statement_ms: int = 1500,
         aggregate_ms: int = 10000,
         aggregate_slots: int = 2,
+        schedule: PublicSchedule | None = None,
     ) -> None:
-        self._engine = engine
+        self._engine, self._schedule = engine, schedule
         self._statement_ms, self._aggregate_ms = statement_ms, aggregate_ms
         # Waiting, not fail-fast: excess aggregate requests queue behind the pool budget.
         self._aggregate_slots = asyncio.Semaphore(aggregate_slots)
@@ -332,10 +337,12 @@ class WeatherReader:
         """Playable catalog videos overlapping [start, end), for event video links."""
         from .events import SEGMENTS_SQL
 
+        schedule = self._schedule
+        margin = timedelta(0) if schedule is None else NEAR
         (rows,) = await self._run(
-            [(SEGMENTS_SQL, {"start": start, "end": end})], self._statement_ms
+            [(SEGMENTS_SQL, {"start": start - margin, "end": end + margin})], self._statement_ms
         )
-        return rows
+        return rows if schedule is None else [video_row(schedule, row) for row in rows]
 
     async def aggregates(
         self, source: Source, bins: BinSpec, *, cap: timedelta, wind: bool, rose: bool

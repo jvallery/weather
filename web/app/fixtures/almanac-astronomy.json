@@ -11,7 +11,7 @@
   "end": "2026-10-31T18:00:00Z"
  },
  "timezone": "America/Denver",
- "label": "Derived sun and moon times for the station site; not measurements",
+ "label": "Derived sun and moon times for a fixed city reference point; not measurements",
  "derived": true,
  "metric": null,
  "statistic": null,

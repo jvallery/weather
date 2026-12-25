@@ -298,7 +298,7 @@ class WeatherService:
         site: SiteConfig | None = None,
     ) -> None:
         self.reader, self.cursors, self.cadences = reader, cursors, dict(cadences)
-        # Private observer position for derived astronomy; never serialized.
+        # Observer for derived astronomy: the app passes the public point (`read_site`).
         self.site = site
         self.now, self._monotonic = clock, monotonic
         registry = registry if registry is not None else CollectorRegistry()
@@ -642,7 +642,7 @@ class WeatherService:
             )
         elif product == "astronomy":
             items = await asyncio.to_thread(almanac.astronomy_items, days, self.site)
-            label = "Derived sun and moon times for the station site; not measurements"
+            label = "Derived sun and moon times for a fixed city reference point; not measurements"
             if self.site is None:
                 reasons.append("site_not_configured")
         else:

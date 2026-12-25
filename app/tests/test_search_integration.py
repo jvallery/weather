@@ -359,6 +359,16 @@ def test_lexical_matching_uses_the_partial_gin_index() -> None:
                 )
             ).all()
             assert len(rows) == 1
+            # Only the description matches, never a document's own interval line.
+            for word in ("interval", str(utc(WINDOW["start"]).year)):
+                rows = await c.execute(
+                    text(search_module.LEXICAL_SQL),
+                    {
+                        "text": word, "start": utc(WINDOW["start"]), "end": utc(WINDOW["end"]),
+                        "cameras": [], "segments": [], "restricted": False, "videos": [],
+                    },
+                )
+                assert rows.all() == []
         # Its body, planned with the definer's (migrator's) privileges, reaches the index.
         migrator = engine("weather_migrator")
         try:

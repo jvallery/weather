@@ -34,6 +34,23 @@ another consumer's timezone lookup. `TZDATA_VERSION` and `IANA_VERSION` expose
 the actual package constants. Sources: [tzdata](https://github.com/python/tzdata)
 and [Astral](https://astral.readthedocs.io/en/latest/package.html).
 
+## Public schedule
+
+Everything published about sun times is calculated for one fixed city-centre point
+(`PUBLIC_LATITUDE` and `PUBLIC_LONGITUDE` in `timemodel/public.py`, the public point of the
+golden vectors), never for the configured position. `public_site(site)` gives that point with
+the site's dawn and dusk offsets. The scheduler plans segments with it and the api calculates
+the almanac with it. Times are coarser by design: they differ from the station by a few
+minutes. Calculate a new public sun time from `public_site`.
+
+Segments planned before this schedule keep their stored boundaries, rows and media. The api
+gives their public form when it serves them: `PublicSchedule.segment(cycle_date, kind)` replaces
+the interval, frame count, analysis coverage and playback offsets
+(`products/public_segments.py`), and older sidecars are rewritten on the way out
+(`media/sidecar.py`). A linked seek in an older film can therefore be off by a few minutes.
+A change of the Astral or tzdata pin moves the calculated boundaries slightly, and the stored
+segments then pass through the same path.
+
 ## Calendar and solar identities
 
 `solar_cycle(D, site)` calculates civil dawn and dusk on local date D and dawn

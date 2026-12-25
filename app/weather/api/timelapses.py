@@ -30,6 +30,8 @@ from weather.ai.effective import (
     public_author,
     public_model,
 )
+from weather.products.public_segments import analysis_row, sidecar_bytes, video_row
+from weather.timemodel import PublicSchedule, Segment
 
 from .cursors import invalid_cursor, seal, unseal
 from .models import Problem
@@ -50,6 +52,8 @@ STATES = (
     "expired",
     "withdrawn",
 )
+# (cycle date, segment, id): newest first, and the overnight segment follows the daytime one.
+Position = tuple[date, str, UUID]
 MONTH = re.compile(r"(\d{4})-(0[1-9]|1[0-2])")
 
 router = APIRouter()
@@ -201,27 +205,30 @@ class CatalogQuery:
 
 
 class TimelapseCursor:
-    """The position (starts_at, id), sealed with CURSOR_HMAC_KEY and bound to the filters."""
+    """The position (cycle date, segment, id), sealed with CURSOR_HMAC_KEY and bound to the
+    filters."""
 
     def __init__(self, key: bytes) -> None:
         if len(key) < 32:
             raise ValueError("Cursor signing key is too short")
         self._key = key
 
-    def encode(self, query: CatalogQuery, starts_at: datetime, video_id: UUID) -> str:
+    def encode(self, query: CatalogQuery, position: Position) -> str:
+        day, segment, video_id = position
         return seal(
-            self._key, {"f": query.digest(), "t": starts_at.isoformat(), "i": str(video_id)}
+            self._key,
+            {"f": query.digest(), "d": day.isoformat(), "s": segment, "i": str(video_id)},
         )
 
-    def decode(self, token: str, query: CatalogQuery) -> tuple[datetime, UUID]:
+    def decode(self, token: str, query: CatalogQuery) -> Position:
         data = unseal(self._key, token)
         try:
             if data.get("f") != query.digest():
                 raise ValueError("filters")
-            position = datetime.fromisoformat(str(data["t"]))
-            if position.tzinfo is None:
-                raise ValueError("time")
-            return position, UUID(str(data["i"]))
+            segment = str(data["s"])
+            if segment not in SEGMENTS:
+                raise ValueError("segment")
+            return date.fromisoformat(str(data["d"])), segment, UUID(str(data["i"]))
         except ValueError, KeyError:
             raise invalid_cursor() from None
 
@@ -279,7 +286,7 @@ def parse_query(params: dict[str, str]) -> tuple[CatalogQuery, str | None]:
 
 class Source(Protocol):
     async def videos(
-        self, query: CatalogQuery, after: tuple[datetime, UUID] | None, video_id: UUID | None
+        self, query: CatalogQuery, after: Position | None, video_id: UUID | None
     ) -> list[dict[str, Any]]: ...
 
     async def assets(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]: ...
@@ -298,13 +305,14 @@ VIDEO_COLUMNS = (
 
 
 class DatabaseSource:
-    """Reads only `public_api.videos` and `public_api.assets` with the API role."""
+    """Reads only `public_api.videos` and `public_api.assets` with the API role. With a
+    schedule, rows carry the public segments' boundaries."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
-        self._engine = engine
+    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+        self._engine, self._schedule = engine, schedule
 
     async def videos(
-        self, query: CatalogQuery, after: tuple[datetime, UUID] | None, video_id: UUID | None
+        self, query: CatalogQuery, after: Position | None, video_id: UUID | None
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: dict[str, Any] = {"limit": query.limit + 1}
@@ -323,20 +331,22 @@ class DatabaseSource:
             params.update(first=query.first, last=query.last)
         if after is not None:
             clauses.append(
-                "(starts_at,id) < (CAST(:after_t AS timestamptz),CAST(:after_id AS uuid))"
+                "(cycle_date,segment,id) < (CAST(:after_date AS date),CAST(:after_segment AS text),"
+                "CAST(:after_id AS uuid))"
             )
-            params.update(after_t=after[0], after_id=after[1])
+            params.update(after_date=after[0], after_segment=after[1], after_id=after[2])
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         sql = (
             f"SELECT {VIDEO_COLUMNS} FROM public_api.videos{where} "
-            "ORDER BY starts_at DESC,id DESC LIMIT :limit"
+            "ORDER BY cycle_date DESC,segment DESC,id DESC LIMIT :limit"
         )
         try:
             async with self._engine.connect() as connection:
-                rows = await connection.execute(text(sql), params)
-                return [dict(row._mapping) for row in rows]
+                rows = [dict(row._mapping) for row in await connection.execute(text(sql), params)]
         except Exception:
             raise CatalogUnavailable("Catalog unavailable") from None
+        schedule = self._schedule
+        return rows if schedule is None else [video_row(schedule, row) for row in rows]
 
     async def assets(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
         if not ids:
@@ -535,7 +545,15 @@ def build(
         for role in ("native", "web", "mobile")
         if (asset := pick(f"{role}_asset_id")) is not None
     ]
-    poster = pick("poster_asset_id")
+    poster, sidecar = pick("poster_asset_id"), pick("sidecar_asset_id")
+    if row.get("coarse"):
+        if sidecar is not None:
+            sidecar = sidecar.model_copy(update={"bytes": sidecar_bytes(sidecar.bytes)})
+        if analysis is not None and row["frames"]:
+            shown = Segment(
+                row["segment"], row["cycle_date"], row["starts_at"], row["ends_at"], row["frames"]
+            )
+            analysis = analysis_row(analysis, shown)
     state, reason = row["state"], row["reason"]
     # The view already degrades incomplete media; this covers a race between the two reads.
     playable = state in {"published", "partial"} and len(renditions) == 3 and poster is not None
@@ -558,7 +576,7 @@ def build(
         renditions=renditions if playable else [],
         poster=poster if playable else None,
         poster_small=pick("poster_small_asset_id") if playable else None,
-        sidecar=pick("sidecar_asset_id"),
+        sidecar=sidecar,
         native_download_url=f"/downloads/{row['id']}/native" if playable else None,
         # A visible keogram state needs its image; a race between the two reads degrades it.
         keogram_state="unavailable"
@@ -662,7 +680,9 @@ async def list_timelapses(
     return TimelapsePage(
         generated_at=datetime.now(UTC),
         items=items,
-        next_cursor=codec.encode(query, last["starts_at"], last["id"]) if more and last else None,
+        next_cursor=codec.encode(query, (last["cycle_date"], last["segment"], last["id"]))
+        if more and last
+        else None,
     )
 
 

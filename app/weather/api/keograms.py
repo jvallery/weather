@@ -21,6 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from weather.products.public_segments import keogram_row, sidecar_bytes
+from weather.timemodel import PublicSchedule
+
 from .models import Problem
 from .registry import PublicError, unavailable
 from .timelapses import CAMERAS, SEGMENTS, Asset, CatalogUnavailable, Interval, _asset
@@ -104,10 +107,11 @@ class Source(Protocol):
 
 
 class DatabaseSource:
-    """Reads only `public_api.keograms` and `public_api.assets` with the API role."""
+    """Reads only `public_api.keograms` and `public_api.assets` with the API role. With a
+    schedule, rows carry the public segments' boundaries."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
-        self._engine = engine
+    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+        self._engine, self._schedule = engine, schedule
 
     async def keograms(
         self, cycle_date: date, camera: str | None, segment: str | None
@@ -123,9 +127,11 @@ class DatabaseSource:
         )
         try:
             async with self._engine.connect() as connection:
-                return [dict(row._mapping) for row in await connection.execute(text(sql), params)]
+                rows = [dict(row._mapping) for row in await connection.execute(text(sql), params)]
         except Exception:
             raise CatalogUnavailable("Catalog unavailable") from None
+        schedule = self._schedule
+        return rows if schedule is None else [keogram_row(schedule, row) for row in rows]
 
     async def assets(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
         if not ids:
@@ -178,6 +184,8 @@ def build(row: dict[str, Any], assets: dict[UUID, dict[str, Any]]) -> Keogram:
         pick("thumbnail_asset_id"),
         pick("sidecar_asset_id"),
     )
+    if sidecar is not None and row.get("coarse"):
+        sidecar = sidecar.model_copy(update={"bytes": sidecar_bytes(sidecar.bytes)})
     state, reason = row["state"], row["reason"]
     shown = state in {"published", "partial"}
     # A visible state needs its images; a race between the two reads degrades it.

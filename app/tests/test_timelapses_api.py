@@ -12,6 +12,7 @@ from weather.api import build_app
 from weather.api.timelapses import (
     Catalog,
     CatalogQuery,
+    Position,
     Timelapse,
     TimelapseCursor,
     TimelapsePage,
@@ -78,13 +79,15 @@ def assets_for(rows: list[dict[str, Any]]) -> dict[UUID, dict[str, Any]]:
 
 class FakeSource:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = sorted(rows, key=lambda r: (r["starts_at"], r["id"]), reverse=True)
+        self.rows = sorted(
+            rows, key=lambda r: (r["cycle_date"], r["segment"], r["id"]), reverse=True
+        )
         self.queries: list[CatalogQuery] = []
         self.analysis_rows: dict[UUID, dict[str, Any]] = {}
         self.editorial_rows: dict[UUID, dict[str, Any]] = {}
 
     async def videos(
-        self, query: CatalogQuery, after: tuple[datetime, UUID] | None, video_id: UUID | None
+        self, query: CatalogQuery, after: Position | None, video_id: UUID | None
     ) -> list[dict[str, Any]]:
         self.queries.append(query)
         selected = [
@@ -93,7 +96,7 @@ class FakeSource:
             if (video_id is None or r["id"] == video_id)
             and (query.first is None or query.first <= r["cycle_date"] <= (query.last or date.max))
             and (query.camera is None or r["camera_id"] == query.camera)
-            and (after is None or (r["starts_at"], r["id"]) < after)
+            and (after is None or (r["cycle_date"], r["segment"], r["id"]) < after)
         ]
         return selected[: query.limit + 1]
 
