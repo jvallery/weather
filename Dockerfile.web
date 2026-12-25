@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # The commissioned predecessor is immutable; refresh this pin for each web promotion.
 FROM registry.vallery.net/jvallery/weather-web@sha256:2ce2d508f7bc5e7351ce1d18bcb8b3396a57e835f60a83584aca685d4aae85ad AS previous
-FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0 AS build
+FROM registry.vallery.net/jvallery/weather-node-base@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb AS build
 RUN npm install --global pnpm@12.15.0
 WORKDIR /app
 COPY web/package.json web/pnpm-lock.yaml web/.npmrc ./
@@ -15,7 +15,7 @@ RUN pnpm build \
  && node /opt/retain-web-assets.mjs /app/build/client /previous-client \
  && pnpm prune --prod --ignore-scripts
 
-FROM registry.vallery.net/jvallery/weather-node-base@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
+FROM registry.vallery.net/jvallery/weather-node-base@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb
 ENV NODE_ENV=production PORT=3000 METRICS_PORT=9000
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules

@@ -89,16 +89,16 @@
       "kind": "runtime",
       "notes": "One release for both stages of Dockerfile.web, for Dockerfile.ci and for the exact engines pin. Trixie bases since weather#289.",
       "installed": {
-        "version": "24.22.3-trixie-slim",
-        "digest": "sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0",
+        "version": "24.24.0-trixie-slim",
+        "digest": "sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb",
         "image": "registry.vallery.net/jvallery/weather-node-base",
         "source": "mirrors.txt (weather-node-base); Dockerfile.web; Dockerfile.ci; web/package.json engines 24.22.3",
-        "read_at": "2026-12-23"
+        "read_at": "2026-12-25"
       },
       "upstream": {
         "project": "https://nodejs.org/en/about/previous-releases",
-        "latest": "24.24.0 on 24; 26.15.1 newest",
-        "checked": "2026-12-23"
+        "latest": "24.24.0-trixie-slim on this line; 26.15.1-trixie-slim newest",
+        "checked": "2026-12-25"
       },
       "support": {
         "until": "2028-04-30",
