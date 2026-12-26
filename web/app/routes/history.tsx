@@ -16,6 +16,11 @@ const DAY = 86_400_000;
 const floorMinute = (instant: string) => Math.floor(Date.parse(instant) / MINUTE) * MINUTE;
 /** The relative windows, named in links (`?range=7d`) so that a page never links a new instant. */
 const RANGES: Record<string, { label: string; ms: number }> = { "24h": { label: "24 h", ms: DAY }, "7d": { label: "7 days", ms: 7 * DAY }, "31d": { label: "31 days", ms: 31 * DAY }, "90d": { label: "90 days", ms: 90 * DAY }, "365d": { label: "365 days", ms: 365 * DAY } };
+/** The longest chart and raw export of a metric; station-report limits when the registry does not say. */
+export function longestWindows(definition?: MetricDefinition): { chart: number; raw: number } {
+  return { chart: (definition?.longest_aggregate_seconds ?? 366 * 86_400) * 1000, raw: (definition?.longest_raw_seconds ?? 31 * 86_400) * 1000 };
+}
+const dayCount = (ms: number) => { const days = Math.floor(ms / DAY); return days === 1 ? "1 day" : `${days} days`; };
 /** The statistics charted for a metric: mean with its range, or the metric's own summary. */
 export function chartStatistics(definition?: MetricDefinition): string[] {
   const statistics = definition?.statistics || ["observed", "mean", "min", "max"];
@@ -44,7 +49,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Whole minutes: requests within one minute read the same window.
   const first = floorMinute(start);
   [start, end] = [new Date(first).toISOString(), new Date(Math.max(floorMinute(end), first + MINUTE)).toISOString()];
-  const span = Date.parse(end) - Date.parse(start);
+  let span = Date.parse(end) - Date.parse(start);
   // What this page's links repeat: the relative range (none for the default 24 h), the dates or the bounds.
   const selection: Record<string, string> = from && to ? { from, to } : !relative ? { start, end } : chosen === "24h" ? {} : { range: chosen };
   if (span > 366 * DAY) throw new Response("Select a history interval of a year (366 days) or less; older data remains available in successive intervals", { status: 400 });
@@ -53,13 +58,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (registry && !definition) throw new Response("Unknown public metric", { status: 400 });
   const statistics = chartStatistics(definition);
   if (!statistics.length) throw new Response("This metric has no history; select a measured metric", { status: 400 });
+  // A selection kept from another measurement can be longer than this one allows: its last part is shown.
+  const longest = longestWindows(definition);
+  const shortened = span > longest.chart;
+  if (shortened) { span = longest.chart; start = new Date(Date.parse(end) - span).toISOString(); }
+  const shown = !relative ? null : shortened ? Object.keys(RANGES).find((key) => RANGES[key].ms === span) ?? null : chosen;
   const resolution = resolutionFor(span);
   const parameters = new URLSearchParams({ start, end, resolution, metrics: metric });
   for (const statistic of statistics) parameters.append("statistics", statistic);
   const result = await aggregatesRead(request, parameters);
   const raw = new URLSearchParams({ start, end, metrics: metric, limit: "5000" });
-  // The raw export reads at most 31 days per request; longer views export the charted intervals.
-  return { aggregates: result.kind === "ok" ? result.data : null, issue: result.kind === "invalid" ? result.issue : null, registry, start, end, metric, statistics, resolution, units: unitsFrom(url), range: relative ? chosen : null, selection, exportUrl: span <= 31 * DAY ? `/api/v1/weather/observations?${raw}` : null, from: from && to ? from : localDate(start), to: from && to ? to : localDate(new Date(Date.parse(end) - 1).toISOString()) };
+  // A view longer than one raw request allows has no export link.
+  return { aggregates: result.kind === "ok" ? result.data : null, issue: result.kind === "invalid" ? result.issue : null, registry, start, end, metric, statistics, resolution, units: unitsFrom(url), range: shown, selection, shortened, longest, exportUrl: span <= longest.raw ? `/api/v1/weather/observations?${raw}` : null, from: from && to && !shortened ? from : localDate(start), to: from && to ? to : localDate(new Date(Date.parse(end) - 1).toISOString()) };
 }
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Low, mean, high (or total) over the window, from the interval statistics; gaps are skipped, never zero. */
@@ -80,7 +90,7 @@ export function summarize(rows: HistoryRow[], statistics: string[]): { label: st
   return [];
 }
 export default function HistoryPage() {
-  const { aggregates, issue, registry, start, end, metric, statistics, resolution, units, exportUrl, range, selection, from, to } = useLoaderData<typeof loader>();
+  const { aggregates, issue, registry, start, end, metric, statistics, resolution, units, exportUrl, range, selection, shortened, longest, from, to } = useLoaderData<typeof loader>();
   const definition = registry?.metrics.find((row) => row.metric === metric);
   const rows = aggregates ? historyRows(aggregates, metric, statistics) : [];
   const hasValues = rows.some((row) => row.values[statistics[0]] !== null);
@@ -92,10 +102,11 @@ export default function HistoryPage() {
   return <>
     <PageHead eyebrow="Station history · America/Denver" title={metricLabel(metric, definition)} lede={<><time dateTime={start}>{shortDateTime(start)}</time> → <time dateTime={end}>{shortDateTime(end)}</time> · one point per {step} interval; gaps stay empty, never zero.</>} />
     <div className="actions" role="group" aria-label="History selection">
-      <ul className="chips" aria-label="Range">{Object.entries(RANGES).map(([key, { label }]) => <li key={key}><Link to={query(key === "24h" ? {} : { range: key })} rel="nofollow" aria-current={range === key ? "page" : undefined}>{label}</Link></li>)}</ul>
+      <ul className="chips" aria-label="Range">{Object.entries(RANGES).filter(([, { ms }]) => ms <= longest.chart).map(([key, { label }]) => <li key={key}><Link to={query(key === "24h" ? {} : { range: key })} rel="nofollow" aria-current={range === key ? "page" : undefined}>{label}</Link></li>)}</ul>
     </div>
-    <Form key={`${from}|${to}|${metric}`} method="get" className="filters date-range" aria-label="Date range"><label>From<input type="date" name="from" defaultValue={from} max={to} required /></label><label>To<input type="date" name="to" defaultValue={to} required /></label><input type="hidden" name="metric" value={metric} />{units === "metric" && <input type="hidden" name="units" value="metric" />}<button type="submit">Show</button><span className="small">Local days, America/Denver; up to a year. Longer than 31 days shows one point per day.</span></Form>
+    <Form key={`${from}|${to}|${metric}`} method="get" className="filters date-range" aria-label="Date range"><label>From<input type="date" name="from" defaultValue={from} max={to} required /></label><label>To<input type="date" name="to" defaultValue={to} required /></label><input type="hidden" name="metric" value={metric} />{units === "metric" && <input type="hidden" name="units" value="metric" />}<button type="submit">Show</button><span className="small">Local days, America/Denver; {longest.chart >= 365 * DAY ? "up to a year. Longer than 31 days shows one point per day." : `up to ${dayCount(longest.chart)} for this measurement.`}</span></Form>
     {metrics.length > 0 && <ul className="chips chips-sm" aria-label="Measurement">{metrics.map((item) => <li key={item.metric}><Link to={query(selection, item.metric)} rel="nofollow" aria-current={item.metric === metric ? "page" : undefined}>{item.label}</Link></li>)}</ul>}
+    {shortened && <p className="notice">This measurement is charted for up to {dayCount(longest.chart)} at a time. The last {dayCount(longest.chart)} of the selected period are shown.</p>}
     {!conversionAvailable(definition?.canonical_unit || "", units, definition) && <p className="notice">Display conversions unavailable; source units shown.</p>}
     <section className="section" aria-labelledby="history-title"><h2 id="history-title" className="screen-reader">{metricLabel(metric, definition)} over the selected window</h2>
     {issue ? <p className="fault">The API rejected this history selection. Select a shorter interval or another metric.{issue.suggestedResolutionSeconds !== null && ` The suggested minimum resolution is ${issue.suggestedResolutionSeconds} seconds.`}</p> : !aggregates ? <p className="fault">History API unavailable. No substitute history or zero-filled series is displayed.</p> : rows.length === 0 ? <p>No intervals were returned for this source window.</p> : <>
@@ -106,7 +117,7 @@ export default function HistoryPage() {
       </details>
     </>}
     </section>
-    {!aggregates ? <p className="muted">Export is unavailable until observations can be read.</p> : exportUrl ? <p className="actions"><a className="button-link" href={exportUrl} download>Export raw observations for this window as JSON</a></p> : <p className="small">Raw observations export up to 31 days at a time; choose a shorter range to export.</p>}
+    {!aggregates ? <p className="muted">Export is unavailable until observations can be read.</p> : exportUrl ? <p className="actions"><a className="button-link" href={exportUrl} download>Export raw observations for this window as JSON</a></p> : <p className="small">Raw observations of this measurement export up to {dayCount(longest.raw)} at a time; choose a shorter range to export.</p>}
     <p className="small">JSON exports carry original source and receipt times, units and quality; follow next_cursor for later pages.</p>
   </>;
 }

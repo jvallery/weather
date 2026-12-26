@@ -85,6 +85,13 @@ class MetricDefinition(PublicModel):
     conversions: list[Conversion]
     statistics: list[str]
     expected_interval_seconds: float | None
+    longest_aggregate_seconds: Annotated[
+        int | None,
+        Field(description="Longest aggregate window (`resolution=day`); null without history."),
+    ]
+    longest_raw_seconds: Annotated[
+        int | None, Field(description="Longest observations window; null without history.")
+    ]
 
 
 class MetricRegistry(PublicModel):

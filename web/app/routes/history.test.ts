@@ -17,7 +17,7 @@ test("the default 24 h view is one aggregate request, never a truncated raw page
   expect(data.aggregates?.items).toHaveLength(12);
 });
 test("statistics and resolution follow the metric and the window", () => {
-  expect(chartStatistics({ metric: "precipitation", label: "Rain", canonical_unit: "mm", conversions: [], statistics: ["observed", "sum"], expected_interval_seconds: 60 })).toEqual(["sum"]);
-  expect(chartStatistics({ metric: "rain_today", label: "Rain today", canonical_unit: "mm", conversions: [], statistics: [], expected_interval_seconds: 60 })).toEqual([]);
+  expect(chartStatistics({ metric: "precipitation", label: "Rain", canonical_unit: "mm", conversions: [], statistics: ["observed", "sum"], expected_interval_seconds: 60, longest_aggregate_seconds: 31_622_400, longest_raw_seconds: 2_678_400 })).toEqual(["sum"]);
+  expect(chartStatistics({ metric: "rain_today", label: "Rain today", canonical_unit: "mm", conversions: [], statistics: [], expected_interval_seconds: 60, longest_aggregate_seconds: null, longest_raw_seconds: null })).toEqual([]);
   expect([resolutionFor(86_400_000), resolutionFor(5 * 86_400_000), resolutionFor(31 * 86_400_000)]).toEqual(["300", "3600", "10800"]);
 });
