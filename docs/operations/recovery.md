@@ -77,6 +77,9 @@ current production PostgreSQL image and sizing, with these explicit differences:
   source. Set `recoveryTarget.targetTime` to the chosen UTC point when recovering
   from corruption; pin a verified `backupID` if required. For total loss, recovery
   to the available WAL end measures the achieved point rather than promising it.
+  For the production replacement, include the database/owner settings and role
+  management described in step 4 before creating it. The unmodified drill keeps
+  the backed-up role state instead.
 - The source `externalClusters[].plugin.parameters.serverName` remains the
   **original** Barman server name. Keep the source ObjectStore read-only and
   unchanged. Initially omit the writer plugin and backup schedule entirely.
@@ -220,19 +223,22 @@ it changes catalog availability. Retain that set and confirm no other rows chang
 ### 6. Cut over and prove the result (not rehearsed; do not run in a drill)
 
 Keep all writers stopped while applying the paired host/CA/network change and
-the restored media endpoint binding. Logical bucket names stay `weather-media`
+the restored media endpoint binding (`GARAGE_ENDPOINT` for the object stores).
+Logical bucket names stay `weather-media`
 and `weather-originals`; a differently named storage bucket needs a tested
 mapping, not an assumed environment override. Verify the configured endpoint
 does not still point to the damaged store.
 
-Bring up internal readers first. Check the station/history APIs, a restored day,
+Before starting readers, require the restored schema to support the selected
+application image. If it needs an expand migration, run only the intended
+migration hook against the replacement first and verify the resulting revision;
+all other writers remain stopped. Then bring up internal readers. Check the station/history APIs, a restored day,
 a full and range media GET, search and editorial state. A withdrawn or unavailable
 asset must fail closed, originals must return 404, and the request-time
 600-second privacy guard must still hold. Do not expose the older catalog until
 post-point privacy changes have been reconciled.
 
-Run only the intended migration hook against the replacement if the selected
-application requires it. Resume one receiver, one scheduler, one pipeline per
+Resume one receiver, one scheduler, one pipeline per
 camera and intel deliberately; verify fresh telemetry, receipt drain, new
 publication and archiving. Restore collectors and schedules to their recorded
 settings, leaving destructive cleanup stopped until step 3's inventory is settled.
