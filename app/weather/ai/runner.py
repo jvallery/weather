@@ -26,7 +26,7 @@ from weather.logs import configure
 from weather.media.garage import media_store
 from weather.pipeline.summary import AggregateWeather
 from weather.scheduler.registry import Registry
-from weather.scheduler.runner import _run_job
+from weather.scheduler.runner import _run_job, zero_terminal_failures
 from weather.search import documents
 from weather.search.cortex import DEFAULT_PROFILE, PROFILES, Embedder
 
@@ -58,6 +58,7 @@ async def tick(engine: AsyncEngine, now: datetime) -> None:
 async def serve(
     engine: AsyncEngine, registry: Registry, analyzer: Analyzer, stop: asyncio.Event
 ) -> None:
+    zero_terminal_failures(registry)
     kinds = registry.kinds()
     next_tick = next_evidence = 0.0
     while not stop.is_set():

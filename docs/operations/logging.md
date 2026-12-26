@@ -24,6 +24,29 @@ its type (`error`). Steady state stays below about one line a minute per pod.
 Plain lines (`msg` only) remain for errors that predate this format, for example
 `Pipeline publish failed (camera, Type)`.
 
+## Durable job failure metrics
+
+The scheduler and intel metrics endpoints both expose
+`weather_jobs_terminal_failures_total{kind,reason="handler"}`. Each process initializes
+zero series for every job kind in its own source-owned handler registry before claiming
+work. `kind` is limited to those registered kinds and `reason` to `handler`; neither label
+contains a job ID, payload, path or exception message.
+
+The counter increments only after an ownership-fenced update actually changes a running
+job to `failed` with `retry=false` and its transaction commits. A stale lease, repeated
+completion, rollback or failed commit adds nothing. Successful jobs and retryable attempts
+add nothing either. The existing `weather_jobs_failed_total{reason="handler"}` still
+counts failed attempts before the database update. Likewise, the `job_failed` log records
+the intended retry decision before commit; it is not proof of a durable final failure.
+
+Deadline expiry produces the distinct `expired` state and is not counted as a terminal
+handler failure. Retry limits, backoff and deadlines are unchanged. These are process-local
+counters, reset to zero at restart, not a census of historical database rows. Use a
+reset-aware `increase` or `rate` on each series before aggregating across consumers.
+A process crash between commit and increment, or between increment and scrape, can lose
+an observation; this metric is not an exactly-once audit log. Check scrape health and
+expected initialized series separately rather than treating a missing series as zero.
+
 ## Loki queries
 
 The 2026-10-26 staging incident, reconstructed from logs alone:

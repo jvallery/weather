@@ -23,6 +23,11 @@ from weather.scheduler.registry import JobContext, Registry
 LOG = logging.getLogger("weather.scheduler")
 CLAIMED = Counter("weather_jobs_claimed_total", "Claimed durable jobs")
 FAILED = Counter("weather_jobs_failed_total", "Failed job attempts", ["reason"])
+TERMINAL_FAILED = Counter(
+    "weather_jobs_terminal_failures_total",
+    "Committed terminal job failures",
+    ["kind", "reason"],
+)
 LOST = Counter("weather_job_leases_lost_total", "Lost or expired job leases")
 OUTBOX_FAILED = Counter("weather_outbox_dispatch_failures_total", "Outbox dispatch failures")
 TICK_FAILED = Counter("weather_scheduler_tick_failures_total", "Periodic tick failures")
@@ -40,6 +45,12 @@ LOOP_BEAT = Gauge(
 # stale. An HTTP check of the metrics port is not enough, because its thread keeps answering while
 # the event loop is stuck. Empty disables the file (tests, CLI tools).
 HEARTBEAT_FILE = os.environ.get("SCHEDULER_HEARTBEAT_FILE", "")
+
+
+def zero_terminal_failures(registry: Registry) -> None:
+    """Expose a baseline for every source-registered kind before claiming work."""
+    for kind in registry.kinds():
+        TERMINAL_FAILED.labels(kind=kind, reason="handler")
 
 
 def beat() -> None:
@@ -107,7 +118,13 @@ async def _run_job(engine: AsyncEngine, registry: Registry, job: jobs.Job) -> No
             retry_seconds=delay if retry else None,
         )
         async with engine.begin() as connection:
-            await jobs.fail(connection, job, reason="handler", retry=retry, delay_seconds=delay)
+            updated = await jobs.fail(
+                connection, job, reason="handler", retry=retry, delay_seconds=delay
+            )
+        # The fenced UPDATE is evidence only after the transaction commits. Unknown kinds
+        # cannot be claimed, but keep this label bounded even if called with an invalid job.
+        if updated and not retry and job.kind in registry.kinds():
+            TERMINAL_FAILED.labels(kind=job.kind, reason="handler").inc()
     finally:
         beat.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -123,6 +140,7 @@ async def tick(connection: AsyncConnection, now: datetime) -> None:
 
 
 async def serve(engine: AsyncEngine, registry: Registry, stop: asyncio.Event) -> None:
+    zero_terminal_failures(registry)
     kinds = registry.kinds()
     next_tick = next_outbox = 0.0
     while not stop.is_set():

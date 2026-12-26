@@ -507,6 +507,7 @@ def test_reclaim_fences_old_attempt_and_retry_keeps_deadline() -> None:
                 assert new is not None and new.attempt == old.attempt + 1
                 assert not await jobs.complete(connection, old)
                 assert not await jobs.heartbeat(connection, old)
+                assert not await jobs.fail(connection, old, reason="handler", retry=False)
                 assert await jobs.fail(connection, new, reason="test", retry=True, delay_seconds=0)
                 assert (
                     await scalar(
