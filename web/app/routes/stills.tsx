@@ -15,7 +15,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const camera = url.searchParams.get("camera") || "skycam_east";
   if (!cameraSchema.safeParse(camera).success) throw new Response("Invalid camera", { status: 400 });
   const date = calendarDate(url.searchParams.get("date") || localDate(new Date().toISOString()));
-  const hourText = url.searchParams.get("hour");
+  // The form's "Whole day" sends an empty hour.
+  const hourText = url.searchParams.get("hour") || null;
   if (hourText !== null && !/^(?:[01]?\d|2[0-3])$/.test(hourText)) throw new Response("Invalid hour", { status: 400 });
   const hour = hourText === null ? null : Number(hourText);
   const params = new URLSearchParams({ camera });
