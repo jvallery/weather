@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Bounded pure tests only: all identity/address values are explicitly synthetic."""
 
+import asyncio
 import json
 import socket
 import sqlite3
@@ -9,6 +10,8 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -225,6 +228,156 @@ def test_recvmsg_with_synthetic_pktinfo_and_overflow(tmp_path: Path) -> None:
         spool.close()
 
 
+def test_number_beyond_decimal_range_is_malformed_and_the_next_datagram_is_spooled(
+    tmp_path: Path,
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        receiver = Receiver(ADMISSION, spool)
+        for raw in (b'{"a":1e99999999999999999999}', b'{"a":-1e-99999999999999999999}'):
+            receiver.receive(SyntheticSocket(raw, 7))  # type: ignore[arg-type]
+        assert receiver.counts["rejected_malformed"] == 2
+        valid = packet("rapid_wind", ob=[1700000000, 2.3, 128])
+        receiver.receive(SyntheticSocket(valid, 7))  # type: ignore[arg-type]
+        assert receiver.counts["spooled"] == 1
+        assert receiver.counts["rejected_internal_error"] == 0
+        assert [item.receipt.raw for item in spool.batch()] == [valid]
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize("value", [None, 1, 1.5, True, [], ["SYNTHETIC-ST"], {"a": 1}, "\ud800"])
+def test_odd_identity_values_are_rejected_without_raising(tmp_path: Path, value: object) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        receiver = Receiver(ADMISSION, spool)
+        for family in ("rapid_wind", "hub_status", "synthetic_future"):
+            assert receiver.accept(datagram(packet(family, serial_number=value))) is None
+        assert receiver.accept(datagram(packet("rapid_wind", type=value, serial_number=1))) is None
+        assert receiver.counts["rejected_wrong_identity"] == 4
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize(
+    ("error", "counter"),
+    [
+        (SpoolError("synthetic"), "spool_write_uncertain"),
+        (RuntimeError("synthetic"), "rejected_internal_error"),
+        (TimeoutError("synthetic"), "rejected_internal_error"),
+    ],
+)
+def test_raising_append_is_counted_and_the_next_datagram_is_spooled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception, counter: str
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        receiver = Receiver(ADMISSION, spool)
+        udp = SyntheticSocket(packet("rapid_wind", ob=[1700000000, 2.3, 128]), 7)
+
+        def fail(item: Receipt) -> bool:
+            raise error
+
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "append", fail)
+            receiver.receive(udp)  # type: ignore[arg-type]
+        assert receiver.counts[counter] == 1
+        assert receiver.counts["rejected_malformed"] == receiver.counts["spooled"] == 0
+        assert receiver.packet_age("rapid_wind", time.time_ns()) is None
+        receiver.receive(udp)  # type: ignore[arg-type]
+        assert receiver.counts["spooled"] == 1 and spool.stats()["depth"] == 1
+    finally:
+        spool.close()
+
+
+def test_socket_error_leaves_the_receive_loop(tmp_path: Path) -> None:
+    class DeadSocket:
+        def recvmsg(self, size: int, ancillary_size: int) -> tuple[object, ...]:
+            raise OSError("synthetic")
+
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        receiver = Receiver(ADMISSION, spool)
+        with pytest.raises(OSError, match="synthetic"):
+            receiver.receive(DeadSocket())  # type: ignore[arg-type]
+        assert not receiver.counts
+    finally:
+        spool.close()
+
+
+def test_runtime_exits_when_the_receive_thread_dies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.db import connection
+    from weather.telemetry import runtime
+    from weather.telemetry.config import ReceiverConfig
+
+    class SyntheticEngine:
+        disposed = False
+
+        async def dispose(self) -> None:
+            self.disposed = True
+
+    def dead(self: Receiver, stop: threading.Event, interface_name: str) -> None:
+        raise OSError("synthetic")
+
+    root, engine = tmp_path / "spool", SyntheticEngine()
+    config = ReceiverConfig(
+        interface_name="synthetic0",
+        hub_identity="SYNTHETIC-HUB",
+        device_identities=frozenset({"SYNTHETIC-ST"}),
+        spool_directory=root,
+        capacity_bytes=1 << 20,
+        metrics_port=0,
+    )
+    monkeypatch.setattr(runtime, "_config", lambda: config)
+    monkeypatch.setattr(runtime.socket, "if_nametoindex", lambda name: 7)
+    monkeypatch.setattr(connection, "create_database_engine", lambda: engine)
+    monkeypatch.setattr(Receiver, "run", dead)
+    with pytest.raises(RuntimeError, match="receive loop unavailable"):
+        asyncio.run(asyncio.wait_for(runtime.run(), 20))
+    assert engine.disposed
+    Spool(root, 1 << 20).close()  # The owner lock is free for the next start.
+
+
+def test_failing_acknowledge_is_counted_and_keeps_the_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+    from typing import cast
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
+    from weather.telemetry.drain import Drain
+
+    class SyntheticDatabase:
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[SyntheticDatabase]:
+            yield self
+
+        begin_nested = begin
+
+    async def committed(self: Drain, db: object, item: Receipt, counts: Counter[str]) -> None:
+        counts["committed"] += 1
+
+    def fail(rows: object) -> None:
+        raise sqlite3.OperationalError("synthetic")
+
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        assert spool.append(receipt(spool))
+        drain = Drain(spool, cast(AsyncEngine, SyntheticDatabase()))
+        monkeypatch.setattr(Drain, "_receipt", committed)
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "acknowledge", fail)
+            assert asyncio.run(drain.once()) == 0
+        assert drain.counts == {"committed": 1, "spool_ack_errors": 1}
+        assert spool.stats()["depth"] == 1
+        assert asyncio.run(drain.once()) == 1
+        assert spool.stats()["depth"] == 0 and drain.counts["spool_ack_errors"] == 1
+    finally:
+        spool.close()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux socket options only")
 def test_linux_recvmsg_binds_device_and_reads_pktinfo(tmp_path: Path) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -411,6 +564,7 @@ def test_metrics_fixed_labels_and_config_errors_do_not_expose_private_values(
         body = generate_latest(metrics.registry).decode()
         assert "weather_telemetry_received_total 1.0" in body
         assert 'family="rapid_wind"' in body and 'reason="oversized"' in body
+        assert 'reason="internal_error"} 0.0' in body
         assert "192.0.2.1" not in body and "SYNTHETIC" not in body
         (tmp_path / "TEMPEST_HUB_SOURCE").write_text("PRIVATE-BAD")
         with pytest.raises(ValueError) as error:
