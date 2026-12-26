@@ -18,6 +18,8 @@ PORT = 50222
 IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)
 SO_RXQ_OVFL = getattr(socket, "SO_RXQ_OVFL", 40)
 SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
+# Three probes at 20 s add 40–60 s before Kubernetes initiates a restart.
+INGEST_FAILURE_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,20 @@ class Receiver:
         self.counts: Counter[str] = Counter()
         self.last_received_ns: dict[str, int] = {}
         self._kernel_overflow = 0
+        # Only the receive thread writes; health readers take one immutable snapshot.
+        # Neither observing this state nor updating it takes the spool mutex.
+        self._ingest_failures: tuple[float, float] | None = None
+
+    def _ingest_failed(self) -> None:
+        now = time.monotonic()
+        previous = self._ingest_failures
+        self._ingest_failures = (previous[0] if previous is not None else now, now)
+
+    def ingest_healthy(self) -> bool:
+        failures = self._ingest_failures
+        # Advance on failed datagrams, never on probes: one failure followed by silence
+        # cannot become unhealthy just because time passed.
+        return failures is None or failures[1] - failures[0] < INGEST_FAILURE_SECONDS
 
     def accept(self, datagram: Datagram) -> Receipt | None:
         self.counts["received"] += 1
@@ -118,11 +134,15 @@ class Receiver:
         )
         try:
             if not self.spool.append(receipt):
+                # Capacity pressure needs a working drain, not a receiver restart.
+                self._ingest_failures = None
                 self.counts["capacity_loss"] += 1
                 return None
         except SpoolError:
             self.counts["spool_write_uncertain"] += 1
+            self._ingest_failed()
             return None
+        self._ingest_failures = None
         self.counts["spooled"] += 1
         self.last_received_ns[packet.family] = datagram.received_ns
         if quarantine_reason is not None:
@@ -155,6 +175,7 @@ class Receiver:
             # One datagram never ends the loop; a socket error above does. The exception may
             # quote private input, so only the fixed reason is kept.
             self.counts["rejected_internal_error"] += 1
+            self._ingest_failed()
 
     def run(self, stop: threading.Event, interface_name: str, port: int = PORT) -> None:
         if sys.platform != "linux":

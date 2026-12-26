@@ -103,9 +103,14 @@ class Metrics:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 if self.path in {"/live", "/ready"}:
-                    healthy = receiver_thread.is_alive()
+                    healthy = receiver_thread.is_alive() and owner.receiver.ingest_healthy()
                     if self.path == "/ready":
-                        healthy = healthy and owner.receiver.spool.stats()["pressure"] != "critical"
+                        try:
+                            healthy = (
+                                healthy and owner.receiver.spool.stats()["pressure"] != "critical"
+                            )
+                        except Exception:
+                            healthy = False
                     self.send_response(200 if healthy else 503)
                     self.end_headers()
                     self.wfile.write(b"ok\n" if healthy else b"unavailable\n")
