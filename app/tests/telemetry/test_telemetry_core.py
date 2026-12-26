@@ -305,6 +305,125 @@ def test_socket_error_leaves_the_receive_loop(tmp_path: Path) -> None:
         spool.close()
 
 
+@pytest.mark.parametrize("error", [SpoolError("synthetic"), RuntimeError("synthetic")])
+def test_ingest_liveness_uses_failed_attempts_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    from http.client import HTTPConnection
+    from typing import cast
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
+    from weather.telemetry.drain import Drain
+    from weather.telemetry.metrics import Metrics
+
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    receiver = Receiver(ADMISSION, spool)
+    udp = SyntheticSocket(packet("rapid_wind", ob=[1700000000, 2.3, 128]), 7)
+    server = Metrics(receiver, Drain(spool, cast(AsyncEngine, object()))).serve(
+        0, threading.current_thread()
+    )
+    clock = 0.0
+    monkeypatch.setattr("weather.telemetry.receiver.time.monotonic", lambda: clock)
+
+    def status(path: str = "/live") -> int:
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    def fail(item: Receipt) -> bool:
+        raise error
+
+    def broken_stats() -> dict[str, object]:
+        raise SpoolError("synthetic")
+
+    try:
+        assert status() == 200
+        clock = 3600.0  # No datagrams, even for an hour, is not a process failure.
+        assert status() == 200
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "append", fail)
+            receiver.receive(udp)  # type: ignore[arg-type]
+            clock += 3600
+            assert status() == 200  # One failed append followed by silence.
+        assert receiver.accept(datagram()) is not None
+
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "append", fail)
+            receiver.receive(udp)  # type: ignore[arg-type]
+            clock += 59
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == 200
+            clock += 1
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == status("/ready") == 503
+            patch.setattr(spool, "stats", broken_stats)
+            assert status() == status("/ready") == 503
+
+        assert receiver.accept(datagram()) is not None
+        assert status() == status("/ready") == 200
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "stats", broken_stats)
+            assert status() == 200
+            assert status("/ready") == 503
+        # The HTTP thread is distinct from this thread holding the spool's RLock.
+        with spool._mutex:
+            assert status() == 200
+
+        with monkeypatch.context() as patch:
+            patch.setattr(spool, "append", fail)
+            receiver.receive(udp)  # type: ignore[arg-type]
+            clock += 59
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == 200  # The successful append reset the full interval.
+            clock += 1
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == 503
+            patch.setattr(spool, "append", lambda item: False)
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == 200  # Capacity pressure clears a previous failure run.
+            clock += 3600
+            receiver.receive(udp)  # type: ignore[arg-type]
+            assert status() == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        spool.close()
+
+
+def test_rejected_input_does_not_trigger_or_clear_ingest_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    receiver = Receiver(ADMISSION, spool)
+    clock = 0.0
+    monkeypatch.setattr("weather.telemetry.receiver.time.monotonic", lambda: clock)
+
+    def fail(item: Receipt) -> bool:
+        raise SpoolError("synthetic")
+
+    monkeypatch.setattr(spool, "append", fail)
+    try:
+        for stamp in (0.0, 60.0, 120.0):
+            clock = stamp
+            receiver.accept(datagram(b"not json"))
+            assert receiver.ingest_healthy()
+        receiver.accept(datagram())
+        clock += 60
+        receiver.accept(datagram(b"not json"))
+        assert receiver.ingest_healthy()
+        receiver.accept(datagram())
+        assert not receiver.ingest_healthy()
+        receiver.accept(datagram(b"not json"))
+        assert not receiver.ingest_healthy()
+    finally:
+        spool.close()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime only")
 def test_runtime_exits_when_the_receive_thread_dies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

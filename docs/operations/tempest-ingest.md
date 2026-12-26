@@ -25,6 +25,73 @@ curl -fsS https://weather.vallery.net/api/v1/weather/current | jq '.data_state, 
 
 `weather_telemetry_received_total`, `_spooled_total`, `_committed_total` and `_projected_total` advance together, every `weather_telemetry_rejected_total{reason}` stays flat, and `weather_telemetry_spool_depth` is 0. Without `ip` in the image, read `net1` from `/proc/net/route` (no `net1` rows), `/proc/net/if_inet6` and `/sys/class/net/net1/statistics/tx_packets`.
 
+### Sustained receive failures
+
+`/live` checks the receive thread and an in-memory failure history. It never
+opens the spool or takes its mutex. Repeated `spool_write_uncertain` or
+`internal_error` failures spanning at least 60 monotonic seconds make it
+return 503. With the deployed 20-second probe period and default failure
+threshold of three, Kubernetes initiates a container restart about 100–120
+seconds after the first failure, plus the delay until the next failing
+datagram. Shutdown can then take up to the 45-second termination grace.
+
+A single failure followed by silence stays live indefinitely, as does a
+receiver that has received nothing. Probes do not advance the failure history.
+One successful append resets it immediately. An append refused because the
+spool is full also resets it: restart cannot fix a blocked drain. Ordinary
+admission rejections neither start nor reset the history. Unexpected
+`internal_error` failures count because they too can leave the loop running
+without storing anything; an isolated error still never triggers a restart.
+The uncertainty counter measures failed attempts, not lost readings: an append
+may raise after its transaction committed.
+
+`/ready` also fails during a sustained receive failure, at critical spool
+pressure, or when reading spool statistics raises. Unlike `/live`, readiness
+and metrics may wait for the spool mutex; their failure cannot block the
+independent liveness request.
+
+### Storage recovery limits
+
+A failed liveness probe restarts **the container, not the pod**. It is not a
+repair for a filesystem that has become read-only or an underlying I/O fault.
+Do not repeatedly restart the receiver as a substitute for storage recovery.
+
+A disposable-volume pilot used one synthetic pending receipt and an explicitly
+read-only container mount. The liveness probe killed the first container; the
+second container in the same pod still failed spool startup with `EROFS`.
+The file hashes were unchanged, with no quarantine directory. A replacement
+pod mounting that same disposable volume writable reopened the pending receipt
+and appended successfully. This tested a mount option, **not** a filesystem
+remounted read-only by the kernel after an I/O error; it does not demonstrate
+recovery from such an error by either container or pod replacement.
+
+For a real read-only or failing volume:
+
+1. Check the storage attachment and filesystem through the storage operator.
+   Preserve the claim and all spool files, including `active/` and `quarantine/`.
+   Have the storage operator preserve a recoverable copy before any repair.
+2. Restore the underlying storage to a healthy writable state first. If the
+   pod retains a stale mount after that repair, use
+   `kubectl -n weather rollout restart deployment/tempest-receiver` to replace
+   the pod under its single-writer `Recreate` strategy. Never start a second
+   spool writer, remove the claim, or force a read-write remount of a damaged
+   filesystem.
+3. Confirm `/live` returns 200, the receiver stays up longer than the failure
+   interval with no further restarts, received/spooled/committed advance
+   together, and spool depth returns to zero. If an unreadable generation was
+   quarantined, depth zero alone does not prove recovery: preserve and recover
+   its pending receipts through the storage operator.
+
+Startup currently classifies storage open errors as unreadable generations,
+including transient I/O failures, and can move healthy pending rows aside.
+That behavior must be corrected before enabling automatic storage-failure
+restarts; a read-only mount failing at `owner.lock` does not exercise this path.
+`WeatherTempestPacketsStale` detects stopped observations.
+`KubeContainerRestartLoop` detects at least three restarts in three hours
+(five-minute hold); `KubePodCrashLooping` covers sustained CrashLoopBackOff
+(15-minute hold). If a new image causes the failure, revert its image-pin
+commit and let the deployment reconcile.
+
 ## Stale observations
 
 Compare the public observation time with the latest station report. If the
