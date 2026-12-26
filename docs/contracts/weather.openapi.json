@@ -2142,6 +2142,30 @@
             "title": "Label",
             "type": "string"
           },
+          "longest_aggregate_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longest aggregate window (`resolution=day`); null without history.",
+            "title": "Longest Aggregate Seconds"
+          },
+          "longest_raw_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Longest observations window; null without history.",
+            "title": "Longest Raw Seconds"
+          },
           "metric": {
             "pattern": "^[a-z][a-z0-9_]{0,63}$",
             "title": "Metric",
@@ -2161,7 +2185,9 @@
           "canonical_unit",
           "conversions",
           "statistics",
-          "expected_interval_seconds"
+          "expected_interval_seconds",
+          "longest_aggregate_seconds",
+          "longest_raw_seconds"
         ],
         "title": "MetricDefinition",
         "type": "object"

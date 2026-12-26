@@ -57,6 +57,7 @@ from .registry import (
     Entry,
     Family,
     PublicError,
+    Source,
     require_statistic,
     sourced,
     unavailable,
@@ -102,6 +103,10 @@ def _conversion(unit: str, scale: Fraction, offset: Fraction) -> Conversion:
     )
 
 
+def _seconds(windows: Mapping[str, timedelta], source: Source | None) -> int | None:
+    return int(windows[source.family].total_seconds()) if source else None
+
+
 def metric_registry(cadences: Mapping[Family, Cadence]) -> MetricRegistry:
     return MetricRegistry(
         metrics=[
@@ -120,6 +125,8 @@ def metric_registry(cadences: Mapping[Family, Cadence]) -> MetricRegistry:
                 expected_interval_seconds=cadences[
                     entry.source.family if entry.source else "obs_st"
                 ].interval_seconds,
+                longest_aggregate_seconds=_seconds(DAY_WINDOW, entry.source),
+                longest_raw_seconds=_seconds(RAW_WINDOW, entry.source),
             )
             for entry in ENTRIES
         ]

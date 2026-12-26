@@ -63,6 +63,7 @@ const conversion = z.object({ unit: text, scale_numerator: z.number(), scale_den
 const definition = z.object({
   metric: text, label: text, canonical_unit: text, conversions: z.array(conversion),
   statistics: z.array(text), expected_interval_seconds: number.default(null),
+  longest_aggregate_seconds: number.default(null), longest_raw_seconds: number.default(null),
 });
 const registry = z.object({ metrics: z.array(definition) });
 const rose = z.object({

@@ -7,6 +7,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -586,3 +587,15 @@ def test_web_fixtures_match_the_server_models() -> None:
         model.model_validate_json((fixtures / f"{name}.json").read_text())
     registry = (fixtures / "metric-registry.json").read_text()
     assert metric_registry(DEFAULT_CADENCES).model_dump(mode="json") == json.loads(registry)
+
+
+def test_every_request_the_history_page_offers_is_within_the_limits() -> None:
+    """web/app/routes/history-offers.test.tsx writes the file from the links of the page."""
+    offered = json.loads((ROOT / "docs/contracts/history-requests.json").read_text())
+    client = TestClient(build_app(service(Clock(T0), FakeReader())))
+    charted = {entry.metric for entry in REGISTRY.values() if entry.statistics}
+    for route in ("aggregates", "observations"):
+        urls = [url for url in offered if url.startswith(f"/api/v1/weather/{route}?")]
+        assert {parse_qs(urlsplit(url).query)["metrics"][0] for url in urls} == charted
+    refused = {url: r.json() for url in offered if (r := client.get(url)).status_code != 200}
+    assert refused == {}

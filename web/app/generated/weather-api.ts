@@ -891,6 +891,16 @@ export interface components {
             readonly expected_interval_seconds: number | null;
             /** Label */
             readonly label: string;
+            /**
+             * Longest Aggregate Seconds
+             * @description Longest aggregate window (`resolution=day`); null without history.
+             */
+            readonly longest_aggregate_seconds: number | null;
+            /**
+             * Longest Raw Seconds
+             * @description Longest observations window; null without history.
+             */
+            readonly longest_raw_seconds: number | null;
             /** Metric */
             readonly metric: string;
             /** Statistics */

@@ -245,6 +245,12 @@ History links name a relative range (`?range=7d`), and every window is whole min
 recording, stills and month links stop at the first recorded day (`FIRST_DAY` in `app/lib/format.ts`)
 and today, so following links ends.
 
+The ranges, the date form's limit and the raw export follow the longest windows that the metric
+registry publishes (3-second wind: 7 days, raw 1 day). A longer selection, kept from another
+measurement or an old link, shows its last allowed part and says so.
+`docs/contracts/history-requests.json` lists every request that the page offers; the web tests write
+it (`pnpm exec vitest run -u app/routes/history-offers.test.tsx`) and the API tests replay it.
+
 ## Edge rate limits (#148)
 
 The site Middleware `weather-rate-limit` allows `average: 30, burst: 60` per visitor
