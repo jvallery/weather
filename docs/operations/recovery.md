@@ -66,6 +66,8 @@ then media, then validate the pair, and only then enable application writes.
 For an isolated rehearsal use [Restore drill](database.md#restore-drill) or the
 manual-copy path in [pgvector update, step 2](database.md#pgvector-update). Check
 quota, schedulable capacity and storage room first; use one drill at a time.
+The manual plan has no owner Job. Establish the supported, exact-copy cleanup
+path described there **before** creating it; an expiry label is not a janitor.
 
 For a real replacement, prepare a reviewed recovery Cluster manifest using the
 current production PostgreSQL image and sizing, with these explicit differences:
@@ -219,6 +221,10 @@ pair**, after metadata verification. A missing bucket, authorization failure or
 bulk missing-object circuit breaker is a stop, not proof of individual loss.
 Increase `--max-missing-ratio` only after verifying the exact genuinely lost set;
 it changes catalog availability. Retain that set and confirm no other rows changed.
+These CLI invocations were **not run in the current walkthrough**: it created no
+restored media destination. The scheduled media drill's startup-isolation gate
+needs repair; the current metadata evidence is the code and synthetic check
+listed below, not a new full media restore.
 
 ### 6. Cut over and prove the result (not rehearsed; do not run in a drill)
 
@@ -253,6 +259,36 @@ merges two histories. Fence writers, preserve both pairs, reconcile the divergen
 and recover forward. Keep the damaged objects and source archives; their eventual
 deletion is a separate data-retention decision.
 
+### Manual-copy cleanup
+
+The manual plan's expiry label does not remove its Cluster or claims. Keep one
+operator on the fixed name and do not overlap a scheduled run. After recording
+the checks, read the live Cluster and require its UID to equal the UID recorded
+at creation, its `estate.vallery.net/disposable` label to be `true`, its operation
+label to match this run, and both `spec.plugins` and `spec.backup` to be absent.
+Verify the retained source is intact and that the copy accepted no application
+writes. Check each copy claim's owner reference against that same Cluster UID;
+record its PV/volume name and require the disposable StorageClass and Delete
+reclaim policy. Stop on any mismatch.
+
+Use a local manifest containing **only** that Cluster's API version, kind, name,
+namespace and existing disposable label. File-backed deletion is the supported
+drill path; a raw database DELETE may be refused by operator tooling. Do not add
+the label to a production object or change ownership to obtain an exception.
+Immediately after the live identity check:
+
+```sh
+kubectl --context vallery -n weather delete -f <checked-copy-only-manifest.yaml> --wait=true
+```
+
+This command deletes by name, **not by UID precondition**. If another operator or
+run could have replaced the object between the check and deletion, stop and
+resolve ownership instead. Wait for the exact recorded copy Cluster, pods, claims
+and PV/volume to be absent. Do not remove finalizers or force-delete a volume.
+Recheck production health and confirm the fixed drill name is free. Remove the
+local manifest afterwards. Scheduled drills instead own their copy through a
+Job and already implement UID-preconditioned cleanup inside the runner.
+
 ### Rehearsal status
 
 This sequence separates read-only/source checks, isolated restore checks, and
@@ -261,6 +297,8 @@ scope. They do not prove a complete bucket restore or a production cut-over.
 
 - The manual database-copy manifest renders with `scripts/restore-drill.sh plan`.
   The current template has no archiver and uses only the existing restore reader.
+  It also has no owner Job, so a failed or completed manual copy is not cleaned
+  up automatically. Its retained fixed name prevents the next scheduled drill.
 - The scheduled drills' `policy-ready` probe currently cannot distinguish its own
   egress rejection from the target's ingress rejection. Repair and re-prove that
   gate before treating a scheduled run as evidence of startup isolation.
@@ -276,6 +314,30 @@ scope. They do not prove a complete bucket restore or a production cut-over.
   `ObjectConflict` and `ReadbackFailed`, respectively. With the expected metadata,
   the identical upload made no PUT and full verification passed. This proves the
   application behavior, not an offsite copy or a storage metadata-replacement call.
+
+#### 2026-12-26 manual database walkthrough
+
+The unmodified manual-copy template restored from B2 with no archiver or
+application writes. A storage interruption delayed startup; the original copy
+resumed when its volume returned. It was not replaced or promoted into service.
+
+| Check | Result |
+|---|---|
+| Copy created / bootstrap started / Ready | 20:24:51Z / 20:48:03Z / 20:59:32Z |
+| Elapsed time | 2,081 s creation to Ready, including the interruption; 689 s bootstrap start to Ready. This is not a normal uninterrupted RTO. |
+| Selected base | `20261225T125228`, read from the restored `backup_label.old` |
+| Read-only SQL from step 2 | Passed at 20:59:40Z: out of recovery, checksums on, installed/default vector both `1.0.0`, schema `0023_analysis_primary` |
+| Restored telemetry | Station 1; observations 89,943; rapid wind 1,722,802 |
+| Restored catalog | 32,038 available media rows; 4,479 available original rows |
+| Bounded comparison with production standby | `(2026-12-25 20:35:05.182155Z, 2026-12-26 20:35:05.182155Z]`: station 1, observations 1,439, rapid wind 28,753 on both sides. Source read used the API role, verified TLS and a read-only transaction. |
+| Freshness evidence | Newest restored rapid-wind `inserted_at`: 20:45:05.182155Z, 867 s before Ready. This is a newest-row proxy, not a measured last transaction: CNPG replaced the bootstrap pod before its final recovery log was collected, and `pg_last_xact_replay_timestamp()` was null after promotion. |
+| Cleanup | File-backed deletion after the exact live UID, disposable label, no writer/backup, claim ownership and reclaim-policy checks; all copy objects, its claim, PV and storage volume confirmed absent at 21:03:16Z. Production remained healthy with three instances, archiving, and public healthz OK. |
+
+No media destination was created, no object metadata was changed in storage, and
+no application host/CA switch was attempted. Those limits and the synthetic
+metadata check above are part of the result. Record the final replay point before
+the bootstrap pod disappears in a future rehearsal; do not report this newest-row
+proxy as an exact transaction-level RPO.
 
 ## What can be restored, and from where
 

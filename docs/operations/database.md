@@ -302,10 +302,16 @@ and the [pgvector upgrade instructions](https://github.com/pgvector/pgvector#upg
 2. Rehearse on a disposable restored copy using the same PostgreSQL image. With
    no existing drill copy, `scripts/restore-drill.sh plan` renders the existing
    isolated, one-instance copy template for a manual rehearsal. Check namespace
-   quota, worker fit and storage capacity before creating it. Record the copy's
-   UID, backup ID and recovered point, and prove its recovery state and the same
-   row-count comparisons as the regular drill. The read-only restore credentials
-   stay in the namespace. Never restore over production.
+    quota, worker fit and storage capacity before creating it. Record the copy's
+    UID, backup ID and recovered point, and prove its recovery state and the same
+    row-count comparisons as the regular drill. The read-only restore credentials
+    stay in the namespace. Never restore over production. **Establish cleanup
+    before creation:** the plan has `ownerReferences: []`; its expiry label does
+    not delete it. A manual rehearsal needs a reviewed owner Job with bounded
+    lifetime and TTL, as the scheduled drill uses, or the
+    [checked manual cleanup](recovery.md#manual-copy-cleanup) below. Do not change
+    ownership after a refused deletion to get around the refusal. A retained
+    copy blocks every later drill using this fixed name.
 3. On that copy, compare installed and available versions, verify the update path
    exists in `pg_extension_update_paths('vector')`, and run the transaction below
    first with `ROLLBACK` replacing `COMMIT`. Confirm the original version returns.
