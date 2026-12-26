@@ -82,10 +82,6 @@ For a real read-only or failing volume:
    quarantined, depth zero alone does not prove recovery: preserve and recover
    its pending receipts through the storage operator.
 
-Startup currently classifies storage open errors as unreadable generations,
-including transient I/O failures, and can move healthy pending rows aside.
-That behavior must be corrected before enabling automatic storage-failure
-restarts; a read-only mount failing at `owner.lock` does not exercise this path.
 `WeatherTempestPacketsStale` detects stopped observations.
 `KubeContainerRestartLoop` detects at least three restarts in three hours
 (five-minute hold); `KubePodCrashLooping` covers sustained CrashLoopBackOff
