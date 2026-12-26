@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json.",
+  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json. A changed lockfile changes the license inventory, so each update branch renews it.",
   "enabledManagers": [
     "npm"
   ],
@@ -8,6 +8,15 @@
     "web/package.json",
     "web/pnpm-lock.yaml"
   ],
+  "postUpgradeTasks": {
+    "commands": [
+      "python3 scripts/license_inventory.py --update"
+    ],
+    "fileFilters": [
+      "supply-chain/licenses.json"
+    ],
+    "executionMode": "branch"
+  },
   "packageRules": [
     {
       "matchManagers": [
