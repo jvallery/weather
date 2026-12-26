@@ -19,7 +19,10 @@ test("a day view asks for the calendar day; a clock hour compares the week endin
   ]);
   await call("https://weather.example/stills/?camera=skycam_east&date=2026-11-01&hour=1");
   expect(Object.fromEntries((fetch.mock.calls[1][0] as URL).searchParams)).toEqual({ camera: "skycam_east", from: "2026-10-26", to: "2026-11-01", hour: "1" });
-  for (const bad of ["camera=unknown", "date=2026-02-30", "hour=24"]) await expect(call(`https://weather.example/stills/?${bad}`)).rejects.toBeInstanceOf(Response);
+  // The form's "Whole day" sends an empty hour: the day view.
+  expect((await call("https://weather.example/stills/?camera=skycam_west&date=2026-11-01&hour=")).hour).toBeNull();
+  expect(Object.fromEntries((fetch.mock.calls[2][0] as URL).searchParams)).toEqual({ camera: "skycam_west", date: "2026-11-01" });
+  for (const bad of ["camera=unknown", "date=2026-02-30", "hour=24", "hour=x"]) await expect(call(`https://weather.example/stills/?${bad}`)).rejects.toMatchObject({ status: 400 });
 });
 
 test("an unknown state degrades to pending and an image outside /media/ is dropped", async () => {

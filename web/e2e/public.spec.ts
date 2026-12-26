@@ -610,6 +610,31 @@ test("hourly stills: day and hour navigation, the repeated 01:00 and missing slo
 
 // #78: the editor's poster picker against the fixture operator API (edge auth is not part of
 // the fixture; production keeps /editor behind Authentik forward-auth).
+for (const javaScriptEnabled of [true, false]) test(`the Stills, History and Almanac forms work as they open, ${javaScriptEnabled ? "with" : "without"} JavaScript`, async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled });
+  const page = await context.newPage();
+  await page.goto("/stills/");
+  const day = await page.getByLabel("Calendar day").inputValue();
+  await page.getByRole("button", { name: "Show stills" }).click();
+  await expect(page).toHaveURL(/\/stills\/\?.*hour=(&|$)/);
+  await expect(page.getByRole("heading", { name: `Calendar day ${day} · 0 hour slots` })).toBeVisible();
+  // Another day, still with "Whole day": its stills are shown.
+  await page.getByLabel("Calendar day").fill("2026-11-01");
+  await page.getByRole("button", { name: "Show stills" }).click();
+  await expect(page).toHaveURL(/date=2026-11-01&hour=$/);
+  await expect(page.getByRole("heading", { name: "01:00 UTC-07:00 (repeated hour)" })).toBeVisible();
+  await page.goto("/weather/history/");
+  const title = await page.getByRole("heading", { level: 1 }).innerText();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(page).toHaveURL(/\/weather\/history\/\?from=[\d-]+&to=[\d-]+&metric=temperature$/);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  await page.goto("/weather/almanac/");
+  await page.getByRole("button", { name: "Show", exact: true }).click();
+  await expect(page).toHaveURL(/\/weather\/almanac\/\?product=record&from=[\d-]+&to=[\d-]+&record=warmest$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Local almanac" })).toBeVisible();
+  await expect(page.getByText(/Station history since 2026-10-03/)).toBeVisible();
+  await context.close();
+});
 test("the editor poster picker previews candidate frames, saves only the frame and passes axe", async ({ page, request }) => {
   await request.post(`${API}/__control`, { data: {} });
   await page.setViewportSize({ width: 375, height: 900 });
