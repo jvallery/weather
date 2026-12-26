@@ -596,7 +596,8 @@ on port 9000. It has no Kubernetes token or RBAC.
 |---|---|
 | `weather_scheduler_database_ready` | Zero: inspect database health/role/CA prerequisites; do not print credentials |
 | `weather_scheduler_tick_failures_total` | Periodic work or retention failed; check DB health and the sanitized log class |
-| `weather_jobs_failed_total{reason="handler"}` | Inspect the sanitized exception class and retained job; retry keeps the original deadline |
+| `weather_jobs_failed_total{reason="handler"}` | Failed handler attempts, including retries and attempts whose failure update does not commit; inspect the sanitized exception class and retained job |
+| `weather_jobs_terminal_failures_total{kind,reason="handler"}` | Owned running jobs whose final handler failure committed as `failed`; inspect the retained job and its handler |
 | `weather_job_leases_lost_total` | Check node/DB latency and handler transaction duration; never force a stale completion |
 | `weather_outbox_dispatch_failures_total` | Dispatch transaction failed; check DB availability. Events remain durable |
 | `weather_outbox_quarantined_total` | A producer emitted a topic with no route; ship the route, then re-queue the rows |
