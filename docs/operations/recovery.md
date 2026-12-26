@@ -262,8 +262,13 @@ deletion is a separate data-retention decision.
 ### Manual-copy cleanup
 
 The manual plan's expiry label does not remove its Cluster or claims. Keep one
-operator on the fixed name and do not overlap a scheduled run. After recording
-the checks, read the live Cluster and require its UID to equal the UID recorded
+operator on the fixed name and do not overlap a scheduled run. The copy's volume
+has a single replica: losing the worker holding it can stall recovery until that
+worker returns. Wait for the existing copy to resume, or abandon the run and
+perform checked cleanup before retrying.
+
+After recording the checks, read the live Cluster and require its UID to equal
+the UID recorded
 at creation, its `estate.vallery.net/disposable` label to be `true`, its operation
 label to match this run, and both `spec.plugins` and `spec.backup` to be absent.
 Verify the retained source is intact and that the copy accepted no application
@@ -275,7 +280,9 @@ Use a local manifest containing **only** that Cluster's API version, kind, name,
 namespace and existing disposable label. File-backed deletion is the supported
 drill path; a raw database DELETE may be refused by operator tooling. Do not add
 the label to a production object or change ownership to obtain an exception.
-Immediately after the live identity check:
+Immediately before deletion, reconfirm the UID, disposable label and absence of
+`plugins` and `backup` on the **live object**, not just on the deletion manifest,
+before running:
 
 ```sh
 kubectl --context vallery -n weather delete -f <checked-copy-only-manifest.yaml> --wait=true
