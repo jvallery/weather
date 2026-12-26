@@ -25,7 +25,7 @@ components:
 images:
 - name: weather-app
   newName: registry.vallery.net/jvallery/weather-app
-  digest: sha256:7529a27390f393c365a25729a1fc7b420ed3c9bf2f0765dfc844cab7993ac0f8
+  digest: sha256:37fab9bcb351094e28b94250719618ef51933d033083dd2bf9f2a65c582a738f
 - name: weather-web
   newName: registry.vallery.net/jvallery/weather-web
   digest: sha256:0b57e23a05db73515f1752b512b7b71e66418e68dab167b152ee4bf71a559a5d
