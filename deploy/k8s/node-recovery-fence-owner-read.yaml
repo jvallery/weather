@@ -1,0 +1,29 @@
+# Lets the node recovery controller read the live owner of a collector pod that is
+# stranded on a failed node. It can get these three StatefulSets and nothing else here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: node-recovery-fence-owner-read
+  namespace: weather
+rules:
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  resourceNames:
+  - collector-frontyard-1
+  - collector-skycam-east
+  - collector-skycam-west
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-recovery-fence-owner-read
+  namespace: weather
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: node-recovery-fence-owner-read
+subjects:
+- kind: ServiceAccount
+  name: node-recovery-fence
+  namespace: node-recovery-fence
