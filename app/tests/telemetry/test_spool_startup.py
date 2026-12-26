@@ -18,17 +18,21 @@ def sqlite_error(code: int | None) -> sqlite3.DatabaseError:
 
 
 def inject_once(
-    monkeypatch: pytest.MonkeyPatch, stage: str, failure: BaseException | list[tuple[str]]
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    failure: BaseException | list[tuple[str]],
+    *,
+    times: int = 1,
 ) -> list[sqlite3.Connection]:
     connect = sqlite3.connect
     connections: list[sqlite3.Connection] = []
-    fired = False
+    fired = 0
 
     class Connection(sqlite3.Connection):
         def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
             nonlocal fired
-            if sql == stage and not fired:
-                fired = True
+            if sql == stage and fired < times:
+                fired += 1
                 if isinstance(failure, BaseException):
                     raise failure
                 return Mock(fetchall=lambda: failure, fetchone=lambda: failure[0])
@@ -36,8 +40,8 @@ def inject_once(
 
     def open_db(*args: Any, **kwargs: Any) -> sqlite3.Connection:
         nonlocal fired
-        if stage == "connect" and not fired:
-            fired = True
+        if stage == "connect" and fired < times:
+            fired += 1
             assert isinstance(failure, BaseException)
             raise failure
         db = connect(*args, **kwargs, factory=Connection)
@@ -132,6 +136,7 @@ def test_incomplete_first_start_can_retry(
     try:
         assert (tmp_path / "active").stat().st_ino == inode
         assert not (tmp_path / "quarantine").exists()
+        assert reopened._conn_required().execute("PRAGMA auto_vacuum").fetchone() == (1,)
         receipt = Receipt.create(b"synthetic retry", reopened.incarnation, 1)
         assert reopened.append(receipt)
         assert reopened.batch()[0].receipt == receipt
@@ -158,7 +163,7 @@ def test_proven_corruption_quarantines_generation(
     assert spool.append(receipt)
     spool.close()
     original = (tmp_path / "active" / "records.sqlite").read_bytes()
-    inject_once(monkeypatch, "PRAGMA quick_check", failure)
+    inject_once(monkeypatch, "PRAGMA quick_check", failure, times=2)
     recovered = Spool(tmp_path)
     try:
         kept = list((tmp_path / "quarantine").glob("*/records.sqlite"))
@@ -167,3 +172,96 @@ def test_proven_corruption_quarantines_generation(
         assert recovered.stats()["depth"] == 0
     finally:
         recovered.close()
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_IOERR_READ, sqlite3.SQLITE_IOERR_CORRUPTFS])
+@pytest.mark.parametrize("times", [1, 100])
+def test_integrity_read_diagnostic_preserves_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, times: int
+) -> None:
+    spool = Spool(tmp_path)
+    receipt = Receipt.create(b"synthetic pending", spool.incarnation, 1)
+    assert spool.append(receipt)
+    spool.close()
+    with monkeypatch.context() as patch:
+        inject_once(
+            patch,
+            "PRAGMA quick_check",
+            [(f"*** in database main ***\nPage 2: unable to get the page. error code={code}",)],
+            times=times,
+        )
+        with pytest.raises(SpoolError):
+            Spool(tmp_path)
+        assert not (tmp_path / "quarantine").exists()
+    reopened = Spool(tmp_path)
+    try:
+        assert reopened.batch()[0].receipt == receipt
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_integrity_failure_needs_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_fails: bool
+) -> None:
+    spool = Spool(tmp_path)
+    receipt = Receipt.create(b"synthetic pending", spool.incarnation, 1)
+    assert spool.append(receipt)
+    spool.close()
+    with monkeypatch.context() as patch:
+        inject_once(patch, "PRAGMA quick_check", [("synthetic unconfirmed failure",)])
+        if read_fails:
+            real_open = Path.open
+
+            def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+                if path.name == "records.sqlite":
+                    raise OSError("synthetic read failure")
+                return real_open(path, *args, **kwargs)
+
+            patch.setattr(Path, "open", open_file)
+            with pytest.raises(SpoolError):
+                Spool(tmp_path)
+        else:
+            reopened = Spool(tmp_path)
+            assert reopened.batch()[0].receipt == receipt
+            reopened.close()
+        assert not (tmp_path / "quarantine").exists()
+    reopened = Spool(tmp_path)
+    try:
+        assert reopened.batch()[0].receipt == receipt
+    finally:
+        reopened.close()
+
+
+def test_persistent_corruption_cannot_quarantine_new_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Spool(tmp_path).close()
+    inject_once(monkeypatch, "connect", sqlite_error(sqlite3.SQLITE_CORRUPT), times=100)
+    with pytest.raises(SpoolError):
+        Spool(tmp_path)
+    assert len(list((tmp_path / "quarantine").iterdir())) == 1
+
+
+def test_stat_failure_preserves_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spool = Spool(tmp_path)
+    receipt = Receipt.create(b"synthetic pending", spool.incarnation, 1)
+    assert spool.append(receipt)
+    spool.close()
+    real_stat = Path.stat
+
+    def stat(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == "records.sqlite":
+            raise OSError("synthetic stat failure")
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat)
+        with pytest.raises(SpoolError):
+            Spool(tmp_path)
+        assert not (tmp_path / "quarantine").exists()
+    reopened = Spool(tmp_path)
+    try:
+        assert reopened.batch()[0].receipt == receipt
+    finally:
+        reopened.close()

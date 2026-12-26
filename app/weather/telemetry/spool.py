@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import hashlib
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -112,21 +113,52 @@ class Spool:
 
     def _open(self) -> None:
         active = self.root / "active"
+        existed = False
         corrupt = False
         try:
-            existed = (active / "records.sqlite").exists()
+            try:
+                (active / "records.sqlite").stat()
+                existed = True
+            except FileNotFoundError:
+                pass
             active.mkdir(mode=0o700, exist_ok=True)
-            self._conn = sqlite3.connect(
-                active / "records.sqlite",
-                isolation_level=None,
-                check_same_thread=False,
-                timeout=1,
-            )
-            db = self._conn
-            if existed and db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                corrupt = True
-                raise sqlite3.DatabaseError("Spool integrity check failed")
-            if not existed:
+            for attempt in range(2):
+                self._conn = sqlite3.connect(
+                    active / "records.sqlite",
+                    isolation_level=None,
+                    check_same_thread=False,
+                    timeout=1,
+                )
+                db = self._conn
+                if not existed:
+                    break
+                result = db.execute("PRAGMA quick_check").fetchall()
+                if result == [("ok",)]:
+                    break
+                # SQLite can return read failures as diagnostic rows, not exceptions.
+                # Even a repeated I/O diagnostic is not evidence of corruption.
+                for (message,) in result:
+                    for code in re.findall(r"error code[= ]+(\d+)", message):
+                        if int(code) & 0xFF not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                            raise sqlite3.DatabaseError("Spool integrity read unavailable")
+                if attempt:
+                    corrupt = True
+                    raise sqlite3.DatabaseError("Spool integrity check failed")
+                db.close()
+                self._conn = None
+                # Verify storage reads with bounded memory, then confirm on a fresh
+                # connection so a one-time check failure cannot strand receipts.
+                for name in ("records.sqlite", "records.sqlite-wal"):
+                    try:
+                        stream = (active / name).open("rb")
+                    except FileNotFoundError:
+                        if name.endswith("-wal"):
+                            continue
+                        raise
+                    with stream:
+                        while stream.read(1 << 20):
+                            pass
+            if db.execute("PRAGMA page_count").fetchone()[0] == 0:
                 db.execute("PRAGMA auto_vacuum=FULL")
             if db.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() != "wal":
                 raise sqlite3.DatabaseError("WAL unavailable")
@@ -156,7 +188,9 @@ class Spool:
             # Extended SQLite codes retain the primary result in their low byte.
             # Storage/locking failures and unavailable WAL do not prove corruption.
             code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-            if not corrupt and code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            if not existed or (
+                not corrupt and code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+            ):
                 raise SpoolError("Spool storage unavailable") from None
             # Proven corruption: keep the whole generation for offline recovery.
             self._quarantine_active()
