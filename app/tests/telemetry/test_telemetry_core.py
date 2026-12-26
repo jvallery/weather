@@ -305,6 +305,7 @@ def test_socket_error_leaves_the_receive_loop(tmp_path: Path) -> None:
         spool.close()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime only")
 def test_runtime_exits_when_the_receive_thread_dies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
