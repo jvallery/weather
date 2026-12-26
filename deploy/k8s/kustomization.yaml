@@ -5,6 +5,7 @@ resources:
 - namespace.yaml
 - guardrails.yaml
 - serviceaccounts.yaml
+- node-recovery-fence-owner-read.yaml
 - network-policy.yaml
 - application.yaml
 - ingress.yaml
