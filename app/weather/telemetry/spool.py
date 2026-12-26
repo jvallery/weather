@@ -112,9 +112,10 @@ class Spool:
 
     def _open(self) -> None:
         active = self.root / "active"
-        existed = (active / "records.sqlite").exists()
-        active.mkdir(mode=0o700, exist_ok=True)
+        corrupt = False
         try:
+            existed = (active / "records.sqlite").exists()
+            active.mkdir(mode=0o700, exist_ok=True)
             self._conn = sqlite3.connect(
                 active / "records.sqlite",
                 isolation_level=None,
@@ -123,6 +124,7 @@ class Spool:
             )
             db = self._conn
             if existed and db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                corrupt = True
                 raise sqlite3.DatabaseError("Spool integrity check failed")
             if not existed:
                 db.execute("PRAGMA auto_vacuum=FULL")
@@ -146,14 +148,17 @@ class Spool:
             self._depth, self._pending_bytes = db.execute(
                 "SELECT count(*),coalesce(sum(charge),0) FROM receipt"
             ).fetchone()
-        except sqlite3.DatabaseError, OSError:
+        except (sqlite3.DatabaseError, OSError) as exc:
             if self._conn is not None:
                 with contextlib.suppress(sqlite3.DatabaseError):
                     self._conn.close()
             self._conn = None
-            if not existed:
+            # Extended SQLite codes retain the primary result in their low byte.
+            # Storage/locking failures and unavailable WAL do not prove corruption.
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if not corrupt and code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
                 raise SpoolError("Spool storage unavailable") from None
-            # The file itself is unreadable: keep it intact for offline recovery.
+            # Proven corruption: keep the whole generation for offline recovery.
             self._quarantine_active()
             self._open()
 
