@@ -148,7 +148,7 @@ one reviewed configuration change while clients remain stopped:
 |---|---|
 | Host | All clients dial the new Cluster's generated `<recovery-name>-rw`, including the migration process. Never redirect the old CNPG-owned Service. |
 | Trust | Project `<recovery-name>-ca` into each client's `ca.crt`, keeping hostname verification. The old `weather-pg-ca` does not establish trust in a new CNPG CA. |
-| Roles | Retain the role names and existing `weather-pg-{migrator,ingest,worker,api,editor}` references; their names need not match the new Cluster. Restore role/password alignment through CNPG's declared management and test logins without reading values. The owner role needs explicit recovery configuration; it is not one of the four managed application roles. |
+| Roles | Retain the role names and existing `weather-pg-{migrator,ingest,worker,api,editor}` references; their names need not match the new Cluster. Restore role/password alignment through CNPG's declared management and test logins without reading values. Set `bootstrap.recovery.database: weather`, `owner: weather_migrator` and `secret.name: weather-pg-migrator` in the replacement manifest before creating it; the owner is not one of the four managed application roles. The unmodified drill instead preserves historical role state. |
 | Network | Admit the new `cnpg.io/cluster` selector in client egress and replacement ingress/replication policies; cover the API/editor, preview, receiver, scheduler, pipelines, intel and migrator. Do not widen to the whole namespace. |
 | Operational readers | Update the role-login acceptance Job, backup schedule and NAS/offsite drill source and comparison target. Do not leave future drills testing the abandoned history. |
 
@@ -265,6 +265,11 @@ scope. They do not prove a complete bucket restore or a production cut-over.
 - The host/CA cut-over test is blocked by the hard-coded host described above.
   No production command in steps 1–6 is claimed as rehearsed merely because its
   isolated equivalent or a historical drill passed.
+- A synthetic, in-memory check on 2026-12-26 called the real publisher's `upload`
+  and `verify` functions on matching bytes with missing hash metadata: they raised
+  `ObjectConflict` and `ReadbackFailed`, respectively. With the expected metadata,
+  the identical upload made no PUT and full verification passed. This proves the
+  application behavior, not an offsite copy or a storage metadata-replacement call.
 
 ## What can be restored, and from where
 
