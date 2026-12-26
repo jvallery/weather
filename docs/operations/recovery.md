@@ -1,9 +1,270 @@
-# Media recovery
+# Database and media recovery
 
-This page covers restoring weather media from its offsite custody copy, and the
-recovery times measured when it was done (#77). The current database recovery
-contract is in [database.md](database.md). The isolated offsite-only database restore
-is the weekly drill described there.
+This page is the ordered procedure for a lost database, a lost media bucket, or
+both. [database.md](database.md) defines the backup contract and the isolated
+database drill. The media drill and its measured times (#77) follow below.
+
+## Real loss: recovery sequence
+
+Restore into new objects, prove their contents, then move clients. Keep the
+original database, volumes, buckets and archives. A recovered drill copy is
+never a production destination: its storage is disposable and its backup and
+availability settings are deliberately incomplete.
+
+**Readiness limit (2026-12-26): the production cut-over is not rehearsed.**
+`app/weather/db/connection.py` hard-codes `weather-pg-rw`; changing an environment
+variable named `DATABASE_HOST` currently does nothing. The smallest prerequisite
+is a supported database-host setting, defaulting to the existing host, with
+verified TLS and an isolated application connection test. Do not substitute the
+CI-only database URL. Steps 4 and 6 below describe the required binding change,
+not an executable cut-over available in the current release. Stop before them
+until that prerequisite is released and rehearsed. See [Rehearsal status](#rehearsal-status)
+for the evidence and the other steps that have not been exercised.
+
+### 1. Preserve the recovery point and stop further damage
+
+1. Record the last known-good UTC time, first bad transaction or missing object,
+   source revision, running image digests, source archive identity and available
+   base/WAL range in the private incident task. Do not publish logs or row data.
+   A failed replica with healthy peers calls for normal database repair, not PITR.
+2. For corruption, select a time **before** the damage. For total loss, select the
+   latest point proven recoverable from a complete base plus continuous WAL.
+   A successful backup Job is not proof that its offsite copy is complete. Check
+   the actual source through the storage owner's restore procedure, referenced
+   in the maintainer's private recovery notes. If the base or required WAL is
+   missing, stop and state the last proven point; do not guess a later target.
+3. Before stopping writers, make the incident state durable in Git: disable
+   automated sync of the Weather Application through its owning configuration,
+   verify that no sync is running, and record the exact former setting. Then
+   stage Weather's recovery configuration with writers at zero and relevant
+   CronJobs suspended. Apply only named recovery objects. Do not sync a root or
+   use prune. A live scale alone is not durable: automated self-heal can undo it.
+   The migration hook is also a writer; do not let a full application sync run it
+   against the old database or an unverified copy.
+4. Fence the receiver, scheduler, each pipeline, intel, editor writes, migrations
+   and any active maintenance Jobs. Stop collectors if staging cannot safely
+   hold the outage. Preserve the receiver spool and staging claims; never clear
+   them to restart. Record the last acknowledged receipt and the stopped-writer
+   time. Verify processes and database sessions, not just desired replicas.
+   Keep public traffic off the recovery target until its privacy state is checked.
+
+`Prune=false,Delete=false` protects the annotated objects from Argo pruning and
+application deletion. It does **not** suspend sync, stop writes, stop CNPG's own
+reconciliation, prevent manual deletion, or turn an `initdb` declaration into a
+restore. Keep the old Cluster and its protected claims declared and retained;
+give the replacement its own name and protection. Never delete `weather-pg` to
+free its name, and never patch its generated Services to select the new cluster.
+
+### 2. Restore the database/catalog first
+
+For **bucket-only loss**, retain the healthy database: take a consistent catalog
+inventory while publication and cleanup are fenced. Do not roll telemetry back
+just because media is missing. For **database loss**, restore the catalog before
+deciding which media objects are needed. For **loss of both**, restore database,
+then media, then validate the pair, and only then enable application writes.
+
+For an isolated rehearsal use [Restore drill](database.md#restore-drill) or the
+manual-copy path in [pgvector update, step 2](database.md#pgvector-update). Check
+quota, schedulable capacity and storage room first; use one drill at a time.
+
+For a real replacement, prepare a reviewed recovery Cluster manifest using the
+current production PostgreSQL image and sizing, with these explicit differences:
+
+- A unique recovery name, production storage and `Prune=false,Delete=false` on
+  the Cluster and inherited claims. No drill owner reference, expiry label or
+  disposable StorageClass. Do not promote the fixed-name drill copy in place.
+- Replace `bootstrap.initdb` with `bootstrap.recovery`, using a verified read-only
+  source. Set `recoveryTarget.targetTime` to the chosen UTC point when recovering
+  from corruption; pin a verified `backupID` if required. For total loss, recovery
+  to the available WAL end measures the achieved point rather than promising it.
+- The source `externalClusters[].plugin.parameters.serverName` remains the
+  **original** Barman server name. Keep the source ObjectStore read-only and
+  unchanged. Initially omit the writer plugin and backup schedule entirely.
+- Restore first with one isolated instance, no application ingress and no public
+  route. Retain the logging restrictions. Check NetworkPolicy selectors against
+  the new cluster name; source selectors do not automatically follow a rename.
+
+Wait for recovery to finish. On the new primary, use a local `psql -X -v
+ON_ERROR_STOP=1 -d weather` session for read-only checks:
+
+```sql
+SELECT pg_is_in_recovery(); -- must be false
+SHOW data_checksums;        -- must be on
+SELECT extversion FROM pg_extension WHERE extname = 'vector';
+SELECT default_version FROM pg_available_extensions WHERE name = 'vector';
+SELECT version_num FROM public.alembic_version;
+SELECT count(*) FROM public_api.station;
+SELECT count(*), max(inserted_at) FROM public_api.obs_st;
+SELECT count(*), max(inserted_at) FROM public_api.rapid_wind;
+SELECT bucket, state, count(*) FROM weather.media_asset GROUP BY bucket, state;
+```
+
+Require the installed extension to match the image, the schema to be compatible
+with the selected application image, and the intended damage to be absent. Record
+the recovered transaction time from recovery output; a newest observation alone
+does not prove the last restored editorial transaction. Compare the same bounded
+telemetry window as the drill with the retained source when readable. Also check
+catalog/publication relationships, withdrawals, editorial revisions and jobs
+affected by the incident; equal telemetry counts alone do not prove these.
+
+### 3. Account for everything after the restore point
+
+The interval from the restored point to the stopped-writer time is a **loss
+interval**, not automatically replayed good work. List telemetry, publications,
+editorial changes, withdrawals and queued work in it. Keep the old database and
+any verified exports as evidence. WAL after a bad transaction is not a selective
+undo log: replaying it also replays the damage.
+
+Unacknowledged receiver receipts still in the spool can drain through normal
+deduplication. Receipts acknowledged before the loss may no longer be in the
+spool. Reprojection needs retained receipts; neither the Tempest hub nor the
+cameras can recreate arbitrary lost history. Re-render only from verified
+surviving staging/originals. Reapply verified later withdrawals and privacy edits
+before serving an older catalog, or leave the affected publications unavailable.
+Do not blindly requeue restored jobs or reset publication fences.
+
+Preserve objects newer than the restored catalog. They can be the only copy of
+post-point work. Leave cleanup, expiry, orphan deletion and bucket lifecycle
+deletion stopped until their disposition is known. Record irrecoverable gaps in
+the incident task; discarding unique surviving data requires the maintainer's
+decision, not a successful restore test.
+
+**Seven days is the PITR contract, not indefinite undo.** If damage is discovered
+after the last good base and its required WAL have expired, the current archive
+cannot undo it. The offsite mirror is not an independent promise of a longer
+PITR window. Ask the storage owner to check retained historical versions and
+retired archives without deleting or changing them; their existence is not proof
+of a usable recovery chain. Without a verified older copy, overwritten/deleted
+telemetry, catalog and editorial history cannot be reconstructed by this
+procedure. Media retention and source-frame expiry can separately make a product
+impossible to recreate even when its catalog row survives.
+
+### 4. Prepare the new database's production binding (not rehearsed)
+
+Do this only after the supported-host prerequisite above is released. Prepare
+one reviewed configuration change while clients remain stopped:
+
+| Binding | Required change |
+|---|---|
+| Host | All clients dial the new Cluster's generated `<recovery-name>-rw`, including the migration process. Never redirect the old CNPG-owned Service. |
+| Trust | Project `<recovery-name>-ca` into each client's `ca.crt`, keeping hostname verification. The old `weather-pg-ca` does not establish trust in a new CNPG CA. |
+| Roles | Retain the role names and existing `weather-pg-{migrator,ingest,worker,api,editor}` references; their names need not match the new Cluster. Restore role/password alignment through CNPG's declared management and test logins without reading values. The owner role needs explicit recovery configuration; it is not one of the four managed application roles. |
+| Network | Admit the new `cnpg.io/cluster` selector in client egress and replacement ingress/replication policies; cover the API/editor, preview, receiver, scheduler, pipelines, intel and migrator. Do not widen to the whole namespace. |
+| Operational readers | Update the role-login acceptance Job, backup schedule and NAS/offsite drill source and comparison target. Do not leave future drills testing the abandoned history. |
+
+In an isolated test, require a real application read through the new Service and
+CA and rejection of an incorrect hostname/CA. A local superuser SQL read or the
+existing drill's `ssl=require` connection does not prove production `verify-full`.
+Inventory all references rather than changing only the API. Keep the old binding
+recorded so it can be restored before any replacement writes.
+
+Before enabling writes, give the replacement three healthy instances with the
+production synchronous-replication and placement settings. Enable its Barman
+writer with a **new, unique `serverName` and an empty destination prefix**. The
+source name in `externalClusters` is still the old name; the writer name in
+`spec.plugins` is new. Never point a recovered writer at the source archive
+prefix, even if the old primary is down. Coordinate the new WAL prefix with the
+storage owner's offsite-copy configuration, retain the old history, and update
+restore readers. Require fresh archiving, a completed base backup, its verified
+offsite copy, and a restored-copy check before calling recovery protection ready.
+
+### 5. Restore media and repair its hash metadata
+
+Have the storage owner restore the lost bucket into a **new destination**, using
+the private bucket/custody procedure. Do not copy over the damaged bucket or run
+delete/sync-delete. Keep originals private. A full media drill is meaningful only
+after a complete custody copy of `weather-media`, not during its copy pass.
+
+Use the catalog selected in step 2 as the inventory: bucket, object key, SHA-256,
+byte length, content type and availability/withdrawal state. Inventory both
+`weather-media` and `weather-originals` even if only one was lost. Preserve extra
+objects separately; do not invent catalog rows from a bucket listing.
+
+For every object restored into the new destination:
+
+1. Download the selected source object/version and hash **all bytes**. Compare
+   length and SHA-256 against the catalog and the content-addressed key. Do not
+   use an S3 ETag as SHA-256. On mismatch, quarantine the candidate and leave its
+   catalog entry unavailable in the recovery copy; never bless it with metadata.
+2. Upload verified bytes under the same key, with the catalog content type and
+   user metadata `sha256=<verified lowercase digest>` (S3 header
+   `x-amz-meta-sha256`). This is what `ObjectStore.put` and the media drill driver
+   do. Create only absent keys; on an existing key require a matching full read.
+3. HEAD must return the expected length and `x-amz-meta-sha256`, and a GET must
+   hash to the same value. Prove an identical-content publish is idempotent on
+   the isolated destination before resuming its real writers.
+
+**A byte-for-byte custody copy alone is insufficient.** Offsite restores can lack
+the user hash metadata. Ordinary media serving and `reconcile-objects` can still
+accept a same-sized object; that reconciler checks existence and size, not the
+hash metadata. But `publish.publisher.upload` raises `ObjectConflict` on an
+existing object without the expected hash, and `verify` raises `ReadbackFailed`.
+Pending-publication reconciliation can therefore orphan an intent. Do not resume
+publishers just because a restored image returns 200.
+
+If a bulk restore already populated the **new, isolated destination** without
+metadata, use the storage owner's metadata-replacement operation only after
+verifying the current bytes and retaining the source copy. Preserve content type
+and all other required metadata, replace `sha256`, then repeat HEAD and full GET.
+This operation is **not rehearsed here**; the safer proven drill pattern is to
+write verified bytes with metadata into an empty destination. Never delete an
+object in production to make the publisher upload it again.
+
+Run `weather reconcile-objects --bucket weather-media` and then
+`weather reconcile-objects --bucket weather-originals` **only against the recovery
+pair**, after metadata verification. A missing bucket, authorization failure or
+bulk missing-object circuit breaker is a stop, not proof of individual loss.
+Increase `--max-missing-ratio` only after verifying the exact genuinely lost set;
+it changes catalog availability. Retain that set and confirm no other rows changed.
+
+### 6. Cut over and prove the result (not rehearsed; do not run in a drill)
+
+Keep all writers stopped while applying the paired host/CA/network change and
+the restored media endpoint binding. Logical bucket names stay `weather-media`
+and `weather-originals`; a differently named storage bucket needs a tested
+mapping, not an assumed environment override. Verify the configured endpoint
+does not still point to the damaged store.
+
+Bring up internal readers first. Check the station/history APIs, a restored day,
+a full and range media GET, search and editorial state. A withdrawn or unavailable
+asset must fail closed, originals must return 404, and the request-time
+600-second privacy guard must still hold. Do not expose the older catalog until
+post-point privacy changes have been reconciled.
+
+Run only the intended migration hook against the replacement if the selected
+application requires it. Resume one receiver, one scheduler, one pipeline per
+camera and intel deliberately; verify fresh telemetry, receipt drain, new
+publication and archiving. Restore collectors and schedules to their recorded
+settings, leaving destructive cleanup stopped until step 3's inventory is settled.
+Re-enable automated sync through its owning Git configuration only when Weather's
+desired state matches the recovered system. Verify the intended revision,
+Synced/Healthy, running bindings and public `/api/healthz`, not just green CI.
+
+**Rollback boundary:** before replacement writes, stop readers and restore the
+recorded old binding only if the old database/media pair is known good. After the
+replacement has accepted writes, neither reverting Git nor flipping a Service
+merges two histories. Fence writers, preserve both pairs, reconcile the divergence
+and recover forward. Keep the damaged objects and source archives; their eventual
+deletion is a separate data-retention decision.
+
+### Rehearsal status
+
+This sequence separates read-only/source checks, isolated restore checks, and
+production-only actions. Historical drill results below prove only their stated
+scope. They do not prove a complete bucket restore or a production cut-over.
+
+- The manual database-copy manifest renders with `scripts/restore-drill.sh plan`.
+  The current template has no archiver and uses only the existing restore reader.
+- The scheduled drills' `policy-ready` probe currently cannot distinguish its own
+  egress rejection from the target's ingress rejection. Repair and re-prove that
+  gate before treating a scheduled run as evidence of startup isolation.
+- The SQL and copy rehearsal results, with times, must be recorded for the run
+  actually performed. No production cut-over, Argo mode change, writer fencing,
+  archive write, complete bucket copy, metadata replacement or subsequent-write
+  reconciliation is proven by rendering a manifest or reading the source code.
+- The host/CA cut-over test is blocked by the hard-coded host described above.
+  No production command in steps 1–6 is claimed as rehearsed merely because its
+  isolated equivalent or a historical drill passed.
 
 ## What can be restored, and from where
 

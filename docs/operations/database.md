@@ -279,6 +279,10 @@ by the custody copy's lag as well.
 
 After a real production recovery, give the recovered cluster a new Barman
 `serverName`. Never point a recovered writer at the source archive prefix.
+For a lost database, media bucket, or both, follow the ordered
+[real-loss recovery sequence](recovery.md#real-loss-recovery-sequence), including
+its current client-binding prerequisite, write-loss accounting and untested
+cut-over boundary. A successful drill alone does not make its copy production-ready.
 
 ## pgvector update
 
