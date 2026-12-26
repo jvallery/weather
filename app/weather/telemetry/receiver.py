@@ -135,21 +135,26 @@ class Receiver:
             MAX_DATAGRAM_BYTES, socket.CMSG_SPACE(12) + socket.CMSG_SPACE(4)
         )
         received_ns = time.time_ns()
-        for level, kind, value in ancillary:
-            if level == socket.SOL_SOCKET and kind == SO_RXQ_OVFL and len(value) >= 4:
-                current = struct.unpack("=I", value[:4])[0]
-                self.counts["kernel_overflow"] += (current - self._kernel_overflow) % (1 << 32)
-                self._kernel_overflow = current
-        self.accept(
-            Datagram(
-                raw,
-                pktinfo_interface(ancillary),
-                source[0],
-                source[1],
-                received_ns,
-                bool(flags & socket.MSG_TRUNC),
+        try:
+            for level, kind, value in ancillary:
+                if level == socket.SOL_SOCKET and kind == SO_RXQ_OVFL and len(value) >= 4:
+                    current = struct.unpack("=I", value[:4])[0]
+                    self.counts["kernel_overflow"] += (current - self._kernel_overflow) % (1 << 32)
+                    self._kernel_overflow = current
+            self.accept(
+                Datagram(
+                    raw,
+                    pktinfo_interface(ancillary),
+                    source[0],
+                    source[1],
+                    received_ns,
+                    bool(flags & socket.MSG_TRUNC),
+                )
             )
-        )
+        except Exception:
+            # One datagram never ends the loop; a socket error above does. The exception may
+            # quote private input, so only the fixed reason is kept.
+            self.counts["rejected_internal_error"] += 1
 
     def run(self, stop: threading.Event, interface_name: str, port: int = PORT) -> None:
         if sys.platform != "linux":
@@ -173,4 +178,3 @@ class Receiver:
     def packet_age(self, family: str, now_ns: int) -> Decimal | None:
         received = self.last_received_ns.get(family)
         return Decimal(now_ns - received) / Decimal(1_000_000_000) if received is not None else None
-

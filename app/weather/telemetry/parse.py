@@ -312,7 +312,8 @@ def decode_envelope(raw: bytes) -> Packet:
         )
     except DuplicateKey:
         return Packet("unknown", "quarantined", None, (), "duplicate_json_key")
-    except ValueError, RecursionError:
+    except ValueError, ArithmeticError, RecursionError:
+        # Decimal raises InvalidOperation, an ArithmeticError, for an exponent beyond its range.
         return Packet("unknown", "quarantined", None, (), "malformed_json")
     if not isinstance(envelope, dict):
         return Packet("unknown", "quarantined", None, (), "invalid_envelope")

@@ -13,7 +13,14 @@ from .drain import Drain
 from .parse import FAMILIES
 from .receiver import Receiver
 
-REJECTIONS = ("wrong_interface", "wrong_source", "wrong_identity", "malformed", "oversized")
+REJECTIONS = (
+    "wrong_interface",
+    "wrong_source",
+    "wrong_identity",
+    "malformed",
+    "oversized",
+    "internal_error",
+)
 
 
 class Metrics:

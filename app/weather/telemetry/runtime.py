@@ -82,9 +82,7 @@ async def run() -> None:
 
 
 def _config() -> ReceiverConfig:
-    return load_config(
-        Path(os.environ.get("TELEMETRY_CONFIG_DIRECTORY", "/etc/weather/telemetry"))
-    )
+    return load_config(Path(os.environ.get("TELEMETRY_CONFIG_DIRECTORY", "/etc/weather/telemetry")))
 
 
 async def run_reproject(since: datetime) -> tuple[int, int, int]:
