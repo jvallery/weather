@@ -48,7 +48,10 @@ export function usePreview(camera: string, clock: () => number = monotonic) {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
+    let polling = false;
     const poll = async () => {
+      if (polling) return;
+      polling = true;
       let delay = 60_000;
       if (document.visibilityState !== "hidden") {
         try {
@@ -66,6 +69,7 @@ export function usePreview(camera: string, clock: () => number = monotonic) {
         }
       }
       setNow(clock());
+      polling = false;
       timer = setTimeout(() => void poll(), delay);
     };
     void poll();

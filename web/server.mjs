@@ -5,20 +5,13 @@ import { clearTimeout, setTimeout } from "node:timers";
 import express from "express";
 import { createRequestHandler } from "@react-router/express";
 import { collectDefaultMetrics, register, Histogram, Gauge, Counter } from "prom-client";
-import { createAdmission } from "./admission.mjs";
-import { securityHeaders } from "./security-headers.mjs";
+import { createAdmission, isHistory, routeName } from "./admission.mjs";
+import { securityHeaders, staticCacheControl } from "./security-headers.mjs";
 
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
 const timings = new Histogram({ name: "weather_web_request_duration_seconds", help: "Web route duration", labelNames: ["route", "status"] });
-function routeName(path) {
-  if (path.startsWith("/assets/") || path.startsWith("/fonts/")) return "assets";
-  if (/^\/day\/\d{4}-\d\d-\d\d\/?$/.test(path)) return "/day/:date/";
-  if (/^\/timelapses\/[^/]+\/[^/]+\/[^/]+\/?$/.test(path)) return "/timelapses/:camera/:date/:segment/";
-  if (/^\/archive\/\d{4}\/\d\d\/?$/.test(path)) return "/archive/:year/:month/";
-  return ["/", "/about/", "/archive/", "/weather/history/", "/weather/almanac/", "/events/", "/search/", "/embed/weather/", "/editor/", "/healthz", "/readyz"].includes(path) ? path : "/other";
-}
 app.use((req, res, next) => {
   const nonce = randomBytes(24).toString("base64");
   req.headers["x-weather-csp-nonce"] = nonce;
@@ -46,11 +39,10 @@ app.use((req, res, next) => {
   if (req.path === "/metrics" || req.path.endsWith(".map")) return res.sendStatus(404);
   next();
 });
-app.use(express.static("build/client", { immutable: true, maxAge: "1y", setHeaders(res) { res.setHeader("Cache-Control", "public, max-age=31536000, immutable"); } }));
+app.use(express.static("build/client", { setHeaders(res, path) { res.setHeader("Cache-Control", staticCacheControl(path)); } }));
 // Station history is the expensive route; it may hold at most 3 of the 4 slots, and one visitor at
 // most 3 (2 for history), so other visitors and the home page keep one (admission.mjs).
 const admit = createAdmission();
-const HISTORY = /^\/weather\/history(?:\/|\/_\.data|\.data)?$/;
 const renderFailures = new Counter({ name: "weather_web_ssr_failures_total", help: "Bounded SSR failures by cause", labelNames: ["reason"] });
 for (const reason of ["overloaded", "client_limit", "deadline", "render_error"]) renderFailures.labels(reason).inc(0);
 const activeRenders = new Gauge({ name: "weather_web_ssr_inflight", help: "Active bounded document/data responses" });
@@ -63,7 +55,7 @@ app.use((req, res, next) => {
   // A hydrated client turns a plain 503 or 429 on its single-fetch .data request into a route error response
   // whose data is this body; "busy" is the marker the root ErrorBoundary renders as the busy state.
   // Cloudflare sets the visitor's address; the TCP peer and X-Forwarded-For are the tunnel's.
-  const slot = admit(req.headers["cf-connecting-ip"], HISTORY.test(req.path));
+  const slot = admit(req.headers["cf-connecting-ip"], isHistory(req.path));
   if (slot.refused) { renderFailures.labels(slot.refused).inc(); res.setHeader("Retry-After", "5"); return res.status(slot.refused === "client_limit" ? 429 : 503).type("text").send(req.path.endsWith(".data") ? "busy" : "Weather is busy. Please retry shortly."); }
   activeRenders.inc();
   let released = false;

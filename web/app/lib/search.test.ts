@@ -98,7 +98,8 @@ test("an invalid draft is written back to the URL exactly as entered", () => {
 test("a seek links only inside both the cited interval and the recording; otherwise no link", () => {
   expect(seekLink(hit(1))).toBe("/timelapses/skycam_east/2026-10-31/daytime/?t=2026-10-31T15%3A00%3A00Z");
   expect(seekLink(hit(3))).toBe("/timelapses/skycam_east/2026-10-31/daytime/?t=2026-10-31T12%3A30%3A00Z");
-  // The fixture's second hit seeks to 18:00Z, outside its cited 16:00–17:00Z window.
+  // A malformed response seeks outside the second hit's cited 16:00–17:00Z window.
+  expect(seekLink({ ...hit(2), seek: { media_seconds: 20, source_at: "2026-10-31T18:00:00Z" } })).toBeNull();
   expect(seekLink(hit(2))).toBeNull();
   expect(seekLink(hit(4))).toBeNull();
   const valid = hit(1);

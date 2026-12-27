@@ -19,10 +19,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     stillsRead(request, new URLSearchParams({ date })),
     keogramsRead(request, new URLSearchParams({ cycle_date: date })),
   ]);
-  return { date, today: localDate(new Date().toISOString()), catalog, events: events?.items || null, stills: stills?.items || null, keograms: keograms?.items || null };
+  return { date, today: localDate(new Date().toISOString()), catalog, events: events?.items || null, moreEvents: Boolean(events?.next_cursor), stills: stills?.items || null, keograms: keograms?.items || null };
 }
 export default function Day() {
-  const { date, today, catalog, events, stills, keograms } = useLoaderData<typeof loader>();
+  const { date, today, catalog, events, moreEvents, stills, keograms } = useLoaderData<typeof loader>();
   const { previous, next } = adjacentDays(date, today);
   return <>
     <PageHead eyebrow={`Solar cycle · ${date}`} title={dayTitle(date)} lede={<>Civil dawn to the next civil dawn. Overnight runs into {dayTitle(dateShift(date, 1), "short")}. <Link to={`/weather/history/?${new URLSearchParams({ from: date, to: date })}`}>Station history for this day</Link></>}>
@@ -50,7 +50,7 @@ export default function Day() {
         return <div className="stills-row" key={camera}><h3>{label}<small>{archived} of {items.length} hours · <Link to={`/stills/?camera=${camera}&date=${date}`}>View the day&apos;s stills</Link></small></h3><HourLinks camera={camera} date={date} stills={items} /></div>;
       })}</div>}
     </section>
-    <EventStrip title={`Weather events · calendar day ${date}`} events={events} />
+    <EventStrip title={`Weather events · calendar day ${date}`} events={events} notice={moreEvents && events && <>Showing the first {events.length} events for this day.</>} />
     <p><Link to={`/events/?day=${date}`}>All events for {date} in the feed →</Link></p>
   </>;
 }

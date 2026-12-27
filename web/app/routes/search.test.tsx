@@ -112,7 +112,9 @@ test("busy and unavailable never retry by themselves; Search again sends one req
 test("result cards: evidence, whole-video measurements, unknown rain and validated seeks", async () => {
   const calls = stubFetch();
   const router = await mount(SEARCH);
-  await answer(calls[0], ok(fixture));
+  const hits = fixture.hits.map((hit, index) => index === 1
+    ? { ...hit, seek: { media_seconds: 20, source_at: "2026-10-31T18:00:00Z" } } : hit);
+  await answer(calls[0], ok({ ...fixture, hits }));
   const cards = [...document.querySelectorAll<HTMLElement>(".search-result")];
   expect(cards.map((card) => card.querySelector("h3")!.textContent)).toEqual(["East sky · Daytime · solar cycle 2026-10-31", "West sky · Daytime · solar cycle 2026-10-31", "Front yard · Overnight · solar cycle 2026-10-31"]);
   const [east, west, front] = cards;

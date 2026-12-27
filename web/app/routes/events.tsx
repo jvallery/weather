@@ -15,7 +15,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const day = url.searchParams.get("day"), camera = url.searchParams.get("camera"), origin = url.searchParams.get("origin"), cursor = url.searchParams.get("cursor");
   if (day) filters.set("day", calendarDate(day));
   if (camera) { if (!cameraSchema.safeParse(camera).success) throw new Response("Invalid camera", { status: 400 }); filters.set("camera", camera); }
-  if (origin) { if (!(origin in ORIGINS)) throw new Response("Invalid origin", { status: 400 }); filters.set("origin", origin); }
+  if (origin) { if (!Object.hasOwn(ORIGINS, origin)) throw new Response("Invalid origin", { status: 400 }); filters.set("origin", origin); }
   const params = new URLSearchParams(filters);
   if (cursor) { if (cursor.length > 3000 || !/^[A-Za-z0-9_.-]+$/.test(cursor)) throw new Response("Invalid page", { status: 400 }); params.set("cursor", cursor); }
   // Newest first, like the Now page; the cursor carries the same order.

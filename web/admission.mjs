@@ -24,3 +24,21 @@ export function createAdmission({ total = 4, history = 3, perClient = 3, history
     } };
   };
 }
+
+// React Router uses .data and /_.data for client navigation.
+function documentPath(path) {
+  if (path === "/_root.data") return "/";
+  return path.toLowerCase().replace(/(?:\/_)?\.data$/, "").replace(/\/+$/, "") + "/";
+}
+export function isHistory(path) {
+  return documentPath(path) === "/weather/history/";
+}
+export function routeName(path) {
+  if (path.startsWith("/assets/") || path.startsWith("/fonts/")) return "assets";
+  if (path === "/healthz" || path === "/readyz") return path;
+  path = documentPath(path);
+  if (/^\/day\/\d{4}-\d\d-\d\d\/?$/.test(path)) return "/day/:date/";
+  if (/^\/timelapses\/[^/]+\/[^/]+\/[^/]+\/?$/.test(path)) return "/timelapses/:camera/:date/:segment/";
+  if (/^\/archive\/\d{4}\/\d\d\/?$/.test(path)) return "/archive/:year/:month/";
+  return ["/", "/about/", "/archive/", "/weather/history/", "/weather/almanac/", "/events/", "/search/", "/embed/weather/", "/editor/", "/stills/"].includes(path) ? path : "/other";
+}

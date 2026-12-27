@@ -101,10 +101,7 @@
       "snippet": "Showers drift west; the gauge reports nothing measurable.",
       "media_revision": 2,
       "poster_asset_id": "3fdab70d-f737-5bd2-84cd-d6154f4bf133",
-      "seek": {
-        "media_seconds": 20.0,
-        "source_at": "2026-10-31T18:00:00Z"
-      },
+      "seek": null,
       "matched_measurements": [
         {
           "metric": "precipitation",

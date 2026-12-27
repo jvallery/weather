@@ -79,3 +79,12 @@ test("consecutive reads of one document share one budget below the server's 15 s
     expect(limits.mock.calls.map(([ms]) => ms)).toEqual([LOADER_BUDGET_MS, LOADER_BUDGET_MS - 5000, 0]);
   } finally { clock.mockRestore(); limits.mockRestore(); }
 });
+
+test.each(["cursor=abc", "origin=toString"])("bad event filter %s yields a client error", async (query) => {
+  const { loader } = await import("../routes/events");
+  const fetch = vi.fn().mockResolvedValue(Response.json({ code: "invalid_cursor" }, { status: 400 }));
+  vi.stubGlobal("fetch", fetch);
+  const request = new Request(`https://weather.example/events/?${query}`);
+  await expect(loader({ request } as Parameters<typeof loader>[0])).rejects.toMatchObject({ status: 400 });
+  expect(fetch).toHaveBeenCalledTimes(query.startsWith("origin") ? 0 : 1);
+});

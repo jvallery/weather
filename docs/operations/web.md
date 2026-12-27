@@ -167,6 +167,18 @@ Metrics `weather_web_api_requests_total{route,result}`, `weather_web_api_infligh
 station identity or upstream address is logged. `weather_web_request_duration_seconds` covers HTTP
 status and asset 404s. Monitoring-stack owns scraping and alert/probe policy.
 
+Document and client navigation requests share a route label, including `/stills/`. History
+requests count against the same limit regardless of capitalization. Invalid calendar dates and
+expired event cursors return 400. Check the filters or restart pagination. A partial event list
+links to the day's feed. If a month is incomplete, narrow the filters or open an individual day.
+
+After an editor conflict, reloading with the draft keeps locally edited fields and merges tags
+by name. Review the form before saving again. When both editors change the same field or tag,
+the local change wins on save. No save is retried automatically.
+
+Check `Cache-Control` on `/robots.txt` (five minutes) and a fingerprinted script under
+`/assets/` (one year, immutable). Page responses remain uncached.
+
 The web Dockerfile pins the commissioned predecessor and retains its hashed assets. A build emits
 `.weather-assets.json` with only that build's own path, size and SHA-256 identities before copying
 one predecessor. Subsequent builds read that inventory, verify every predecessor byte and reject

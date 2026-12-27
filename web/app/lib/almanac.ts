@@ -84,8 +84,9 @@ export function percent(fraction: number): string {
   return `${(fraction * 100).toFixed(fraction > 0 && fraction < 0.001 ? 2 : 1)}%`;
 }
 export function hours(seconds: number): string {
-  const whole = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
+  const total = Math.round(seconds / 60);
+  const whole = Math.floor(total / 60);
+  const minutes = total % 60;
   return minutes ? `${whole} h ${minutes} min` : `${whole} h`;
 }
 const REASON_TEXT: Record<string, string> = {

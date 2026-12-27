@@ -117,3 +117,10 @@ test("one-second source-age renders do not postpone the jittered 15-second refre
   await advance(17_000);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test("embed ages readings on server time when the device is ten minutes fast", async () => {
+  vi.setSystemTime(Date.now() + 600_000);
+  render(<QueryClientProvider client={client}><EmbedWeatherCard initial={current} renderedAt={Date.parse(current.generated_at)} /></QueryClientProvider>);
+  await advance(1000);
+  expect(screen.getAllByText("6 s old").length).toBeGreaterThan(0);
+});

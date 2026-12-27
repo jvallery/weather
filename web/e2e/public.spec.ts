@@ -265,12 +265,22 @@ test("About is complete without JavaScript", async ({ browser }) => {
   for (const topic of [/Tempest/, /east sky/, /west sky/, /front yard/, /Measured values/, /Derived values/, /AI descriptions/, /Human-edited/, /6°/, /7,200/, /not measurements/, /private notes/, /at least 10 minutes/, /no forecast/, /person identification/]) await expect(page.getByText(topic).first()).toBeVisible();
   await context.close();
 });
+test("impossible dates return a client error and robots can change between releases", async ({ request }) => {
+  for (const date of ["2026-13-01", "2026-02-30"]) {
+    const response = await request.get(`/weather/history?from=${date}&to=${date}`);
+    expect(response.status()).toBe(400);
+    expect(await response.text()).toContain("Check the requested dates or filters");
+  }
+  expect((await request.get("/robots.txt")).headers()["cache-control"]).toBe("public, max-age=300");
+});
+
 test("public client assets contain no private upstream or source maps", async ({ page, request }) => {
   await page.goto("/");
   const urls = await page.evaluate(() => [...new Set([...performance.getEntriesByType("resource").map((entry) => entry.name)])].filter((url) => new URL(url).pathname.startsWith("/assets/") && /\.(js|css)$/.test(new URL(url).pathname)));
   expect(urls.length).toBeGreaterThan(0);
   for (const url of urls) {
     const response = await request.get(url); expect(response.ok()).toBe(true);
+    expect(response.headers()["cache-control"]).toContain("max-age=31536000, immutable");
     expect(await response.text()).not.toMatch(/http:\/\/(?:api(?::8000)?|localhost:4\d\d4)|API_ORIGIN|sourceMappingURL=/);
     expect((await request.get(`${url}.map`)).status()).toBe(404);
   }
