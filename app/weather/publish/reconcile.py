@@ -46,7 +46,14 @@ async def reconcile(
     multipart_older_than: timedelta = MULTIPART_STALE,
     limit: int = BATCH,
 ) -> dict[str, int]:
-    counts = {"committed": 0, "orphaned": 0, "sidecars_restored": 0, "multipart_aborted": 0}
+    counts = {
+        "committed": 0, "orphaned": 0, "sidecars_restored": 0, "multipart_aborted": 0, "errors": 0
+    }
+
+    def failed(stage: str) -> None:
+        counts["errors"] += 1
+        metrics.RECONCILE_ERRORS.labels(stage).inc()
+
     async with engine.connect() as connection:
         intents = await catalog.pending_intents(connection, older_than=older_than, limit=limit)
     for staged in intents:
@@ -83,6 +90,7 @@ async def reconcile(
             counts["orphaned"] += await _orphan(engine, staged.intent_id, error.reason)
         except StoreError, KeyError:
             # The store is unreachable or its bucket is not configured here: decide nothing.
+            failed("intent")
             continue
     media = stores.get("weather-media")
     after = None
@@ -104,6 +112,7 @@ async def reconcile(
             )
             data = bytes(row.sidecar)
             if hashlib.sha256(data).hexdigest() != item.sha256:
+                failed("sidecar")
                 continue
             try:
                 if await media.head(item.key) is not None:
@@ -117,6 +126,7 @@ async def reconcile(
                 )
                 await verify(media, item)
             except StoreError, ReadbackFailed:
+                failed("sidecar")
                 continue
             counts["sidecars_restored"] += 1
             metrics.RECONCILED.labels("sidecar_restored").inc()
@@ -125,10 +135,13 @@ async def reconcile(
         try:
             uploads = await store.list_multipart()
         except StoreError:
+            failed("multipart_list")
             continue
         for upload in uploads:
             if upload.initiated < cutoff:
-                await store.abort_multipart(upload.key, upload.upload_id)
+                if not await store.abort_multipart(upload.key, upload.upload_id):
+                    failed("multipart_abort")
+                    continue
                 counts["multipart_aborted"] += 1
                 metrics.RECONCILED.labels("multipart_aborted").inc()
     async with engine.connect() as connection:

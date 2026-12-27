@@ -426,10 +426,46 @@ pipeline pod. It is idempotent and prints counts:
   missing from `weather-media` is re-uploaded from its inline catalog copy and
   read back. Every current sidecar is checked, in keyset pages.
 - `multipart_aborted`: incomplete multipart uploads older than 6 hours are
-  aborted in both buckets.
+  aborted in both buckets. Counted only after an acknowledged 200/204 response or
+  404 (already absent). A timeout or rejected abort is never counted as success.
+- `errors`: failed intent readbacks, sidecar repairs (including a corrupt inline copy),
+  multipart listings or aborts. Each isolated failure increments
+  `weather_publish_reconcile_errors_total{stage}` with the fixed stage `intent`,
+  `sidecar`, `multipart_list` or `multipart_abort`; independent items and buckets continue.
 
-If Garage is unreachable, the reconciler decides nothing and retries on the
-next run.
+If Garage is unreachable, the reconciler decides nothing for the affected item and
+retries on the next run. An abort retry names the same upload ID and cannot delete a
+completed object or another upload. Publisher cleanup uses the same best-effort abort;
+its failure does not replace the original upload exception or cancellation. Expected
+orphan outcomes, such as an expired intent, are not operational errors.
+
+### Maintenance results and deadlines
+
+`weather media reconcile` and `weather media gc` print their complete JSON counts to
+stdout, including partial successes, then exit **2** when `errors` is nonzero, with a
+short explanation on stderr. Clean results and successful dry runs exit **0**; a GC or
+purge safety refusal still exits **3**. Store/database failures that abort the command
+can exit without a result; missing JSON is not a successful empty pass.
+
+A runner must retain the counts even on failure, propagate nonzero exit status (also
+through logging pipelines), and mark a pass failed when a directly called function
+returns nonzero `errors`. Only a complete error-free pass updates last-success time.
+Metrics here live in the calling process; a future scheduled runner must expose or
+persist them, rather than expect the short-lived CLI to be scraped after exit.
+
+Give each pass an outer deadline and record timeout/cancellation as failure, not success
+or zero candidates. Object-store calls have a 10-second connect and 60-second operation
+timeout; these are per network operation, not a whole-pass bound. Choose the runner's
+bound to fit its batch and cadence, leaving time to reconcile intents between their
+10-minute grace and the shortest 20-minute publication deadline. Cancellation propagates;
+do not extend intent deadlines or shorten grace to hide a backlog.
+
+Later passes may retry stale multipart aborts. An uncertain **object DELETE** is different:
+its durable fence survives timeout/cancellation and must never be cleared or retried to
+infer completion. Check `weather_object_delete_unresolved` as well as each pass's errors;
+a later pass can report zero new errors while an earlier delete remains quarantined.
+See [unresolved object deletion](#unresolved-object-deletion). Scheduling, expiry and
+destructive GC remain disabled pending their separate enablement work.
 
 ## Hourly originals and comparison stills
 
@@ -902,6 +938,8 @@ kept roles and duplicate retries. A busy key or an unresolved delete raises
 `DeleteBlocked` (`object_delete_blocked`) promptly; publication does not wait for the HTTP
 request. A failed store delete increments `errors` and `weather_gc_errors_total{bucket}`;
 other keys continue, but that key remains quarantined and is never automatically retried.
+The CLI prints these partial counts before exiting 2; see
+[maintenance results and deadlines](#maintenance-results-and-deadlines).
 Only the original sender's successful DELETE response allows a final transaction to append
 `gc_deleted` and mark the exact attempt complete atomically. A crash after DELETE but before
 that transaction leaves a truthful unresolved attempt, not a fabricated success. No publisher

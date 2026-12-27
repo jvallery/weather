@@ -201,7 +201,11 @@ def test_keys_come_from_local_hashes_and_conflicts_are_never_overwritten() -> No
     asyncio.run(check())
 
 
-def test_failed_multipart_upload_is_aborted(tmp_path: Path) -> None:
+@pytest.mark.parametrize("abort_status", [204, 503, "timeout"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_failed_multipart_upload_is_aborted(
+    tmp_path: Path, abort_status: int | str, cancel: bool,
+) -> None:
     calls: list[tuple[str, str]] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -217,9 +221,14 @@ def test_failed_multipart_upload_is_aborted(tmp_path: Path) -> None:
         if request.method == "PUT" and query.startswith("partNumber=1&"):
             return httpx2.Response(200, headers={"etag": '"e1"'})
         if request.method == "PUT":
+            if cancel:
+                raise asyncio.CancelledError("publisher cancelled")
             return httpx2.Response(500)
         if request.method == "DELETE":
-            return httpx2.Response(204)
+            if abort_status == "timeout":
+                raise httpx2.ReadTimeout("abort timeout", request=request)
+            assert isinstance(abort_status, int)
+            return httpx2.Response(abort_status)
         raise AssertionError(request.method)
 
     async def check() -> None:
@@ -234,7 +243,7 @@ def test_failed_multipart_upload_is_aborted(tmp_path: Path) -> None:
             part_size=5 * 1024 * 1024,
             multipart_threshold=6 * 1024 * 1024,
         )
-        with pytest.raises(StoreError) as failure:
+        with pytest.raises(asyncio.CancelledError if cancel else StoreError) as failure:
             await store.put(
                 "video/" + "a" * 64 + ".mp4",
                 sha256="a" * 64,
@@ -242,9 +251,32 @@ def test_failed_multipart_upload_is_aborted(tmp_path: Path) -> None:
                 content_type="video/mp4",
                 path=path,
             )
-        assert str(failure.value) == "Object store multipart part failed (500)"
+        assert str(failure.value) == (
+            "publisher cancelled" if cancel else "Object store multipart part failed (500)"
+        )
         assert calls[-1] == ("DELETE", "uploadId=u1")
         await store.aclose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("status", [200, 204, 404, 403, 503])
+def test_multipart_abort_reports_acknowledged_result(status: int) -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "DELETE" and request.url.params["uploadId"] == "u1"
+        return httpx2.Response(status)
+
+    async def check() -> None:
+        store = ObjectStore(
+            endpoint="http://store.invalid", bucket="weather-media",
+            access_key="test", secret_key="test",
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+        )
+        try:
+            result = await store.abort_multipart("video/test.mp4", "u1")
+            assert result is (status in {200, 204, 404})
+        finally:
+            await store.aclose()
 
     asyncio.run(check())
 
@@ -291,7 +323,8 @@ def test_multipart_never_completes_bytes_that_differ_from_the_key(tmp_path: Path
     asyncio.run(check())
 
 
-def test_multipart_completion_is_conditional(tmp_path: Path) -> None:
+@pytest.mark.parametrize("abort_status", [204, 503])
+def test_multipart_completion_is_conditional(tmp_path: Path, abort_status: int) -> None:
     calls: list[tuple[str, str, str | None]] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
@@ -303,7 +336,7 @@ def test_multipart_completion_is_conditional(tmp_path: Path) -> None:
             return httpx2.Response(200, headers={"etag": '"e"'})
         if request.method == "POST":
             return httpx2.Response(412)
-        return httpx2.Response(204)
+        return httpx2.Response(abort_status)
 
     async def check() -> None:
         path = tmp_path / "exists.mp4"

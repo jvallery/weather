@@ -390,6 +390,7 @@ def test_publish_crash_points(tmp_path: Path) -> None:
                 "orphaned": 0,
                 "sidecars_restored": 0,
                 "multipart_aborted": 0,
+                "errors": 0,
             }
             async with db.begin() as connection:
                 assert await counts(connection) == {
@@ -541,12 +542,16 @@ def test_reconcile_defaults_recover_valid_intents_before_the_caller_deadline(
     asyncio.run(check())
 
 
-def test_reconcile_aborts_only_abandoned_multipart_uploads(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("failure", [None, "timeout", 503])
+def test_reconcile_aborts_only_abandoned_multipart_uploads(
+    monkeypatch: pytest.MonkeyPatch, failure: str | int | None,
+) -> None:
     async def check() -> None:
         db, buckets = engine("weather_worker"), stores()
         media_store = buckets["weather-media"]
         real_list = media_store.list_multipart
-        keys = [f"video/{secrets.token_hex(32)}.mp4" for _ in range(2)]
+        real_send = media_store._send
+        keys = [f"video/{secrets.token_hex(32)}.mp4" for _ in range(3)]
         try:
             for key in keys:
                 await media_store._send(
@@ -559,16 +564,35 @@ def test_reconcile_aborts_only_abandoned_multipart_uploads(monkeypatch: pytest.M
                 # Garage supplies the real listing/IDs; only its clock is aged for the test.
                 return [
                     dataclasses.replace(u, initiated=datetime.now(UTC) - timedelta(hours=7))
-                    if u.key == keys[0] else u
+                    if u.key in keys[:2] else u
                     for u in await real_list()
                 ]
 
             monkeypatch.setattr(media_store, "list_multipart", aged_uploads)
-            assert (await reconcile(db, buckets))["multipart_aborted"] == 1
+            async def fail_abort(
+                operation: str, method: str, key: str | None, **kwargs: Any,
+            ) -> Any:
+                if operation == "multipart abort" and key == keys[0] and failure is not None:
+                    raise StoreError(operation, 503 if failure == 503 else None)
+                return await real_send(operation, method, key, **kwargs)
+
+            monkeypatch.setattr(media_store, "_send", fail_abort)
+            result = await reconcile(db, buckets)
+            assert result["multipart_aborted"] == (2 if failure is None else 1)
+            assert result["errors"] == (0 if failure is None else 1)
             remaining = {u.key for u in await real_list()}
-            assert keys[0] not in remaining and keys[1] in remaining
+            assert (keys[0] in remaining) == (failure is not None)
+            assert keys[1] not in remaining and keys[2] in remaining
+            # A fresh pass retries the failed upload by ID, using the real store.
+            monkeypatch.setattr(media_store, "_send", real_send)
+            result = await reconcile(db, buckets)
+            assert result["multipart_aborted"] == (0 if failure is None else 1)
+            assert result["errors"] == 0
+            assert {u.key for u in await real_list()} & set(keys) == {keys[2]}
+            assert await media_store.abort_multipart(keys[0], found[keys[0]].upload_id)
             assert (await reconcile(db, buckets))["multipart_aborted"] == 0
         finally:
+            monkeypatch.setattr(media_store, "_send", real_send)
             for upload in await real_list():
                 if upload.key in keys:
                     await media_store.abort_multipart(upload.key, upload.upload_id)
