@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from weather.timemodel import HourSlot, hour_slots
 
+from .failures import ReadFailures
 from .models import Problem
 from .registry import PublicError, unavailable
 
@@ -154,8 +155,9 @@ class Source(Protocol):
 class DatabaseSource:
     """Reads only `public_api.stills` and `public_api.assets` with the API role."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, *, failures: ReadFailures | None = None) -> None:
         self._engine = engine
+        self._failures = failures if failures is not None else ReadFailures()
 
     async def stills(self, query: StillQuery) -> list[dict[str, Any]]:
         clauses = ["local_date BETWEEN :first AND :last"]
@@ -177,7 +179,8 @@ class DatabaseSource:
         try:
             async with self._engine.connect() as connection:
                 return [dict(row._mapping) for row in await connection.execute(text(sql), params)]
-        except Exception:
+        except Exception as error:
+            self._failures.record("stills", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
     async def assets(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
@@ -193,7 +196,8 @@ class DatabaseSource:
                     {"ids": ids},
                 )
                 return {row.id: dict(row._mapping) for row in rows}
-        except Exception:
+        except Exception as error:
+            self._failures.record("stills", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
 

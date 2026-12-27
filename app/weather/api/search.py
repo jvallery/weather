@@ -32,6 +32,7 @@ from weather.products.public_segments import search_row
 from weather.search.cortex import Embedder, EmbeddingUnavailable, vector_text
 from weather.timemodel import PublicSchedule
 
+from .failures import ReadFailures
 from .models import (
     Coverage,
     DegradedReason,
@@ -163,7 +164,7 @@ class SearchSession:
     async def _rows(self, sql: str, parameters: Mapping[str, Any]) -> list[Row]:
         remaining = int((self._deadline - time.monotonic()) * 1000)
         if remaining <= 0:
-            raise SourceUnavailable()
+            raise TimeoutError()
         limit = min(STATEMENT_MS, remaining)
         await self._connection.execute(text(f"SET LOCAL statement_timeout = {limit}"))
         result = await self._connection.execute(text(sql), dict(parameters))
@@ -219,8 +220,12 @@ class SearchSession:
 
 
 class SearchReader:
-    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+    def __init__(
+        self, engine: AsyncEngine, schedule: PublicSchedule | None = None,
+        *, failures: ReadFailures | None = None,
+    ) -> None:
         self._engine, self._schedule = engine, schedule
+        self._failures = failures if failures is not None else ReadFailures()
 
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[SearchSession]:
@@ -243,8 +248,9 @@ class SearchReader:
                     raise
         except (PublicError, SourceUnavailable):
             raise
-        except Exception:
+        except Exception as error:
             # Never retain or log driver errors, SQL or parameters.
+            self._failures.record("search", error)
             raise SourceUnavailable() from None
 
 
@@ -591,4 +597,3 @@ class SearchService:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
-

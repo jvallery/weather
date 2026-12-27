@@ -34,6 +34,7 @@ from weather.products.public_segments import analysis_row, sidecar_bytes, video_
 from weather.timemodel import PublicSchedule, Segment
 
 from .cursors import invalid_cursor, seal, unseal
+from .failures import ReadFailures
 from .models import Problem
 from .registry import PublicError, unavailable
 
@@ -263,7 +264,7 @@ def parse_query(params: dict[str, str]) -> tuple[CatalogQuery, str | None]:
         first = last = _date(params["cycle_date"], "cycle_date")
     elif "month" in params:
         match = MONTH.fullmatch(params["month"])
-        if not match:
+        if not match or int(match[1]) == 0:
             raise invalid("invalid_request", "Invalid month; use YYYY-MM.")
         year, month = int(match[1]), int(match[2])
         first = date(year, month, 1)
@@ -308,8 +309,12 @@ class DatabaseSource:
     """Reads only `public_api.videos` and `public_api.assets` with the API role. With a
     schedule, rows carry the public segments' boundaries."""
 
-    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+    def __init__(
+        self, engine: AsyncEngine, schedule: PublicSchedule | None = None,
+        *, failures: ReadFailures | None = None,
+    ) -> None:
         self._engine, self._schedule = engine, schedule
+        self._failures = failures if failures is not None else ReadFailures()
 
     async def videos(
         self, query: CatalogQuery, after: Position | None, video_id: UUID | None
@@ -343,7 +348,8 @@ class DatabaseSource:
         try:
             async with self._engine.connect() as connection:
                 rows = [dict(row._mapping) for row in await connection.execute(text(sql), params)]
-        except Exception:
+        except Exception as error:
+            self._failures.record("timelapses", error)
             raise CatalogUnavailable("Catalog unavailable") from None
         schedule = self._schedule
         return rows if schedule is None else [video_row(schedule, row) for row in rows]
@@ -361,7 +367,8 @@ class DatabaseSource:
                     {"ids": ids},
                 )
                 return {row.id: dict(row._mapping) for row in rows}
-        except Exception:
+        except Exception as error:
+            self._failures.record("timelapses", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
     async def analyses(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
@@ -377,7 +384,8 @@ class DatabaseSource:
                     {"ids": ids},
                 )
                 return {row.video_id: dict(row._mapping) for row in rows}
-        except Exception:
+        except Exception as error:
+            self._failures.record("timelapses", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
     async def editorials(self, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
@@ -387,7 +395,8 @@ class DatabaseSource:
             async with self._engine.connect() as connection:
                 rows = await connection.execute(text(EDITORIAL_SQL), {"ids": ids})
                 return {row.video_id: dict(row._mapping) for row in rows}
-        except Exception:
+        except Exception as error:
+            self._failures.record("timelapses", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
 

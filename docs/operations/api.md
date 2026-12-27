@@ -44,10 +44,41 @@ Port 9000 `/metrics`:
 |---|---|
 | `weather_current_conditions_age_seconds` | Now minus the newest valid `obs_st` source time. Absent until an `obs_st` row exists. |
 | `weather_metric_source_age_seconds{metric}` | Source age of each current metric that has a value. |
-| `weather_api_request_duration_seconds{route,status}` | Latency per public route. |
+| `weather_api_request_duration_seconds{route,status}` | Latency and request count per public route, including raised errors as status `500`. Detail routes use `timelapse` and `event`, never IDs. |
 | `weather_api_history_refusals_total{reason}` | History reads answered 429: `client_limit`, `queue_full` or `wait` (no slot within 6 s). |
 | `weather_api_current_cache_total{result}` | Current responses served `live`, `cached` (DB down) or `unavailable` (503). |
 | `weather_api_db_errors_total{operation}` | Failed or timed-out reads per operation. |
+| `weather_api_read_failures_total{reader,reason}` | Every failed database read, including background and catalog reads. Readers: `weather`, `search`, `timelapses`, `stills`, `keograms`. Reasons: `timeout`, `pool`, `connection`, `other`. All combinations start at zero. |
+
+### Read failure diagnostics
+
+The API configures JSON logging with `component="api"` at process start. A failed read emits
+`event="api_read_failed"` with the same bounded `reader` and `reason` as the new counter.
+Each process logs at most one line per reason per 60 seconds across all its readers; every
+failure still increments the counter. The line contains no exception text, SQL, bind parameters,
+addresses, request paths or IDs. The first reader to fail in an interval is the one in the line;
+use the counter to see all affected readers. The existing operation and search counters retain
+their meanings; they overlap with read failures and must not be added to this counter.
+
+- `timeout`: the read deadline, statement cancellation or lock timeout. Check query duration and
+  narrow expensive history windows.
+- `pool`: connection checkout timed out or the database refused additional connections. Check
+  concurrency and pool pressure before increasing any limits.
+- `connection`: transport failure, an invalidated connection, or database shutdown/recovery.
+  Check database readiness and connectivity.
+- `other`: another read failure. Check migration state and correlate with database diagnostics;
+  the API deliberately does not emit driver details.
+
+Use `weather_api_request_duration_seconds_count{status=~"5.."}` grouped by `route` for HTTP
+failures. `health`, `ready` and `unmatched` are bounded labels for probes and unmatched paths.
+A raised exception is observed once and re-raised; a cancelled request is not invented as a 500.
+Media streams retain their separate media-origin metrics.
+
+For validation after a release, `GET /api/v1/timelapses?month=0000-01` must return 400 with
+`code="invalid_request"`. Year zero is also rejected for `cycle_date`, `from` and `to`.
+Confirm the new zero-valued series on port 9000 and `api_starting` JSON in the API logs.
+Do not induce a production database failure just to obtain a diagnostic line; unit tests verify
+classification, redaction, rate limiting and exactly-once counting.
 
 ## Checks
 

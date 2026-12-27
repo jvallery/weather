@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from weather.products.public_segments import keogram_row, sidecar_bytes
 from weather.timemodel import PublicSchedule
 
+from .failures import ReadFailures
 from .models import Problem
 from .registry import PublicError, unavailable
 from .timelapses import CAMERAS, SEGMENTS, Asset, CatalogUnavailable, Interval, _asset
@@ -110,8 +111,12 @@ class DatabaseSource:
     """Reads only `public_api.keograms` and `public_api.assets` with the API role. With a
     schedule, rows carry the public segments' boundaries."""
 
-    def __init__(self, engine: AsyncEngine, schedule: PublicSchedule | None = None) -> None:
+    def __init__(
+        self, engine: AsyncEngine, schedule: PublicSchedule | None = None,
+        *, failures: ReadFailures | None = None,
+    ) -> None:
         self._engine, self._schedule = engine, schedule
+        self._failures = failures if failures is not None else ReadFailures()
 
     async def keograms(
         self, cycle_date: date, camera: str | None, segment: str | None
@@ -128,7 +133,8 @@ class DatabaseSource:
         try:
             async with self._engine.connect() as connection:
                 rows = [dict(row._mapping) for row in await connection.execute(text(sql), params)]
-        except Exception:
+        except Exception as error:
+            self._failures.record("keograms", error)
             raise CatalogUnavailable("Catalog unavailable") from None
         schedule = self._schedule
         return rows if schedule is None else [keogram_row(schedule, row) for row in rows]
@@ -146,7 +152,8 @@ class DatabaseSource:
                     {"ids": ids},
                 )
                 return {row.id: dict(row._mapping) for row in rows}
-        except Exception:
+        except Exception as error:
+            self._failures.record("keograms", error)
             raise CatalogUnavailable("Catalog unavailable") from None
 
 
