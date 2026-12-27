@@ -17,6 +17,15 @@ Checks that do not need each other run side by side (`scripts/side_by_side.py`):
 piece when it ends, all run to their end, and the last lines name those that failed. In CI, one that hangs is
 stopped before its job runs out of time.
 
+The `unit` mode runs the web unit tests first, with a three-minute command bound,
+then the three Python workers and the asset-retention tests with a twenty-minute
+bound. This keeps the DOM and route tests' wall-clock deadlines from competing
+with the CPU-heavy Python tests. Both phases run even when the first fails, and
+either phase or the combined coverage check can fail the job. Test timeouts and
+the history request replay snapshot are unchanged. When investigating timing,
+compare the same tests with and without bounded CPU contention; a successful
+retry alone does not identify the cause.
+
 The Python production requirements are generated from the lock with
 `uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > requirements.lock`.
 After changing locks, review upstream metadata and run

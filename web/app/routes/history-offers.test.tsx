@@ -16,11 +16,7 @@ async function visit(query: string, metrics: unknown = registry) {
     return new Response(JSON.stringify({ generated_at: "2026-11-05T18:30:00Z", start: "2026-11-04T18:30:00Z", end: "2026-11-05T18:30:00Z", resolution: "300", items: [] }));
   }));
   const router = createMemoryRouter([{ path: "/weather/history/", loader, Component: HistoryPage }], { initialEntries: [`/weather/history/?${query}`] });
-  if (!router.state.initialized) await new Promise<void>((resolve) => {
-    const unsubscribe = router.subscribe((state) => {
-      if (state.initialized) { unsubscribe(); resolve(); }
-    });
-  });
+  await vi.waitFor(() => expect(router.state.initialized).toBe(true), { interval: 1 });
   expect(router.state.errors).toBeNull();
   const markup = renderToStaticMarkup(<RouterProvider router={router} />).replaceAll("&amp;", "&");
   router.dispose();

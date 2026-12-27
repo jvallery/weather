@@ -46,6 +46,13 @@ while (( $# )); do
     unit)
       run_checks 12
       fetch gitleaks
+      # The DOM/route tests have wall-clock deadlines. Do not make them compete
+      # with three CPU-heavy pytest processes. Both waves still run on failure;
+      # their combined bounds leave setup time within the 25-minute CI job.
+      # scripts/web-browser.sh says what the option for Node does.
+      result=0
+      checks=('cd web && NODE_OPTIONS=--max-semi-space-size=1 pnpm test')
+      run_checks 3 || result=$?
       # Several processes share the files that take the longest (--queue), and one runs all others.
       # Each writes the coverage of its tests; the limit is for all of them together.
       shared="$(mktemp -d)"
@@ -56,9 +63,7 @@ while (( $# )); do
       for number in 1 2; do
         checks+=("COVERAGE_FILE=$shared/unit.$number $pytest --queue $shared/queue ${slow[*]}")
       done
-      # scripts/web-browser.sh says what the option for Node does.
-      checks+=('node --test scripts/retain-web-assets.test.mjs' 'cd web && NODE_OPTIONS=--max-semi-space-size=1 pnpm test')
-      result=0
+      checks+=('node --test scripts/retain-web-assets.test.mjs')
       run_checks 20 || result=$?
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage combine --quiet
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage report --show-missing --fail-under=95 || result=$?

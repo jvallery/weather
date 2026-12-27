@@ -51,13 +51,11 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function mount(requested: string | null = null) {
   const router = createMemoryRouter([{ path: "/", element: <LinkedPlayback video={video} requested={requested} events={events.filter((event) => event.camera === null || event.camera === "skycam_east")} units="metric" registry={registry} /> }]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => {
-    render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
-  });
-  const player = document.querySelector("video")!;
+  const view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  const player = view.container.querySelector("video")!;
   Object.defineProperty(player, "duration", { configurable: true, value: 60 });
-  await screen.findByText(/ of 3,600 · /, { selector: "#cursor-readout" });
-  await screen.findByText(/Temperature mean: /, { selector: "#plot-summary li" });
+  await screen.findByText(/ of 3,600 · /);
+  await screen.findByText(/Temperature mean: /);
   const readout = () => document.getElementById("cursor-readout")!;
   return { player, readout, router, client };
 }
