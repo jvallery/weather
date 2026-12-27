@@ -418,7 +418,12 @@ class ObjectStore:
         return response.status_code == 200
 
     async def delete(self, key: str) -> None:
-        """Remove one object (#19 GC and hard purge only). An absent key is a no-op."""
+        """Send exactly one DELETE; return only on an acknowledged terminal response.
+
+        Callers must first commit a durable publication fence. Any exception (including
+        cancellation) leaves completion unknown: a timeout does not cancel server work.
+        Never retry an uncertain request to infer completion of the original request.
+        """
         await self._send("delete", "DELETE", key, ok={200, 204, 404})
 
     async def abort_multipart(self, key: str, upload_id: str) -> None:

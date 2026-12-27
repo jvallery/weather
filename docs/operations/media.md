@@ -895,21 +895,20 @@ weather media gc --bucket weather-media [--dry-run]
 GC deletes only bytes no restorable catalog state references: keys of `orphan` upload intents
 resolved more than `WEATHER_GC_GRACE_DAYS` (90) ago, and `expired` assets tombstoned more than
 grace ago. It keeps a key any `media_asset` row, pending or committed intent, or orphan still
-inside grace names. Each deletion is fenced by a per-object-key transaction lock that the
-publisher also takes when it registers an intent and when it commits: in one transaction,
-under that lock, GC re-checks eligibility, deletes the object, then commits `gc_deleted`.
-A failed store delete rolls back, increments `errors` and `weather_gc_errors_total{bucket}`,
-and leaves the key eligible for the next run; the other keys continue. A crash between delete
-and commit also leaves the key eligible: deleting an already absent object is harmless, and
-the retry commits one true audit row while the key remains unreferenced. No committed
-success can suppress that retry. If a publisher intervenes before recovery, GC keeps its
-key instead; the earlier deletion can then have no audit row.
+inside grace names. Under a per-object-key transaction lock, GC re-checks eligibility and
+commits an unresolved `weather.object_delete` attempt **before** sending one DELETE. The
+publisher checks this durable fence at intent registration and at the commit gate, including
+kept roles and duplicate retries. A busy key or an unresolved delete raises
+`DeleteBlocked` (`object_delete_blocked`) promptly; publication does not wait for the HTTP
+request. A failed store delete increments `errors` and `weather_gc_errors_total{bucket}`;
+other keys continue, but that key remains quarantined and is never automatically retried.
+Only the original sender's successful DELETE response allows a final transaction to append
+`gc_deleted` and mark the exact attempt complete atomically. A crash after DELETE but before
+that transaction leaves a truthful unresolved attempt, not a fabricated success. No publisher
+can intervene before the success audit commits and the fence is released.
 A key referenced again after the initial scan is kept and gets `gc_kept` (reported under the
 legacy count name `kept_after_audit`), without a false `gc_deleted` row.
-The database lock does not fence a server-side DELETE that outlives a client timeout or
-process crash. Destructive GC remains disabled pending durable uncertain-delete fencing;
-never treat a transport timeout as proof that the object-store operation has stopped.
-An upload registered after the delete sees the key gone and re-uploads,
+An upload registered after acknowledged deletion sees the key gone and re-uploads,
 so byte-identical content may be published again (the asset revives after readback) and is a
 GC candidate again from its next tombstone; purged bytes never revive. It **refuses** (exit 3)
 unless
@@ -920,20 +919,64 @@ With `WEATHER_GC_ENABLED` false (the default) it only counts candidates. The sch
 for `weather-media` only once it is enabled and given a key; metrics `weather_gc_candidates`,
 `weather_gc_deletions_total`, `weather_gc_errors_total{bucket}`, `weather_gc_refusals_total{reason}`.
 
+### Unresolved object deletion
+
+Migration `0024_object_delete` adds the durable attempt history. `started_at` means the
+decision committed, not that a request was certainly sent; `completed_at` means the original
+successful response and its success audit were committed. An uncertain decision-commit
+response sends no request. An uncertain completion-commit response never resends DELETE.
+Timeouts, cancellation, lost connections, process loss and database failures all leave the
+key fenced if completion has not committed. Restarting the scheduler preserves that fence.
+
+`weather_object_delete_unresolved{bucket}` is refreshed from the database on every guarded
+GC pass, including dry runs; it includes purge attempts. It counts in-flight as well as
+stranded attempts. A persistent nonzero value warrants investigation.
+`weather_publish_delete_blocked_total` counts publication refusals (including short lock
+contention). Inspect durable state without touching media:
+
+```sql
+SELECT id,bucket,object_key,action,reason,actor,started_at
+FROM weather.object_delete WHERE completed_at IS NULL ORDER BY started_at;
+```
+
+Do not clear a fence because time passed, the client exited, HEAD says absent, or another
+DELETE succeeded. None proves that the original server-side request cannot finish later.
+The normal completion proof is the terminal successful response to that **same** request.
+After it is lost, this release provides no automatic or operator force-clear command: keep
+the key quarantined. Establishing recovery requires proof that the original sender cannot
+send later and all relevant proxy/store work has completed or been drained, then a separately
+reviewed recovery that preserves the uncertain attempt history and verifies the bytes.
+Never backfill a deletion-success event from current absence alone. Other keys continue to
+publish, but byte-identical content using the unresolved key is refused until recovery.
+
+During rollout or rollback, keep destructive GC disabled and run no purge. Every publisher,
+repair process and one-off CLI must use the fenced version before deletion can be enabled;
+older images ignore this new table. Rollback reverts the image pin while deletion is disabled;
+the expand-only migration remains. If any unresolved attempts exist, do not roll publishers
+back to an unfenced version. After restoring an earlier database, also establish that no
+pre-restore destructive requests remain in flight before starting publishers.
+
 ### Hard purge
 
 Third-party privacy can override grace, **only on Jason's explicit instruction**:
 
 1. Withdraw the video or asset first (above), so it already answers 404.
-2. From a pod holding the bucket's key:
+2. Drain publishers and their outstanding uploads for these bytes first. A pending intent
+   makes purge refuse with `pending_upload`; orphaning an intent is not proof its uploader
+   stopped. Without a drain, an old PUT can recreate bytes even though publication is blocked.
+   From a pod holding the bucket's key:
 
    ```sh
    weather media purge <asset_id> --bucket weather-media \
      --reason third_party_privacy --actor jason
    ```
 
-   It sets the asset `unavailable` and appends a `purged` row with the reason and actor,
-   then deletes the object; if the delete fails, rerun the same command. An original
+   It sets the asset `unavailable` and commits a permanent reuse prohibition in
+   `object_delete` with the reason and actor, then sends one DELETE. Only acknowledged
+   completion appends `purged`. A failed or interrupted request keeps its unresolved fence;
+   rerunning refuses with `delete_unresolved` and sends nothing. A completed purge rerun is
+   a no-op. Both the new purge decisions and historical `purged` events prohibit publication.
+   An original
    (private) needs no withdrawal; run it in a pipeline pod with the originals key.
    A recent original may still be inside a sealed staging chunk (`archival_still.chunk`,
    `member`) until cleanup releases it. To remove it now, from the camera's pipeline pod:

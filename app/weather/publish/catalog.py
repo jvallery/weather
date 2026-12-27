@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
+from prometheus_client import Counter
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -34,6 +35,9 @@ EVENT_DEADLINE = timedelta(days=7)
 REASON_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,500}")
 ACTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}")
 HEX64 = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+DELETE_BLOCKED = Counter(
+    "weather_publish_delete_blocked_total", "Publication attempts refused by an object delete fence"
+)
 
 
 class PublishError(RuntimeError):
@@ -44,6 +48,10 @@ class PublishError(RuntimeError):
 
 class StaleFence(PublishError):
     code = "superseded"
+
+
+class DeleteBlocked(PublishError):
+    code = "object_delete_blocked"
 
 
 class RevisionConflict(PublishError):
@@ -98,14 +106,32 @@ async def _lock(connection: AsyncConnection, product: str, camera_id: str, key: 
 
 
 async def lock_objects(connection: AsyncConnection, keys: list[str]) -> None:
-    """Per object key transaction lock shared with #19's GC: an intent registered, or a commit
-    made, while GC is deleting a key waits for it, so an upload that follows sees the key
-    gone and re-uploads, and GC re-checks for a pending intent under the same lock."""
+    """Fail promptly on a busy key or a durable delete fence, including after process loss.
+
+    The short transaction lock orders intent/commit against deletion decisions. The durable
+    row, not a database session or HTTP timeout, protects reuse while DELETE is in flight.
+    Purge decisions permanently prohibit reuse, even after acknowledged completion.
+    """
     for key in sorted(set(keys)):
-        await connection.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 29))"),
-            {"key": f"object:{key}"},
-        )
+        locked = (
+            await connection.execute(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 29))"),
+                {"key": f"object:{key}"},
+            )
+        ).scalar_one()
+        if not locked or (
+            await connection.execute(
+                text("""
+                SELECT EXISTS (SELECT 1 FROM weather.object_delete WHERE object_key=:key
+                  AND (completed_at IS NULL OR action='purged'))
+                  OR EXISTS (SELECT 1 FROM weather.object_event
+                    WHERE object_key=:key AND action='purged')
+            """),
+                {"key": key},
+            )
+        ).scalar_one():
+            DELETE_BLOCKED.inc()
+            raise DeleteBlocked("Object deletion is unresolved or reuse is prohibited")
 
 
 async def register_intent(
@@ -333,6 +359,20 @@ async def gate(
     if intent.state == "orphan":
         raise IntentResolved("Intent was resolved as an orphan")
     now = await current(connection, product)
+    # Gate is also used directly by reconciliation. Check before duplicate returns and
+    # before an identical retry can resolve its pending intent as committed.
+    reused = (
+        list(now.assets)
+        if intent.state == "committed" or (
+            now.revision != staged.expected_revision and _same(now, staged)
+        )
+        else list(product.keep)
+    )
+    await lock_objects(
+        connection,
+        [item.key for item in staged.objects]
+        + [now.assets[role][1] for role in reused if role in now.assets],
+    )
     assets = {role: asset for role, (asset, _) in now.assets.items()}
     if intent.state == "committed":
         # Committed by an earlier call or by the reconciler: report what is committed.
@@ -407,7 +447,6 @@ async def commit(connection: AsyncConnection, staged: Staged) -> Committed:
             ).scalar_one()
         ):
             raise PrivateReference("Sidecar names an original's hash")
-    await lock_objects(connection, [item.key for item in staged.objects])
     for item in staged.objects:
         sidecar = staged.sidecar if item.asset_class == "sidecar" else None
         assets[item.role] = (await _asset(connection, item, product, sidecar), item.asset_class)
