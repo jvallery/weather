@@ -20,13 +20,13 @@ def test_pending_age_has_no_sample_until_observed_and_zero_is_real() -> None:
     registry = CollectorRegistry()
     registry.register(gauge)
     name = b"weather_publish_oldest_pending_seconds "
-    assert name not in generate_latest(registry)
+    assert registry.get_sample_value("weather_publish_oldest_pending_seconds") is None
     gauge.set(123)
     assert name + b"123.0" in generate_latest(registry)
     gauge.set(0)
     assert name + b"0.0" in generate_latest(registry)
     gauge.clear()
-    assert name not in generate_latest(registry)
+    assert registry.get_sample_value("weather_publish_oldest_pending_seconds") is None
 
 
 @pytest.mark.parametrize("failure", ["counts", "exception", "timeout", "suppressed", "cancelled"])
