@@ -129,6 +129,91 @@ def test_new_connections_read_the_renewed_ca(
     asyncio.run(asyncio.wait_for(scenario(), 30))
 
 
+@pytest.mark.parametrize("host", [None, "recovered-pg-rw", "recovered-pg-ro"])
+def test_database_host_preserves_verify_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str | None
+) -> None:
+    monkeypatch.delenv("WEATHER_CI_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_HOST", raising=False)
+    if host is not None:
+        monkeypatch.setenv("DATABASE_HOST", host)
+    certificates(tmp_path)
+    (tmp_path / "username").write_text("weather_api")
+    (tmp_path / "password").write_text("unused")
+    (tmp_path / "ca.crt").symlink_to(tmp_path / "renewed.crt")
+    engine = connection.create_database_engine(directory=tmp_path)
+    assert engine.url.host == (host or "weather-pg-rw")
+    # Inspect the actual parameters passed to asyncpg, including the renewal hook.
+    args, parameters = engine.sync_engine.dialect.create_connect_args(engine.url)
+    engine.sync_engine.dialect.dispatch.do_connect(
+        engine.sync_engine.dialect, None, args, parameters
+    )
+    assert parameters["ssl"].verify_mode == ssl.CERT_REQUIRED
+    assert parameters["ssl"].check_hostname is True
+    asyncio.run(engine.dispose())
+
+
+def test_standby_default_and_service_name_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_HOST", raising=False)
+    assert connection.database_host("weather-pg-ro") == "weather-pg-ro"
+    for host in ("a-rw", "a" * 60 + "-rw", "recovered-pg-ro"):
+        monkeypatch.setenv("DATABASE_HOST", host)
+        assert connection.database_host("weather-pg-ro") == host
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        " ",
+        " weather-pg-rw",
+        "weather-pg-rw\n",
+        "postgresql://weather-pg-rw",
+        "weather-pg-rw:5432",
+        "/var/run/postgresql",
+        "127.0.0.1",
+        "::1",
+        "*.weather",
+        "weather-pg-rw.example.org",
+        "weather-pg-rw.weather.svc.cluster.local",
+        "WEATHER-pg-rw",
+        "weather_pg-rw",
+        "-weather-rw",
+        "weather--rw",
+        "weather-pg",
+        "a" * 61 + "-rw",
+    ],
+)
+def test_invalid_database_host_fails_before_reading_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setenv("DATABASE_HOST", host)
+    with pytest.raises(connection.DatabaseConfigurationError, match="Invalid DATABASE_HOST"):
+        connection.create_database_engine(directory=tmp_path / "missing")
+
+
+@pytest.mark.parametrize(
+    "username,password",
+    [
+        ("postgres", "unused"),
+        ("weather_api", ""),
+        ("weather_api", "changeme"),
+        ("weather_api", "placeholder"),
+        ("weather_api", "password"),
+    ],
+)
+def test_recovered_host_keeps_role_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, username: str, password: str
+) -> None:
+    monkeypatch.delenv("WEATHER_CI_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_HOST", "recovered-pg-rw")
+    monkeypatch.setattr(connection, "database_tls", lambda _: ssl.create_default_context())
+    (tmp_path / "username").write_text(username)
+    (tmp_path / "password").write_text(password)
+    with pytest.raises(connection.DatabaseConfigurationError, match="Invalid database"):
+        connection.create_database_engine(directory=tmp_path)
+
+
 def test_migration_sets_lock_and_statement_timeouts_in_its_transaction() -> None:
     sql = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head", "--sql"],

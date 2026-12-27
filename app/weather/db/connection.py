@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import re
 import ssl
 import time
 from pathlib import Path
@@ -30,6 +31,17 @@ def database_tls(directory: Path) -> ssl.SSLContext:
     return ssl.create_default_context(cafile=str(directory / "ca.crt"))
 
 
+def database_host(default: str = "weather-pg-rw") -> str:
+    """A CNPG read/write or standby Service in this pod's namespace, never a URL."""
+    host = os.environ.get("DATABASE_HOST", default)
+    if len(host) > 63 or not re.fullmatch(r"[a-z](?:[a-z0-9-]*[a-z0-9])?-(?:rw|ro)", host):
+        raise DatabaseConfigurationError(
+            "Invalid DATABASE_HOST: expected a lowercase CNPG Service name ending in -rw or -ro "
+            "(at most 63 characters, no domain, address, port or URL)"
+        )
+    return host
+
+
 def create_database_engine(
     *,
     pool_size: int = 5,
@@ -41,6 +53,7 @@ def create_database_engine(
 
     The API's operator listener passes the separately mounted weather_editor directory (#44).
     """
+    host = database_host()
     settings = {"timezone": "UTC", **(server_settings or {})}
     # Only the cluster integration fixture may use its isolated test endpoint.
     test_url = os.environ.get("WEATHER_CI_DATABASE_URL")
@@ -62,10 +75,8 @@ def create_database_engine(
         username = (directory / "username").read_text().strip()
         password = (directory / "password").read_text().strip()
         tls = database_tls(directory)
-    except (OSError, ValueError, ssl.SSLError):
-        raise DatabaseConfigurationError(
-            "Invalid database credential or CA files"
-        ) from None
+    except OSError, ValueError, ssl.SSLError:
+        raise DatabaseConfigurationError("Invalid database credential or CA files") from None
     if username not in {
         "weather_migrator",
         "weather_ingest",
@@ -80,7 +91,7 @@ def create_database_engine(
         "postgresql+asyncpg",
         username=username,
         password=password,
-        host="weather-pg-rw",
+        host=host,
         port=5432,
         database="weather",
     )
