@@ -35,7 +35,7 @@ if service == "app":
     recipe.append("COPY fixture /var/run/weather-api-cursor/CURSOR_HMAC_KEY")
     command = ["weather", "api"]
 else:
-    command = ["docker-entrypoint.sh", "node", "server.mjs"]
+    command = ["/bin/false"]
 recipe.append("RUN " + json.dumps(["/bin/sh", "/smoke-service.sh", service, *command]))
 (context / "Dockerfile").write_text("\n".join(recipe) + "\n")
 PY
