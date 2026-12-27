@@ -208,11 +208,28 @@ class Spool:
         destination = self.root / "quarantine"
         destination.mkdir(mode=0o700, exist_ok=True)
         path = destination / f"row-{self.incarnation}-{sequence}.bin"
-        with path.open("xb") as stream:
-            stream.write(raw if isinstance(raw, bytes) else b"")
-            stream.flush()
-            os.fsync(stream.fileno())
+        content = raw if isinstance(raw, bytes) else b""
+        attempt = 0
+        while True:
+            try:
+                stream = path.open("xb")
+            except FileExistsError:
+                # A failed delete (or fsync) can leave the complete copy behind.
+                # Never accept a partial/different copy, or overwrite its evidence.
+                with path.open("rb") as existing:
+                    if existing.read(len(content) + 1) == content:
+                        os.fsync(existing.fileno())
+                        break
+                attempt += 1
+                path = destination / f"row-{self.incarnation}-{sequence}-{attempt}.bin"
+                continue
+            with stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            break
         self._fsync_dir(destination)
+        self._fsync_dir(self.root)
         with self._transaction():
             charge = (
                 self._conn_required()
@@ -222,7 +239,7 @@ class Spool:
         if charge:
             self._depth -= 1
             self._pending_bytes -= charge[0]
-        self.quarantined_rows += 1
+            self.quarantined_rows += 1
 
     @staticmethod
     def _fsync_dir(path: Path) -> None:

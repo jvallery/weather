@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import sqlite3
 import struct
@@ -572,6 +573,114 @@ def test_one_bad_spool_row_is_quarantined_alone_and_draining_continues(tmp_path:
         ]
         spool.acknowledge(batch)
         assert spool.stats()["depth"] == 0 and spool.batch() == []
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize("existing", [None, b"synthetic-bad", b"synthetic", b"different bytes"])
+def test_quarantine_retries_delete_and_preserves_existing_files(
+    tmp_path: Path, existing: bytes | None
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        bad, good = receipt(spool, b"synthetic-bad"), receipt(spool, b"synthetic-good")
+        assert spool.append(bad) and spool.append(good)
+        db = spool._conn_required()
+        db.execute("UPDATE receipt SET sha256='0' WHERE sequence=1")
+        destination = spool.root / "quarantine"
+        path = destination / f"row-{spool.incarnation}-1.bin"
+        if existing is not None:
+            destination.mkdir()
+            path.write_bytes(existing)
+
+        failures = 0
+
+        def fail_delete_once(action: int, *args: object) -> int:
+            nonlocal failures
+            if action == sqlite3.SQLITE_DELETE and failures == 0:
+                failures += 1
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        db.set_authorizer(fail_delete_once)
+        with pytest.raises(sqlite3.DatabaseError):
+            spool.batch()
+        assert failures == 1
+        assert spool.stats()["depth"] == 2
+        assert spool.stats()["pending_bytes"] == bad.charge + good.charge
+        assert spool.stats()["quarantined_rows"] == 0
+        copies = {p.name: p.read_bytes() for p in destination.iterdir()}
+        assert bad.raw in copies.values()
+        if existing is not None:
+            assert path.read_bytes() == existing
+        assert len(copies) == (2 if existing not in (None, bad.raw) else 1)
+
+        batch = spool.batch()
+        assert [item.receipt for item in batch] == [good]
+        assert spool.stats()["depth"] == 1
+        assert spool.stats()["pending_bytes"] == good.charge
+        assert spool.stats()["quarantined_rows"] == 1
+        assert spool.batch() == batch
+        assert spool.stats()["quarantined_rows"] == 1
+        assert {p.name: p.read_bytes() for p in destination.iterdir()} == copies
+        spool.acknowledge(batch)
+        assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize("point", ["file_sync", "directory_sync", "commit"])
+def test_quarantine_failure_keeps_accounting_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        bad = receipt(spool, b"synthetic-bad")
+        assert spool.append(bad)
+        db = spool._conn_required()
+        db.execute("UPDATE receipt SET sha256='0'")
+        failures = 0
+        fsync = os.fsync
+        sync_dir = spool._fsync_dir
+
+        def fail_sync(fd: int) -> None:
+            nonlocal failures
+            if failures == 0:
+                failures += 1
+                raise OSError("synthetic sync failure")
+            fsync(fd)
+
+        def fail_dir(path: Path) -> None:
+            nonlocal failures
+            if failures == 0:
+                failures += 1
+                raise OSError("synthetic directory sync failure")
+            sync_dir(path)
+
+        def fail_commit(action: int, operation: str | None, *args: object) -> int:
+            nonlocal failures
+            if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT" and failures == 0:
+                failures += 1
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        if point == "file_sync":
+            monkeypatch.setattr(os, "fsync", fail_sync)
+        elif point == "directory_sync":
+            monkeypatch.setattr(spool, "_fsync_dir", fail_dir)
+        else:
+            db.set_authorizer(fail_commit)
+        with pytest.raises((OSError, sqlite3.DatabaseError)):
+            spool.batch()
+        assert failures == 1
+        assert db.execute("SELECT raw FROM receipt").fetchone() == (bad.raw,)
+        assert spool.stats()["depth"] == 1
+        assert spool.stats()["pending_bytes"] == bad.charge
+        assert spool.stats()["quarantined_rows"] == 0
+        assert spool.batch() == []
+        assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
+        assert spool.stats()["quarantined_rows"] == 1
+        assert [p.read_bytes() for p in (spool.root / "quarantine").iterdir()] == [bad.raw]
     finally:
         spool.close()
 
