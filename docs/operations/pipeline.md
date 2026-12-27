@@ -337,6 +337,12 @@ it relies on:
 - `.tmp-*` files belong to an in-progress write; the pipeline removes its own
   on restart.
 
+For `segment_retry` or `segment_stuck` with detail `renditions`, check `cause` for a fixed
+diagnostic such as `disk_full`, `out_of_memory` or `encoder_init`. The streaming encoder
+classifies only the first 8 KiB of diagnostics and logs no raw text. An empty diagnostic
+on a closed input pipe gives `broken_pipe`. For a raw frame feed, `frame` counts completed
+frame writes. Check staging capacity and worker memory before investigating the inputs.
+
 Before a new mezzanine block becomes durable, FFmpeg must decode its synced temporary file
 without errors and report the exact expected frame count. A `segment_retry` with stage
 `render` and detail `block_decode` means the block was refused before its release point advanced.

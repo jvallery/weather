@@ -6,6 +6,7 @@ import io
 import os
 import subprocess
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -125,9 +126,9 @@ def test_the_chosen_frame_is_published_as_the_six_poster_roles_without_metadata(
         height=H,
     )
 
-    async def pending(_engine: Any, camera: str) -> poster.Pending:
+    async def pending(_engine: Any, camera: str) -> list[poster.Pending]:
         assert camera == "skycam_east"
-        return choice
+        return [choice]
 
     outbox: list[dict[str, Any]] = []
 
@@ -177,11 +178,58 @@ def test_the_chosen_frame_is_published_as_the_six_poster_roles_without_metadata(
 
 
 def test_nothing_pending_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def pending(_engine: Any, _camera: str) -> None:
-        return None
+    async def pending(_engine: Any, _camera: str) -> list[poster.Pending]:
+        return []
 
     monkeypatch.setattr(poster, "pending", pending)
     publisher = Publisher()
     sweep = poster.Posters(None, publisher, Store(b""), "skycam_west")  # type: ignore[arg-type]
     assert asyncio.run(sweep.sweep(datetime(2026, 10, 27, tzinfo=UTC))) is False
     assert publisher.calls == []
+
+
+def test_failed_film_yields_to_another_then_backs_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime(2026, 10, 27, tzinfo=UTC)
+    first = poster.Pending(uuid4(), now.date(), "daytime", 120, 3, 90, "first", 1, W, H)
+    second = replace(first, video_id=uuid4(), segment="nighttime", web_key="second")
+    choices = [first, second]
+    clock = 0
+
+    async def pending(_engine: Any, _camera: str) -> list[poster.Pending]:
+        return choices
+
+    async def append_outbox(_connection: Any, **kwargs: Any) -> None:
+        pass
+
+    class FlakyPublisher(Publisher):
+        async def publish_poster(self, **kwargs: Any) -> Committed:
+            if kwargs["segment"] == first.segment and choices[0].frame == first.frame:
+                if clock < 300:
+                    raise OSError
+                raise poster.Withdrawn("refused")
+            return await super().publish_poster(**kwargs)
+
+    monkeypatch.setattr(poster, "pending", pending)
+    monkeypatch.setattr(poster, "monotonic", lambda: clock)
+    monkeypatch.setattr(poster, "extract_frame", lambda *_: bytes(W * H * 3))
+    monkeypatch.setattr(poster.jobs, "append_outbox", append_outbox)
+    store, publisher = Store(b"x"), FlakyPublisher()
+    sweep = poster.Posters(None, publisher, store, "skycam_east")  # type: ignore[arg-type]
+    with pytest.raises(OSError):
+        asyncio.run(sweep.sweep(now))
+    clock = 10
+    assert asyncio.run(sweep.sweep(now))
+    assert publisher.connection.executed[0]["video"] == second.video_id
+    choices.remove(second)
+    clock = 299
+    assert not asyncio.run(sweep.sweep(now))
+    assert [request[0] for request in store.requested] == ["first", "second"]
+    clock = 300
+    assert not asyncio.run(sweep.sweep(now))  # withdrawn on retry
+    clock = 86400
+    choices[0] = replace(first, editorial_revision=4)
+    assert not asyncio.run(sweep.sweep(now))
+    assert len(store.requested) == 3
+    choices[0] = replace(first, editorial_revision=5, frame=91)
+    assert asyncio.run(sweep.sweep(now))
+    assert publisher.connection.executed[-1]["frame"] == 91

@@ -110,7 +110,13 @@ switch here enables it.
 
 Checks:
 - `weather_pipeline_human_posters_total{camera}` counts publications.
-- `weather_pipeline_failures_total{stage="poster"}` counts failures; the sweep retries next loop.
+- `weather_pipeline_failures_total{stage="poster"}` counts failures. A failed choice waits five
+  minutes from failure. The next loop prefers untried films, then the oldest due retry.
+- `weather_pipeline_poster_withdrawn_total{camera}` and `poster_withdrawn` record a publication
+  refusal. The editor may still show this choice as pending. Choose a different frame. The
+  pipeline skips the refused frame for that web rendition even across unrelated edits.
+  A changed rendition is eligible again. Restarting the pipeline clears both kinds of retry
+  state, so it may try once again. Publication checks still enforce withdrawal.
 - `poster_published` log events.
 - A choice pending for more than a few loops means the pipeline cannot read the web rendition
   or publish. Check its logs for `Pipeline poster failed (<camera>, <type>)`.

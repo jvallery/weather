@@ -20,6 +20,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from weather.db import jobs
 from weather.logs import event
+from weather.publish.catalog import Withdrawn
 from weather.publish.model import Committed, ProductFile
 from weather.publish.objects import READ_CHUNK, ObjectStore
 from weather.publish.publisher import Publisher
@@ -59,8 +61,7 @@ WHERE v.camera_id=:camera AND r.poster_frame IS NOT NULL AND r.poster_frame < v.
   AND NOT EXISTS (SELECT 1 FROM weather.editorial_poster_applied p
     WHERE p.video_id=v.id AND p.poster_frame=r.poster_frame
       AND p.poster_sha256 = {LIVE_POSTER})
-ORDER BY v.ends_at DESC
-LIMIT 1"""
+ORDER BY v.ends_at DESC, v.id"""
 APPLIED_SQL = """INSERT INTO weather.editorial_poster_applied(video_id,editorial_revision,
   poster_frame,video_revision,poster_sha256)
 VALUES(:video,:editorial,:frame,:revision,:sha)
@@ -80,28 +81,30 @@ class Pending:
     width: int
     height: int
 
+    @property
+    def key(self) -> tuple[UUID, str, int]:
+        # Unrelated editorial changes carry the same frame forward.
+        return self.video_id, self.web_key, self.frame
 
-async def pending(engine: AsyncEngine, camera: str) -> Pending | None:
+
+async def pending(engine: AsyncEngine, camera: str) -> list[Pending]:
     async with engine.connect() as connection:
-        row = (
-            (await connection.execute(text(PENDING_SQL), {"camera": camera}))
-            .mappings()
-            .one_or_none()
+        rows = (await connection.execute(text(PENDING_SQL), {"camera": camera})).mappings()
+    return [
+        Pending(
+            video_id=row["id"],
+            cycle_date=row["cycle_date"],
+            segment=row["segment"],
+            frames=row["frames"],
+            editorial_revision=row["editorial_revision"],
+            frame=row["poster_frame"],
+            web_key=row["object_key"],
+            web_bytes=row["bytes"],
+            width=row["width"],
+            height=row["height"],
         )
-    if row is None:
-        return None
-    return Pending(
-        video_id=row["id"],
-        cycle_date=row["cycle_date"],
-        segment=row["segment"],
-        frames=row["frames"],
-        editorial_revision=row["editorial_revision"],
-        frame=row["poster_frame"],
-        web_key=row["object_key"],
-        web_bytes=row["bytes"],
-        width=row["width"],
-        height=row["height"],
-    )
+        for row in rows
+    ]
 
 
 async def download(store: ObjectStore, key: str, size: int, path: Path) -> None:
@@ -122,12 +125,38 @@ class Posters:
         self, engine: AsyncEngine, publisher: Publisher, store: ObjectStore, camera: str
     ) -> None:
         self.engine, self.publisher, self.store, self.camera = engine, publisher, store, camera
+        self.retry_at: dict[tuple[UUID, str, int], float] = {}
 
     async def sweep(self, now: datetime) -> bool:
         """Publish at most one pending choice; True when one was published."""
-        choice = await pending(self.engine, self.camera)
-        if choice is None:
+        choices = await pending(self.engine, self.camera)
+        # Forget superseded choices. Prefer untried films, then the oldest retry, even
+        # when a slow download outlasts another film's entire cooldown.
+        self.retry_at = {c.key: self.retry_at[c.key] for c in choices if c.key in self.retry_at}
+        choice = min(choices, key=lambda c: self.retry_at.get(c.key, -float("inf")), default=None)
+        if choice is None or self.retry_at.get(choice.key, -float("inf")) > monotonic():
             return False
+        try:
+            await self._publish(choice, now)
+        except Withdrawn:
+            self.retry_at[choice.key] = float("inf")
+            metrics.POSTER_WITHDRAWN.labels(self.camera).inc()
+            event(
+                LOG,
+                "poster_withdrawn",
+                camera=self.camera,
+                video_id=str(choice.video_id),
+                frame=choice.frame,
+                editorial_revision=choice.editorial_revision,
+            )
+            return False
+        except Exception:
+            self.retry_at[choice.key] = monotonic() + 300
+            raise
+        self.retry_at.pop(choice.key, None)
+        return True
+
+    async def _publish(self, choice: Pending, now: datetime) -> None:
         with tempfile.TemporaryDirectory(prefix="poster-") as scratch:
             work = Path(scratch)
             rendition = work / "web.mp4"
@@ -189,7 +218,6 @@ class Posters:
             frame=choice.frame,
             editorial_revision=choice.editorial_revision,
         )
-        return True
 
 
 def _payload(choice: Pending) -> dict[str, Any]:
