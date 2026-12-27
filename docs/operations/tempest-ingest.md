@@ -194,6 +194,11 @@ The drain sends up to 128 rows per transaction and acknowledges (deletes) spool 
   The strike insert retries an ordinal conflict against a fresh READ COMMITTED
   snapshot, checking values again before allocating another ordinal. The assigned
   ordinal is not event order; consumers use the row ID and source timestamp.
+  Opposite-order batches spanning several timestamps can still deadlock on their
+  inserted rows. The live drain rolls back and retries its batch; replay reports
+  failure and rolls back its current page. Rerun the same replay command: earlier
+  committed pages deduplicate and the rolled-back page is retried. Never remove
+  rows or receipts to resolve that conflict.
   Roll back an image by reverting its pin commit; recovered strike rows are valid
   data and stay in place.
 

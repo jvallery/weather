@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import os
 import socket
 import sqlite3
 import struct
@@ -624,6 +625,62 @@ def test_quarantine_retries_delete_and_preserves_existing_files(
         assert {p.name: p.read_bytes() for p in destination.iterdir()} == copies
         spool.acknowledge(batch)
         assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize("point", ["file_sync", "directory_sync", "commit"])
+def test_quarantine_failure_keeps_accounting_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        bad = receipt(spool, b"synthetic-bad")
+        assert spool.append(bad)
+        db = spool._conn_required()
+        db.execute("UPDATE receipt SET sha256='0'")
+        failures = 0
+        fsync = os.fsync
+        sync_dir = spool._fsync_dir
+
+        def fail_sync(fd: int) -> None:
+            nonlocal failures
+            if failures == 0:
+                failures += 1
+                raise OSError("synthetic sync failure")
+            fsync(fd)
+
+        def fail_dir(path: Path) -> None:
+            nonlocal failures
+            if failures == 0:
+                failures += 1
+                raise OSError("synthetic directory sync failure")
+            sync_dir(path)
+
+        def fail_commit(action: int, operation: str | None, *args: object) -> int:
+            nonlocal failures
+            if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT" and failures == 0:
+                failures += 1
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        if point == "file_sync":
+            monkeypatch.setattr(os, "fsync", fail_sync)
+        elif point == "directory_sync":
+            monkeypatch.setattr(spool, "_fsync_dir", fail_dir)
+        else:
+            db.set_authorizer(fail_commit)
+        with pytest.raises((OSError, sqlite3.DatabaseError)):
+            spool.batch()
+        assert failures == 1
+        assert db.execute("SELECT raw FROM receipt").fetchone() == (bad.raw,)
+        assert spool.stats()["depth"] == 1
+        assert spool.stats()["pending_bytes"] == bad.charge
+        assert spool.stats()["quarantined_rows"] == 0
+        assert spool.batch() == []
+        assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
+        assert spool.stats()["quarantined_rows"] == 1
+        assert [p.read_bytes() for p in (spool.root / "quarantine").iterdir()] == [bad.raw]
     finally:
         spool.close()
 

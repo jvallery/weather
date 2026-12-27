@@ -182,7 +182,7 @@ async def project(
                 break
             # Another projector won this ordinal. The next READ COMMITTED statement
             # sees its committed values: deduplicate or try the next free ordinal.
-            # No transaction-scoped locks accumulate across differently ordered batches.
+            # Cross-group deadlocks remain systemic failures, never receipt quarantine.
     return projected
 
 

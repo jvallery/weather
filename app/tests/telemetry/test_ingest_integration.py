@@ -8,13 +8,13 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import make_url, text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from weather.telemetry import drain as drain_module
 from weather.telemetry.drain import Drain, reproject, seed
 from weather.telemetry.receiver import AdmissionConfig, Datagram, Receiver
@@ -197,9 +197,7 @@ def test_seed_is_idempotent_and_aliases_are_public(tmp_path: Path) -> None:
                     await seed(c, HUB, devices)
             async with db.connect() as c:
                 rows = (
-                    await c.execute(
-                        text("SELECT alias,kind FROM weather.device ORDER BY alias")
-                    )
+                    await c.execute(text("SELECT alias,kind FROM weather.device ORDER BY alias"))
                 ).all()
                 assert [tuple(r) for r in rows] == [
                     ("hub", "hub"),
@@ -293,13 +291,17 @@ def test_one_receipt_raises_while_the_others_commit(
             assert await source_epochs(db) == [1700000000, 1700000006]
             async with db.connect() as c:
                 reasons = (
-                    await c.execute(
-                        text("""
+                    (
+                        await c.execute(
+                            text("""
                     SELECT parse_reason FROM weather.telemetry_receipt
                     WHERE parse_state='quarantined' ORDER BY parse_reason
                 """)
+                        )
                     )
-                ).scalars().all()
+                    .scalars()
+                    .all()
+                )
             # The fallback keeps the admission reason, so reproject still never projects it.
             assert reasons == ["drain_failed", "missing_hub_identity"]
             # Once the defect is fixed, reproject recovers the quarantined receipt's row.
@@ -334,6 +336,361 @@ def test_unseeded_device_then_reproject(tmp_path: Path) -> None:
             # Idempotent: a second pass finds every row already present.
             assert (await reproject(db, since))[:2] == (2, 0)
             assert (await reproject(db, datetime(2030, 1, 1, tzinfo=UTC)))[:2] == (0, 0)
+        finally:
+            spool.close()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+async def strike_rows(db: AsyncEngine) -> list[dict[str, Any]]:
+    async with db.connect() as c:
+        return [
+            dict(row)
+            for row in (
+                await c.execute(text("SELECT * FROM weather.evt_strike ORDER BY row_idx"))
+            ).mappings()
+        ]
+
+
+def test_same_second_strikes_keep_distinct_values_and_public_events(tmp_path: Path) -> None:
+    from weather.api.cursors import CursorCodec
+    from weather.api.models import EventQuery
+    from weather.api.service import WeatherService
+    from weather.api.source import WeatherReader
+    from weather.events.job import reconcile
+
+    async def check() -> None:
+        db, worker, api = engine("weather_ingest"), engine("weather_worker"), engine("weather_api")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            # Live arrival order is deliberately the reverse of reproject's UUID order.
+            first = append(
+                spool, payload("evt_strike", evt=[1700000000, 10, 100]), receipt_id=uuid.UUID(int=2)
+            )
+            second = append(
+                spool, payload("evt_strike", evt=[1700000000, 20, 200]), receipt_id=uuid.UUID(int=1)
+            )
+            drain = seeded(spool, db)
+            assert await drain.once() == 2, drain.last_error_code
+            assert await counts(db, "evt_strike") == (2, 2)
+            original = await strike_rows(db)
+            assert [row["row_idx"] for row in original] == [0, 1]
+            assert [row["receipt_id"] for row in original] == [first.id, second.id]
+            assert [row["values"] for row in original] == [
+                {"distance": 10, "energy": 100},
+                {"distance": 20, "energy": 200},
+            ]
+
+            append(spool, first.raw)  # A new receipt ID for an identical datagram.
+            # JSONB numeric equality, not raw bytes or receipt-dependent future quality.
+            numeric = first.raw.replace(b"1700000000, 10, 100", b"1.7e9, 10.0, 1e2")
+            assert numeric != first.raw
+            duplicate = Receipt.create(numeric, spool.incarnation, RECEIVED_NS - 300_000_000_000)
+            assert spool.append(duplicate)
+            assert await drain.once() == 2, drain.last_error_code
+            assert await counts(db, "evt_strike") == (4, 2)
+            assert drain.counts["projected"] == 2
+            assert await strike_rows(db) == original
+            since = datetime(2023, 11, 14, tzinfo=UTC)
+            for _ in range(2):
+                assert (await reproject(db, since, page=1))[:2] == (4, 0)
+                assert await strike_rows(db) == original
+
+            end = datetime.fromtimestamp(1700000000, UTC) + timedelta(minutes=5)
+            async with worker.begin() as c:
+                assert (await reconcile(c, end=end, authority="event"))["created"] == 2
+            service = WeatherService(WeatherReader(api), CursorCodec(b"k" * 64), clock=lambda: end)
+            public = await service.events(EventQuery())
+            assert len(public.items) == 2
+            assert {item.kind for item in public.items} == {"lightning_strike"}
+            assert {item.distance_km for item in public.items} == {10, 20}
+            assert all(item.strikes == 1 for item in public.items)
+            assert len({item.id for item in public.items}) == 2
+            async with worker.begin() as c:
+                again = await reconcile(c, end=end, authority="event")
+                assert again["created"] == again["revised"] == again["withdrawn"] == 0
+            assert (await service.events(EventQuery())).items == public.items
+        finally:
+            spool.close()
+            for item in (db, worker, api):
+                await item.dispose()
+
+    asyncio.run(check())
+
+
+def test_reproject_preserves_legacy_strike_zero_and_recovers_same_second(tmp_path: Path) -> None:
+    async def check() -> None:
+        db = engine("weather_ingest")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            first = Receipt.create(
+                payload("evt_strike", evt=[1700000000, 10, 100]),
+                spool.incarnation,
+                RECEIVED_NS,
+                receipt_id=uuid.UUID(int=3),
+            )
+            lost = Receipt.create(
+                payload("evt_strike", evt=[1700000000, 10, 200]),
+                spool.incarnation,
+                RECEIVED_NS,
+                receipt_id=uuid.UUID(int=1),
+            )
+            duplicate = Receipt.create(
+                first.raw, spool.incarnation, RECEIVED_NS, receipt_id=uuid.UUID(int=2)
+            )
+            async with db.begin() as c:
+                await seed(c, HUB, DEVICES)
+                for receipt in (first, lost, duplicate):
+                    assert await drain_module.store(c, receipt, "parsed", None)
+                # A pre-fix projection kept only ordinal zero; the other raw receipts survived.
+                await c.execute(
+                    text("""
+                    INSERT INTO weather.evt_strike
+                      (device_id,receipt_id,message_type,source_ts,row_idx,"values",quality)
+                    SELECT id,:receipt,'evt_strike',to_timestamp(1700000000),0,
+                           CAST(:values AS jsonb),CAST(:quality AS jsonb)
+                    FROM weather.device WHERE private_id='SYNTHETIC-ST'
+                    """),
+                    {
+                        "receipt": first.id,
+                        "values": json.dumps({"distance": 10, "energy": 100}),
+                        "quality": json.dumps({"valid": True, "reason": "valid", "invalid": []}),
+                    },
+                )
+            (legacy,) = await strike_rows(db)
+            since = datetime(2023, 11, 14, tzinfo=UTC)
+            assert (await reproject(db, since, page=1))[:2] == (3, 1)
+            recovered = await strike_rows(db)
+            assert recovered[0] == legacy  # Including its primary key, provenance and quality.
+            assert recovered[1]["row_idx"] == 1
+            assert recovered[1]["receipt_id"] == lost.id
+            assert recovered[1]["values"] == {"distance": 10, "energy": 200}
+            assert await counts(db, "evt_strike") == (3, 2)
+            assert (await reproject(db, since, page=1))[:2] == (3, 0)
+            assert await strike_rows(db) == recovered
+        finally:
+            spool.close()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_non_strike_families_keep_packet_ordinal_identity(tmp_path: Path) -> None:
+    async def check() -> None:
+        db = engine("weather_ingest")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            # Equal values at equal times remain two observations at different packet ordinals.
+            append(spool, payload("obs_st", obs=[ST_ROW, ST_ROW]))
+            append(spool, payload())
+            drain = seeded(spool, db)
+            assert await drain.once() == 2, drain.last_error_code
+            # Changed values at an existing ordinal still keep the first row for these families.
+            changed = list(ST_ROW)
+            changed[7] = 25
+            append(spool, payload("obs_st", obs=[changed]))
+            append(spool, payload(ob=[1700000000, 9, 90]))
+            assert await drain.once() == 2, drain.last_error_code
+            assert await counts(db, "obs_st") == (4, 2)
+            assert await counts(db) == (4, 1)
+            assert drain.counts["projected"] == 3
+            async with db.connect() as c:
+                observations = (
+                    await c.execute(
+                        text('SELECT row_idx,"values" FROM weather.obs_st ORDER BY row_idx')
+                    )
+                ).all()
+                assert [row.row_idx for row in observations] == [0, 1]
+                assert all(row.values["air_temperature"] == 20 for row in observations)
+            wind = await scalar(db, "SELECT \"values\"->>'wind_speed' FROM weather.rapid_wind")
+            assert wind == "2.3"
+            assert (await reproject(db, datetime(2023, 11, 14, tzinfo=UTC)))[:2] == (4, 0)
+        finally:
+            spool.close()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("same_values", [True, False], ids=["duplicate", "distinct"])
+def test_live_strike_and_reproject_retry_an_ordinal_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_values: bool
+) -> None:
+    async def check() -> None:
+        db = engine("weather_ingest")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            archived = Receipt.create(
+                payload("evt_strike", evt=[1700000000, 10, 100]), spool.incarnation, RECEIVED_NS
+            )
+            async with db.begin() as c:
+                await seed(c, HUB, DEVICES)
+                assert await drain_module.store(c, archived, "parsed", None)
+            live = append(
+                spool, payload("evt_strike", evt=[1700000000, 10, 100 if same_values else 200])
+            )
+            drain = Drain(spool, db)
+            barrier = asyncio.Barrier(2)
+            selected: list[tuple[int, bool]] = []
+            connections: set[AsyncConnection] = set()
+            attempts: list[tuple[int, uuid.UUID, bool]] = []
+            original_execute = AsyncConnection.execute
+
+            async def synchronized_execute(
+                connection: AsyncConnection, statement: Any, *args: Any, **kwargs: Any
+            ) -> Any:
+                sql = str(statement)
+                result = await original_execute(connection, statement, *args, **kwargs)
+                if "AS next_idx" in sql and "FROM weather.evt_strike" in sql:
+                    frozen = result.freeze()
+                    row = frozen().one()
+                    selected.append((row.next_idx, row.seen))
+                    if connection not in connections:
+                        connections.add(connection)
+                        # Both SELECTs have finished against an empty canonical group before
+                        # either INSERT runs. One INSERT must lose, regardless of scheduling.
+                        await barrier.wait()
+                    return frozen()
+                if "INSERT INTO weather.evt_strike" in sql:
+                    frozen = result.freeze()
+                    parameters = args[0]
+                    attempts.append(
+                        (parameters["idx"], parameters["receipt"], frozen().first() is not None)
+                    )
+                    return frozen()
+                return result
+
+            since = datetime(2023, 11, 14, tzinfo=UTC)
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncConnection, "execute", synchronized_execute)
+                async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+                    draining = tasks.create_task(drain.once())
+                    replaying = tasks.create_task(reproject(db, since))
+            assert draining.result() == 1, drain.last_error_code
+            receipts, projected, replay_counts = replaying.result()
+            expected = 1 if same_values else 2
+            assert receipts == 1
+            assert drain.counts["projected"] + projected == expected
+            assert drain.counts["drain_errors"] == drain.counts["drain_quarantined"] == 0
+            assert replay_counts["reproject_errors"] == 0
+            assert len(connections) == 2
+            assert selected[:2] == [(0, False), (0, False)]
+            assert selected[2:] == [(1, same_values)]
+            assert sum(not inserted for _, _, inserted in attempts) == 1
+            assert {receipt for idx, receipt, _ in attempts if idx == 0} == {archived.id, live.id}
+            assert sorted(idx for idx, _, _ in attempts) == ([0, 0] if same_values else [0, 0, 1])
+            assert await counts(db, "evt_strike") == (2, expected)
+            rows = await strike_rows(db)
+            assert [row["row_idx"] for row in rows] == list(range(expected))
+            assert {row["values"]["energy"] for row in rows} == (
+                {100} if same_values else {100, 200}
+            )
+            assert (await reproject(db, since, page=1))[:2] == (2, 0)
+            assert await strike_rows(db) == rows
+            assert spool.stats()["depth"] == 0
+        finally:
+            spool.close()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_opposite_strike_group_order_recovers_after_deadlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    async def check() -> None:
+        db = engine("weather_ingest")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            raw_x = payload("evt_strike", evt=[1700000000, 10, 100])
+            raw_y = payload("evt_strike", evt=[1700000001, 20, 200])
+            # Reproject reads Y then X by receipt UUID; the live batch drains X then Y.
+            async with db.begin() as c:
+                await seed(c, HUB, DEVICES)
+                for ordinal, raw in enumerate((raw_y, raw_x), 1):
+                    receipt = Receipt.create(
+                        raw, spool.incarnation, RECEIVED_NS, receipt_id=uuid.UUID(int=ordinal)
+                    )
+                    assert await drain_module.store(c, receipt, "parsed", None)
+            append(spool, raw_x)
+            append(spool, raw_y)
+            drain = Drain(spool, db)
+            barrier = asyncio.Barrier(2)
+            first_inserts: dict[AsyncConnection, datetime] = {}
+            deadlocks: list[DBAPIError] = []
+            original_execute = AsyncConnection.execute
+
+            async def synchronized_execute(
+                connection: AsyncConnection, statement: Any, *args: Any, **kwargs: Any
+            ) -> Any:
+                strike_insert = "INSERT INTO weather.evt_strike" in str(statement)
+                try:
+                    result = await original_execute(connection, statement, *args, **kwargs)
+                except DBAPIError as error:
+                    if drain_module.sqlstate(error) == "40P01":
+                        deadlocks.append(error)
+                    raise
+                if strike_insert and connection not in first_inserts:
+                    first_inserts[connection] = args[0]["source"]
+                    # Hold both successful first inserts uncommitted. The second inserts
+                    # each need the other transaction's ordinal, forcing a real PG deadlock.
+                    await barrier.wait()
+                return result
+
+            since = datetime(2023, 11, 14, tzinfo=UTC)
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncConnection, "execute", synchronized_execute)
+                async with asyncio.timeout(20):
+                    drained, replayed = await asyncio.gather(
+                        drain.once(), reproject(db, since), return_exceptions=True
+                    )
+            assert len(first_inserts) == 2
+            assert set(first_inserts.values()) == {
+                datetime.fromtimestamp(1700000000, UTC),
+                datetime.fromtimestamp(1700000001, UTC),
+            }
+            assert len(deadlocks) == 1
+            if drained == 0:
+                # Drain rolls back the batch and retains both receipts for its normal retry.
+                assert drain.last_error_code == "40P01"
+                assert drain.counts["drain_errors"] == 1
+                assert drain.counts["committed"] == drain.counts["projected"] == 0
+                assert spool.stats()["depth"] == 2
+                assert not isinstance(replayed, BaseException)
+                assert replayed[:2] == (2, 2)
+                assert await drain.once() == 2, drain.last_error_code
+                assert drain.counts["projected"] == 0
+            else:
+                # Reproject deliberately propagates a systemic error; an explicit rerun is safe.
+                assert drained == 2, drain.last_error_code
+                assert isinstance(replayed, DBAPIError)
+                assert drain_module.sqlstate(replayed) == "40P01"
+                assert drain.counts["drain_errors"] == 0
+                assert drain.counts["projected"] == 2
+            assert drain.counts["drain_quarantined"] == 0
+            assert spool.stats()["depth"] == 0
+            assert await counts(db, "evt_strike") == (4, 2)
+            async with db.connect() as c:
+                rows = (
+                    await c.execute(text("SELECT * FROM weather.evt_strike ORDER BY source_ts"))
+                ).all()
+            assert len({row.id for row in rows}) == 2
+            assert [row.row_idx for row in rows] == [0, 0]
+            assert [row.values for row in rows] == [
+                {"distance": 10, "energy": 100},
+                {"distance": 20, "energy": 200},
+            ]
+            for _ in range(2):
+                replay = await reproject(db, since)
+                assert replay[:2] == (4, 0)
+                assert replay[2]["reproject_errors"] == 0
+                async with db.connect() as c:
+                    assert (
+                        await c.execute(text("SELECT * FROM weather.evt_strike ORDER BY source_ts"))
+                    ).all() == rows
         finally:
             spool.close()
             await db.dispose()
