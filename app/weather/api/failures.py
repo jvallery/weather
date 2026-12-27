@@ -29,12 +29,12 @@ def failure_reason(error: Exception) -> Reason:
     # SQLAlchemy's asyncpg adapter exposes SQLSTATE on orig, not on the wrapper.
     driver = error.orig if isinstance(error, DBAPIError) else error
     code = getattr(driver, "sqlstate", None)
-    if code in ("57014", "55P03"):
+    if isinstance(driver, TimeoutError) or code in ("57014", "55P03"):
         return "timeout"
     if code == "53300":
         return "pool"
     if (
-        isinstance(error, OSError)
+        isinstance(driver, OSError)
         or isinstance(error, DBAPIError) and error.connection_invalidated
         or isinstance(code, str) and (code.startswith("08") or code in ("57P01", "57P02", "57P03"))
     ):

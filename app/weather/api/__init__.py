@@ -88,7 +88,9 @@ def build_app(
     """Without a service (no database configured) data routes answer 503."""
     app = FastAPI(title="Weather", version="1", docs_url=None, redoc_url=None)
     app.state.weather = service
-    app.state.api_metrics = service.metrics if service is not None else ApiMetrics(CollectorRegistry())
+    app.state.api_metrics = (
+        service.metrics if service is not None else ApiMetrics(CollectorRegistry())
+    )
     app.state.search = search
     app.state.media = media
 
