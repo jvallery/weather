@@ -73,10 +73,13 @@ VALUES ('events','events-backfill:2026-10-20',
 `GET /api/v1/events/{id}`. A camera filter returns that camera's events plus station-wide ones.
 Pages order by (source start, id) over the first page's exact PostgreSQL snapshot
 (`pg_current_snapshot`, carried in the signed cursor): each event appears once, with the newest
-revision that snapshot saw, and only if that revision is public. Later inserts, moves and
-withdrawals show in a new feed; withdrawal is immediate for every new read. Responses are
-`no-store`. A missing, private or withdrawn event is the same 404. After a PITR restore, discard
-outstanding cursors (they expire within 24 hours anyway).
+revision that snapshot saw, and only if both that revision and the newest revision now are
+public. Later inserts, moves and label changes show in a new feed. A withdrawal or a change to
+private takes effect for every read starting after it commits, including pages using an older
+cursor; visibility is checked before the page limit, so removed events do not stop pagination.
+If an event becomes public again, an older cursor may serve its snapshot revision again if it
+has not passed that event. Responses are `no-store`. A missing, private or withdrawn event is
+the same 404. After a PITR restore, discard outstanding cursors (they expire within 24 hours anyway).
 
 Video links come from UTC overlap with each camera's playable segments in `public_api.videos`
 (published or partial, not withdrawn; one bounded read per page, #40), with seeks through the

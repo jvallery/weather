@@ -2,9 +2,10 @@
 """Public event feed (#41): exact-snapshot keyset pages, provenance and video links.
 
 Pages order by (source start, event id) over the first page's PostgreSQL MVCC snapshot: an event
-appears with the newest of its revisions that snapshot saw, and only if that revision is public.
-Inserts and revisions committed later wait for a new feed, so pages never repeat or drop events.
-Withdrawal is immediate for every read that starts after it commits.
+appears with the newest of its revisions that snapshot saw, only if both that revision and its
+newest revision now are public. Later inserts, moves and label changes wait for a new feed, so
+they never repeat or drop events. Withdrawal or making an event private removes it even from
+existing cursors, for every read that starts after the change commits.
 """
 
 import math
@@ -47,6 +48,10 @@ def events_sql(order: str) -> str:
   WHERE {_visible("r")}
     AND NOT EXISTS (SELECT 1 FROM public_api.event_revision_markers m
                     WHERE m.id=r.id AND m.revision>r.revision AND {_visible("m")})
+    AND EXISTS (SELECT 1 FROM public_api.event_revisions current
+                WHERE current.id=r.id AND current.revision=(
+                  SELECT max(latest.revision) FROM public_api.event_revision_markers latest
+                  WHERE latest.id=r.id))
     AND (CAST(:event_id AS uuid) IS NULL OR r.id=CAST(:event_id AS uuid))
     AND (CAST(:origin AS text) IS NULL OR r.origin=CAST(:origin AS text))
     AND (CAST(:camera AS text) IS NULL OR r.camera IS NULL OR r.camera=CAST(:camera AS text))
