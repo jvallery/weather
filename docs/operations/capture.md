@@ -30,6 +30,39 @@ Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 - Metrics: the `weather-app` scrape job keeps every `part-of=weather` pod with a `metrics`
   port, so the collectors are scraped without extra config.
 
+## Placement and recovery
+
+The collectors prefer different physical hosts using weight-100 pod anti-affinity
+on `topology.vallery.net/proxmox-host`, matching the `app.kubernetes.io/part-of: weather`
+and `app.kubernetes.io/component: collector` labels. This is a preference, not a
+guarantee: capacity and other scheduling preferences can leave collectors together.
+It stays soft because a Pending collector loses frames permanently. Keep one replica
+per camera; a second collector would poll the same camera and race its writer.
+
+- **Normal restart:** the last measurement was 12–13 seconds from scheduling to Ready,
+  plus shutdown and scheduling time. The 30-second termination grace allows the old
+  process to seal its current chunk.
+- **Node loss with its physical host still reachable:** the collector tolerates an
+  unreachable or NotReady node for 300 seconds. By itself it becomes eligible for the
+  automatic node fence only after that eviction wait, about five minutes after the
+  node is marked lost. The fence must confirm the old node is stopped before releasing
+  its StatefulSet pod. Allow additional time for fencing, scheduling and mounting the
+  shared staging volume: recovery takes several minutes, not the normal restart time.
+  Collector-aware fencing is covered by unit tests; a collector-triggered node failure
+  has not been measured live.
+- **Whole-host loss:** when the host cannot be reached, automatic fencing cannot prove
+  the writer stopped. Recovery waits for a person to confirm physical power-off and
+  for the infrastructure operator to release the old pod safely. There is no bounded
+  recovery time before that confirmation. Never force-delete an unfenced writer.
+
+After a rollout or recovery, verify all three collectors are Ready and compare their
+nodes' `topology.vallery.net/proxmox-host` labels: three different node names alone do
+not prove host separation. Confirm that each new process seals new chunks; Ready
+alone does not prove capture. If two share a host, inspect capacity, taints and the
+admitted pods' scheduling preferences before attempting a move. Missed frames cannot
+be collected later. To undo a placement change, revert its manifest commit and let
+Argo CD apply it.
+
 ## Cadence (config epoch)
 
 | Epoch | `cadence_ms` | Reason |
