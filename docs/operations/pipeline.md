@@ -279,7 +279,9 @@ The old version understands these terminal rows: its normal sweep only syncs the
 and block writes leave them alone. Its exceptional bin-store failure handler can still delete
 bins, even for terminal rows. For a lossless rollback, keep pipeline writers stopped while
 the older image runs; collectors continue, so monitor staging space and repair forward
-promptly. Revert the generated image pin for the serving workloads. After the fixed image
+promptly. Rendering and publication pause: bound that interval by current staging free space
+divided by the measured capture byte rate, with headroom and the existing staging-capacity
+alerts. Revert the generated image pin for the serving workloads. After the fixed image
 returns, requeue only the protected rows by the recovery procedure above and resume the
 writers. Record the stopped workloads in the operational tracker. A bare image rollback
 restores the old deadline/three-failure deletion behavior for pending rows.

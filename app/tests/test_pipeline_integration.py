@@ -1138,6 +1138,7 @@ def test_late_finalization_and_five_store_failures_retain_then_publish_bins(
 @pytest.mark.parametrize("terminal", [False, True])
 def test_keogram_retry_batches_do_not_starve_newer_work(terminal: bool) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
+    start = now.date() - timedelta(days=17)
 
     async def check() -> None:
         admin, worker_db = engine(), engine("weather_worker")
@@ -1151,13 +1152,13 @@ def test_keogram_retry_batches_do_not_starve_newer_work(terminal: bool) -> None:
         try:
             async with worker_db.begin() as connection:
                 await schedule.freeze(connection, SITE, [
-                    past_cycle(now - timedelta(days=n)) for n in range(16)
+                    solar_cycle(start + timedelta(days=n), SITE) for n in range(16)
                 ])
                 # The sixteen oldest unfinished rows must not enter the limited batch.
                 await connection.execute(text(
                     "UPDATE weather.segment SET finalized_at=clock_timestamp() "
-                    "WHERE camera_id='skycam_east' AND starts_at > :cutoff"
-                ), {"cutoff": now - timedelta(days=8)})
+                    "WHERE camera_id='skycam_east' AND cycle_date >= :cutoff"
+                ), {"cutoff": start + timedelta(days=8)})
                 if terminal:
                     # The same fairness is needed when only the video sidecar is failing.
                     await connection.execute(text(
