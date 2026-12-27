@@ -455,8 +455,9 @@ async def gc(
     Under one lock and transaction, re-check eligibility, delete, then commit `gc_deleted`.
     A failed delete rolls back and leaves the key eligible for the next run; other keys
     continue. A crash after deletion but before commit also leaves it eligible: deleting
-    an absent object is harmless, and the retry commits one true audit row. Thus a crash
-    cannot permanently lose the record or leave a false success that suppresses retries.
+    an absent object is harmless, and, while the key stays unreferenced, the retry commits
+    one true audit row. No false success suppresses that retry. An intervening publication
+    can instead keep the key, so this is not a durable record of every attempted deletion.
     A key referenced again after the initial scan gets `gc_kept`. An intent registered
     after deletion sees the key gone and re-uploads under the publisher's usual fence."""
     check_grace(settings)

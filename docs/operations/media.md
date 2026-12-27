@@ -901,9 +901,14 @@ under that lock, GC re-checks eligibility, deletes the object, then commits `gc_
 A failed store delete rolls back, increments `errors` and `weather_gc_errors_total{bucket}`,
 and leaves the key eligible for the next run; the other keys continue. A crash between delete
 and commit also leaves the key eligible: deleting an already absent object is harmless, and
-the retry commits one true audit row. No committed success can suppress that retry.
+the retry commits one true audit row while the key remains unreferenced. No committed
+success can suppress that retry. If a publisher intervenes before recovery, GC keeps its
+key instead; the earlier deletion can then have no audit row.
 A key referenced again after the initial scan is kept and gets `gc_kept` (reported under the
 legacy count name `kept_after_audit`), without a false `gc_deleted` row.
+The database lock does not fence a server-side DELETE that outlives a client timeout or
+process crash. Destructive GC remains disabled pending durable uncertain-delete fencing;
+never treat a transport timeout as proof that the object-store operation has stopped.
 An upload registered after the delete sees the key gone and re-uploads,
 so byte-identical content may be published again (the asset revives after readback) and is a
 GC candidate again from its next tombstone; purged bytes never revive. It **refuses** (exit 3)
