@@ -465,15 +465,16 @@ Later passes may retry stale multipart aborts. An uncertain **object DELETE** is
 its durable fence survives timeout/cancellation and must never be cleared or retried to
 infer completion. Check `weather_object_delete_unresolved` as well as each pass's errors;
 a later pass can report zero new errors while an earlier delete remains quarantined.
-See [unresolved object deletion](#unresolved-object-deletion). The scheduled workload ships
-disabled; retention expiry and destructive GC remain disabled separately.
+See [unresolved object deletion](#unresolved-object-deletion). The scheduled workload runs
+intent recovery and explicit previews; retention expiry and destructive GC remain disabled.
 
 ### Scheduled media maintenance
 
 `python -m weather.publish.maintenance` is a long-lived process separate from the camera
 pipelines and job scheduler. `deploy/k8s/media-maintenance/` declares its Deployment,
-ServiceAccount and NetworkPolicy. It ships at **zero replicas**. When enabled, use exactly
-**one replica with `Recreate`**, so old and new processes cannot overlap during rollout.
+ServiceAccount and NetworkPolicy. It runs **one replica with `Recreate`**, so old and new
+processes cannot overlap during rollout. It was staged at zero replicas until the app image
+contained the entry point; zero replicas remains the way to stop maintenance.
 It mounts the worker database credentials, CA and the same two per-bucket writer keys as
 the pipelines, plus a 64 MiB temporary directory. It has no staging volume or camera access.
 Resource requests are 100m CPU / 128 MiB, with limits 500m / 256 MiB.

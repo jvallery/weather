@@ -1,5 +1,5 @@
-# Ships disabled. Enable one replica only after the image, keys, recovery settings and
-# metrics scrape are ready; see docs/operations/media.md#scheduled-media-maintenance.
+# One writer, with expiry and GC forced to previews. To stop it, set replicas to zero;
+# see docs/operations/media.md#scheduled-media-maintenance.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,7 +15,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: '2'
 spec:
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   revisionHistoryLimit: 3

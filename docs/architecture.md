@@ -22,7 +22,7 @@ All application workloads run in namespace `weather` and are rendered from `depl
 | `tempest-receiver` | Deployment, Recreate | UDP 50222 on the VLAN-10 network attachment `weather-tempest-vlan10` (jvallery/network-infra) → SQLite spool → CNPG | 1 GiB `longhorn-v1-rwo` spool | CNPG only; never transmits on the NAD |
 | `pipeline-<camera>` ×3 | Deployment, replicas 1 | Streaming exposure accumulation → mezzanine, keogram columns, hourly candidates, preview; segment finalize/encode/validate/publish | NFS staging + previews | CNPG, Garage |
 | `scheduler` | Deployment, replicas 1 | Solar schedule, job queue/outbox and scheduled application jobs | – | CNPG |
-| `media-maintenance` | Deployment, Recreate, replicas 0 (disabled); one when enabled | Pending-intent recovery, retention and both-bucket GC candidate inventories; persistent process metrics | – | CNPG, Garage |
+| `media-maintenance` | Deployment, Recreate, replicas 1 | Pending-intent recovery, retention and both-bucket GC candidate inventories; persistent process metrics | – | CNPG, Garage |
 | `intel` | Deployment, replicas 1 | Structured frame classification (Cortex), template-rendered descriptions, embeddings, search documents | – | CNPG, Garage `weather-media` (read-only), Cortex (`cortex.vallery.net/v1`) |
 | `api` | Deployment ×2 | FastAPI public API, media origin (GET/HEAD/range), operator API; mounts no NFS | – | CNPG, Garage `weather-media` (read-only), Cortex embed (query) |
 | `weather-preview` | Deployment, replicas 1 | Serves eligible delayed previews only (same image, shared origin code); the only public-path pod that mounts staging | NFS `previews/` (read-only) | CNPG |
@@ -57,8 +57,8 @@ flowchart LR
 | Store | Contents | Writers | Readers | Recovery |
 |---|---|---|---|---|
 | `weather-pg` | Telemetry raw + normalized, catalog, jobs/outbox, events, editorial revisions, search documents/vectors | migrator, ingest, worker roles; api operator functions | api role (public views), worker roles | WAL (`archive_timeout` 300 s) and a daily base backup to the NAS-backed store `weather-pg-archive` (7 days); jvallery/storage-infra mirrors that bucket to B2. See the [database runbook](operations/database.md#backups-and-wal) |
-| Garage `weather-media` (garage-hdd) | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline | api (read-only key); media-maintenance (disabled) | custody `mirror` → B2 |
-| Garage `weather-originals` (garage-hdd) | One native JPEG per camera per local hour (5 years) | pipeline | media-maintenance (disabled); custody | custody `mirror` → B2 |
+| Garage `weather-media` (garage-hdd) | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline | api (read-only key); media-maintenance | custody `mirror` → B2 |
+| Garage `weather-originals` (garage-hdd) | One native JPEG per camera per local hour (5 years) | pipeline | media-maintenance; custody | custody `mirror` → B2 |
 | NFS `weather-staging` | Sealed chunks, per-segment mezzanine, `previews/` (about 1 h of generations; pointer rows in `camera_preview` expire at capture + 3,600 s) | collectors (own dir), pipelines | pipelines; `weather-preview` (previews, read-only) | Disposable; never backed up |
 | Spool PVC | Undrained UDP datagrams | receiver | receiver | Drains to CNPG |
 
@@ -137,11 +137,11 @@ These rules hold across the code base. A change that breaks one is a design chan
 
 **Objects and recovery.**
 
-- `weather-media` holds videos, posters, keograms, sanitized stills and sidecars; the media origin holds only its read-only key. `weather-originals` holds the private hourly JPEGs. The pipelines and disabled media-maintenance workload project the per-bucket writer keys; no public reader gets the originals key. Keys are content-addressed and immutable (`<class>/<sha256>.<ext>`); a writer never overwrites a different hash.
+- `weather-media` holds videos, posters, keograms, sanitized stills and sidecars; the media origin holds only its read-only key. `weather-originals` holds the private hourly JPEGs. The pipelines and media-maintenance workload project the per-bucket writer keys; no public reader gets the originals key. Keys are content-addressed and immutable (`<class>/<sha256>.<ext>`); a writer never overwrites a different hash.
 - Previews are not stored in object storage or backed up. The pipeline writes them to the staging share's `previews/` directory with a database pointer, and only `weather-preview` mounts that directory. The `api` never mounts NFS, so a NAS outage cannot block its start-up or current conditions.
 - No object referenced by any restorable catalog state is deleted: GC grace (90 days) exceeds the PITR window and the B2 version retention. After a restore, the reconcile job checks every referenced object and marks missing ones `unavailable`, a state the UI already shows. Keograms follow the stills lifecycle, not video expiry.
 - Retention: videos 365 days, hourly originals 5 years. A hard purge for third-party privacy overrides GC grace only on Jason's explicit instruction and leaves an audit row ([media runbook](operations/media.md)).
-- Media maintenance is a separate single-process, `Recreate` workload, shipped at zero replicas. Its 120-second cycle recovers stale pending intents and explicitly dry-runs expiry and GC in both buckets. All three deletion/expiry flags remain false; it neither scans/repairs sidecars nor aborts multipart uploads. Explicit GC dry runs can inventory without configured recovery windows; this does not establish that deletion is safe. Write-capable GC requires verified recovery windows and the grace guard. The metrics server survives individual pass failures; [the runbook](operations/media.md#scheduled-media-maintenance) defines enablement and verification.
+- Media maintenance is a separate single-process, `Recreate` workload with one replica. Its 120-second cycle recovers stale pending intents and explicitly dry-runs expiry and GC in both buckets. All three deletion/expiry flags remain false; it neither scans/repairs sidecars nor aborts multipart uploads. Explicit GC dry runs can inventory without configured recovery windows; this does not establish that deletion is safe. Write-capable GC requires verified recovery windows and the grace guard. The metrics server survives individual pass failures; [the runbook](operations/media.md#scheduled-media-maintenance) defines enablement and verification.
 
 **AI descriptions.**
 
