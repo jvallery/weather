@@ -25,14 +25,12 @@ spec:
   # Changing this rolls all 3 instances (replicas first, then one switchover). The app auto-syncs
   # main, so take a fresh on-demand Backup before merging a change to it.
   priorityClassName: estate-production
-  minSyncReplicas: 1
-  maxSyncReplicas: 1
   # Estate CNPG default for quorum-sync clusters (the operator is owned by
   # jvallery/estate-platform): the primary
   # isolation check is off. In CNPG 1.30 it kills a primary when one API GET
   # misses a hard-coded 500 ms AND any member is unreachable, so a planned
   # worker stop plus API latency failed over cortex-rag on 2026-11-05. With
-  # minSyncReplicas 1 an isolated primary cannot commit, so RPO 0 holds
+  # one required synchronous standby an isolated primary cannot commit, so RPO 0 holds
   # without it. The check is read at probe time: changing it rolls nothing.
   probes:
     liveness:
@@ -137,6 +135,10 @@ spec:
     labels:
       app.kubernetes.io/part-of: weather
   postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
     parameters:
       archive_timeout: 300s
       synchronous_commit: 'on'
