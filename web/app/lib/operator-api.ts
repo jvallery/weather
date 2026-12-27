@@ -120,6 +120,23 @@ function plainProblem(value: string, name: string, max: number): string | null {
 }
 const tagKey = (tags: readonly Tag[]) => JSON.stringify([...tags].map((item) => [item.visibility, item.tag]).sort());
 
+/** Replay local edits against a newer revision, keeping untouched fields current. */
+export function reloadDraft(original: Subject, draft: Draft, latest: Subject): Draft {
+  const base = draftFrom(original);
+  const next = draftFrom(latest);
+  next.reason = draft.reason;
+  if (draft.description !== base.description && !draft.clearDescription) next.description = draft.description;
+  next.clearDescription = draft.clearDescription && latest.description?.human != null;
+  if (draft.note !== base.note && !draft.clearNote) next.note = draft.note;
+  next.clearNote = draft.clearNote && latest.note !== null;
+  if (draft.favorite !== base.favorite) next.favorite = draft.favorite;
+  if (draft.posterFrame !== base.posterFrame) next.posterFrame = draft.posterFrame;
+  if (draft.label !== base.label) next.label = draft.label;
+  if (draft.visibility !== base.visibility) next.visibility = draft.visibility;
+  if (tagKey(draft.tags) !== tagKey(base.tags)) next.tags = draft.tags;
+  return next;
+}
+
 /** Only changed fields are sent; client checks mirror the server and never truncate. */
 export function buildPatch(subject: Subject, draft: Draft, rebase = false): { body: SubjectPatch | null; errors: string[] } {
   const errors: string[] = [];
