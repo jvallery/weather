@@ -92,7 +92,7 @@
         "version": "24.24.0-trixie-slim",
         "digest": "sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb",
         "image": "registry.vallery.net/jvallery/weather-node-base",
-        "source": "mirrors.txt (weather-node-base); Dockerfile.web; Dockerfile.ci; web/package.json engines 24.22.3",
+        "source": "mirrors.txt (weather-node-base); Dockerfile.web; Dockerfile.ci; web/package.json engines 24.24.0",
         "read_at": "2026-12-25"
       },
       "upstream": {

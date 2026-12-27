@@ -1,8 +1,11 @@
 # Development and checks
 
-Toolchains: CPython 3.14.9, uv 0.13.5, Node 24.22.3, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
+Toolchains: CPython 3.14.9, uv 0.13.5, Node 24.24.0, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
 Install these versions. Run `uv sync --frozen`, then
 `cd web && pnpm install --frozen-lockfile --ignore-scripts`.
+The three Node packages set `engineStrict: true` and `strictPeerDependencies: true` in their own
+`pnpm-workspace.yaml`; pnpm 12 does not read these settings from `.npmrc`. An install under a different
+Node release fails with `ERR_PNPM_UNSUPPORTED_ENGINE`. Keep these files in the Docker install layers too.
 
 Locally, run only `scripts/ci.sh lint typecheck unit` and the image-free supply-chain scan.
 `integration`, `all`, image builds, SBOM generation and browser suites run only on the estate-ci

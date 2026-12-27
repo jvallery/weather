@@ -44,8 +44,8 @@ if "node" in wanted and not (root / "nodejs").exists():
     archive = tarfile.open(
         fileobj=io.BytesIO(
             download(
-                "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
-                "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+                "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+                "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
             )
         )
     )

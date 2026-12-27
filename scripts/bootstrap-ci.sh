@@ -16,6 +16,7 @@ named "/uv-$(uv --version 2>/dev/null | cut -d' ' -f2)-py3-" || missing+=(uv)
 if (( ${#missing[@]} )); then python3 scripts/bootstrap_ci.py "${missing[@]}"; fi
 export PATH="$WEATHER_CI_TOOLS/bin:$WEATHER_CI_TOOLS:$WEATHER_CI_TOOLS/nodejs/bin:$PATH"
 has_pnpm || npm install --global --prefix "$WEATHER_CI_TOOLS" "pnpm@$pnpm_version" --ignore-scripts --no-audit --no-fund
+echo "CI toolchain: Node $(node --version), pnpm $(pnpm --version)"
 # Keep the uv environment out of the checkout so the gitleaks scan of `.` needs no path
 # exception (weather#336). For the same reason mypy and ruff write no cache; nothing reads it again.
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-${RUNNER_TEMP:-/tmp}/weather-ci-venv}"
