@@ -131,7 +131,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 
 **Database.**
 
-- `weather-pg` has three instances on `longhorn-v1-rwo` with one synchronous standby (`minSyncReplicas` and `maxSyncReplicas` 1, `synchronous_commit=on`) and required anti-affinity across Proxmox hosts. Tables are not partitioned; time columns use BRIN. Revisit above about 200 million telemetry rows.
+- `weather-pg` has three instances on `longhorn-v1-rwo` with one synchronous standby (`postgresql.synchronous`: `method: any`, `number: 1`, `dataDurability: required`; `synchronous_commit=on`) and required anti-affinity across Proxmox hosts. Writes wait when no standby is available. Tables are not partitioned; time columns use BRIN. Revisit above about 200 million telemetry rows.
 - Migrations are Alembic, run by the sync-hook Job `weather-migrate` at wave 1 under a dedicated migrator role; database clients start at wave 2 or later. Migrations have run in production, so every change is expand and contract.
 - Aggregates are computed on read with SQL `date_bin` plus coverage and carry an evidence count and hash, not ID lists. Nothing is stored, so a corrected or late row changes the next read.
 
