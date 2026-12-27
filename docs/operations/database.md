@@ -439,7 +439,9 @@ URLs, ports, paths, IP addresses, wildcards and qualified domains fail engine cr
 with `DatabaseConfigurationError`, without logging the value or falling back. The
 database, port, role validation and verify-full TLS are unchanged. Change the host,
 mounted CA and network selectors together, following [recovery](recovery.md#4-prepare-the-new-databases-production-binding-not-rehearsed).
-The CI-only URL is not a recovery setting. A bad binding prevents startup/readiness and is visible through
+The database drill's source reader uses the same setting and validation, defaulting
+to `weather-pg-ro`; its isolated copy target is separate. The CI-only URL is not a
+recovery setting. A bad binding prevents startup/readiness and is visible through
 the existing workload and endpoint health alerts.
 
 `weather.db.connection.wait_for_database` retries the first connection for up

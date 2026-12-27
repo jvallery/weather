@@ -3,12 +3,15 @@
 
 import datetime as dt
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import yaml
+from weather.db import connection
+from weather.db.connection import DatabaseConfigurationError
 
 ROOT = Path(__file__).resolve().parents[2]
 # A PostgreSQL 16.16 trixie build of the mirrored CNPG image: CNPG reads the major
@@ -25,6 +28,30 @@ spec.loader.exec_module(drill)
 
 
 class DatabaseManifestTests(unittest.TestCase):
+    def test_drill_source_binding_and_fail_closed_override(self):
+        environment = {
+            "JOB_NAME": "weather-pg-restore-drill-test",
+            "JOB_UID": "test-uid",
+            "DATABASE_CREDENTIAL_DIRECTORY": "/unused",
+        }
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(drill, "Kube"),
+            patch.object(Path, "read_text", return_value="unused"),
+        ):
+            # A default-binding rollback works even before the image has the new helper.
+            with patch.dict(connection.__dict__):
+                del connection.database_host
+                self.assertEqual(drill.Drill().source_host, "weather-pg-ro")
+                os.environ["DATABASE_HOST"] = "recovered-pg-ro"
+                with self.assertRaises(ImportError):
+                    drill.Drill()
+            os.environ["DATABASE_HOST"] = "recovered-pg-ro"
+            self.assertEqual(drill.Drill().source_host, "recovered-pg-ro")
+            os.environ["DATABASE_HOST"] = ""
+            with self.assertRaises(DatabaseConfigurationError):
+                drill.Drill()
+
     def test_role_probe_has_only_the_five_logins_and_ca_without_api_access(self):
         probe = yaml.safe_load((ROOT / "deploy/acceptance/restore/role-logins.yaml").read_text())
         pod = probe["spec"]["template"]["spec"]
@@ -284,6 +311,7 @@ class DatabaseManifestTests(unittest.TestCase):
             with self.subTest(installed=installed, available=available):
                 runner = drill.Drill.__new__(drill.Drill)
                 runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
+                runner.source_host = "recovered-pg-ro"
                 runner.receipt, runner.max_rpo = {}, 93600
                 runner.get_copy = Mock(return_value=None)
                 runner.create, runner.delete = Mock(), Mock()
@@ -299,11 +327,15 @@ class DatabaseManifestTests(unittest.TestCase):
                 # Production's version cannot mask a stale restored extension.
                 source = {**copy, "vector": "0.8.7", "vector_default": "0.8.7"}
                 with (
-                    patch.object(drill, "counts", AsyncMock(side_effect=[copy, copy, source])),
-                    patch.object(drill.ssl, "create_default_context"),
+                    patch.object(
+                        drill, "counts", AsyncMock(side_effect=[copy, copy, source])
+                    ) as counts,
+                    patch.object(drill.ssl, "create_default_context") as tls,
                     patch("builtins.print"),
                 ):
                     self.assertEqual(runner.run(), expected)
+                    self.assertEqual(counts.call_args.args[0]["host"], "recovered-pg-ro")
+                    self.assertIs(counts.call_args.args[0]["ssl"], tls.return_value)
                 self.assertEqual(runner.receipt["vector"], installed)
                 self.assertEqual(runner.receipt["vector_default"], available)
                 self.assertEqual(runner.receipt["vector_matches"], expected)
