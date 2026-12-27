@@ -24,12 +24,12 @@ from weather.db.models import metadata
 from weather.pipeline import metrics, schedule, synthetic
 from weather.pipeline.intake import Expected
 from weather.pipeline.keogram import Region, Sample
-from weather.pipeline.keogram_publish import Keograms, write_bins
+from weather.pipeline.keogram_publish import Due, Keograms, due, write_bins
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.summary import AggregateWeather
 from weather.pipeline.worker import PipelineConfig, Worker
 from weather.publish.model import MEDIA_BUCKET, ORIGINALS_BUCKET
-from weather.publish.objects import ObjectStore
+from weather.publish.objects import ObjectStore, StoreError
 from weather.publish.publisher import Publisher
 from weather.scheduler.registry import JobContext
 from weather.timemodel import (
@@ -796,7 +796,9 @@ def test_a_failed_keogram_leaves_its_video_published(tmp_path: Path) -> None:
             assert {(s.state, s.reason, s.attempts) for s in states} == {
                 ("failed", "publish_failed", 3)
             }
-            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 0
+            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 240
+            await worker.step(now + timedelta(minutes=10))
+            assert await due(worker_db, "skycam_east") == []
             async with api.connect() as connection:
                 videos = list(
                     await connection.execute(
@@ -949,7 +951,7 @@ def test_a_fresh_keogram_is_embargoed_from_its_newest_bin(tmp_path: Path) -> Non
 def test_bin_merge_keeps_the_best_capture_and_superseded_segments_fail(tmp_path: Path) -> None:
     """`write_bins` merges by (distance, capture time, capture ID): a worse sample never replaces
     a better one, whichever block (or re-render) delivers it. A superseded segment's keogram
-    fails and its bins go."""
+    fails but retains its bins for recovery."""
     now = datetime.now(UTC).replace(microsecond=0)
     cycle = past_cycle(now)
 
@@ -1002,7 +1004,7 @@ def test_bin_merge_keeps_the_best_capture_and_superseded_segments_fail(tmp_path:
             kept = await write(sample(2, 350, "z", 4), sample(2, 350, "a10", 5),
                                sample(2, 350, "a9", 6))
             assert (kept.capture_id, bytes(kept.strip)[:1]) == ("a10", b"\x05")
-            # A clock correction supersedes the segment: its keogram fails and its bins go.
+            # A clock correction supersedes the segment: stop retrying but retain its bins.
             async with admin.begin() as connection:
                 await connection.execute(
                     text("UPDATE weather.segment SET current=false WHERE id=:id"),
@@ -1024,7 +1026,130 @@ def test_bin_merge_keeps_the_best_capture_and_superseded_segments_fail(tmp_path:
                     admin, "SELECT count(*) AS n FROM weather.keogram_bin WHERE segment_id=:id",
                     id=segment.id,
                 )
-            )[0].n == 0
+            )[0].n == 1
+        finally:
+            await admin.dispose()
+            await worker_db.dispose()
+
+    asyncio.run(check())
+
+
+def test_late_finalization_and_five_store_failures_retain_then_publish_bins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    cycle = past_cycle(now - timedelta(hours=13))
+
+    async def check() -> None:
+        admin, worker_db = engine(), engine("weather_worker")
+        buckets = stores()
+        try:
+            async with worker_db.begin() as connection:
+                await schedule.freeze(connection, SITE, [cycle])
+            segment = (await rows(
+                admin, "SELECT * FROM weather.segment WHERE camera_id='skycam_east' "
+                "AND kind='daytime'",
+            ))[0]
+            job = schedule.SegmentJob(
+                "skycam_east", segment.cycle_date, "daytime", segment.revision,
+                segment.starts_at, segment.ends_at, segment.frames,
+            )
+            captured = int(segment.starts_at.timestamp()) * 1_000_000
+            sample = Sample(0, 0, captured, "late-capture", captured, None, bytes(H * 3))
+            async with worker_db.begin() as connection:
+                await write_bins(connection, job, REGION, [sample], None)
+            publisher = Publisher(worker_db, buckets)
+
+            def keograms() -> Keograms:
+                return Keograms(worker_db, publisher, REGION, asyncio.get_running_loop())
+
+            assert now - segment.ends_at > timedelta(hours=13)
+            await keograms().sweep("skycam_east", now)
+            assert await due(worker_db, "skycam_east") == []
+            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 1
+            async with worker_db.begin() as connection:
+                await connection.execute(
+                    text("UPDATE weather.segment SET finalized_at=clock_timestamp() WHERE id=:id"),
+                    {"id": segment.id},
+                )
+
+            original = ObjectStore.head
+            failures = 0
+
+            async def flaky_head(store: ObjectStore, key: str) -> Any:
+                nonlocal failures
+                if failures < 5:
+                    failures += 1
+                    raise StoreError("head", 503)
+                return await original(store, key)
+
+            monkeypatch.setattr(ObjectStore, "head", flaky_head)
+            for attempt in range(5):
+                # A restart loses the in-memory backoff, not the pending data or revision.
+                await keograms().sweep("skycam_east", now + timedelta(minutes=attempt))
+                row = (await rows(
+                    admin, "SELECT state,attempts,expected_revision FROM weather.keogram "
+                    "WHERE segment_id=:id", id=segment.id,
+                ))[0]
+                assert (row.state, row.attempts, row.expected_revision) == ("pending", 0, 0)
+                assert (await rows(
+                    admin, "SELECT count(*) AS n FROM weather.keogram_bin",
+                ))[0].n == 1
+            await keograms().sweep("skycam_east", now + timedelta(minutes=5))
+            assert failures == 5
+            row = (await rows(
+                admin, "SELECT state,observed,attempts FROM weather.keogram WHERE segment_id=:id",
+                id=segment.id,
+            ))[0]
+            assert (row.state, row.observed, row.attempts) == ("partial", 1, 0)
+            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 0
+            published = await rows(
+                admin, "SELECT p.revision,pa.role FROM weather.publication p "
+                "JOIN weather.publication_asset pa ON pa.publication_id=p.id "
+                "JOIN public_api.assets a ON a.id=pa.asset_id WHERE p.product='keogram'",
+            )
+            assert {(r.revision, r.role) for r in published} == {
+                (1, role) for role in ("keogram", "keogram_thumb", "sidecar")
+            }
+        finally:
+            for store in buckets.values():
+                await store.aclose()
+            await admin.dispose()
+            await worker_db.dispose()
+
+    asyncio.run(check())
+
+
+def test_keogram_retry_batches_do_not_starve_newer_work() -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    async def check() -> None:
+        admin, worker_db = engine(), engine("weather_worker")
+        attempted: set[Any] = set()
+
+        class Failing(Keograms):
+            async def process(self, item: Due) -> None:
+                attempted.add(item.segment_id)
+                raise StoreError("head", 503)
+
+        try:
+            async with worker_db.begin() as connection:
+                await schedule.freeze(connection, SITE, [
+                    past_cycle(now - timedelta(days=n)) for n in range(8)
+                ])
+                await connection.execute(text(
+                    "UPDATE weather.segment SET finalized_at=clock_timestamp() "
+                    "WHERE camera_id='skycam_east'"
+                ))
+            keograms = Failing(
+                worker_db, Publisher(worker_db, {}), REGION, asyncio.get_running_loop(),
+            )
+            await keograms.sweep("skycam_east", now)
+            assert len(attempted) == 12
+            # Even during the old batch's backoff, all four newer rows are reached.
+            await keograms.sweep("skycam_east", now + timedelta(seconds=10))
+            assert len(attempted) == 16
+            assert {r.attempts for r in await rows(admin, "SELECT attempts FROM weather.keogram")} == {0}
         finally:
             await admin.dispose()
             await worker_db.dispose()

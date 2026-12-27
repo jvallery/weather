@@ -225,15 +225,57 @@ Keograms (#37, `keogram.py`, `keogram_publish.py`) come from the same decode as 
 - **Status** per segment in `weather.keogram`, created `pending` when the schedule freezes the
   segment: `published` (every bin observed), `partial` (reason `gaps`), `unavailable`
   (`no_observations`, `withdrawn`, or `deadline_missed`: the deadline job marks a segment that
-  never rendered a block, as it does its video, and a late render revives it; the pipeline
-  marks one still unfinished after the late-render window) or `failed` (`extraction`, `store`,
+  never rendered a block, as it does its video, and a late render revives it) or `failed` (`extraction`, `store`,
   `region_changed`, `region_config`, `superseded` for a segment a clock correction replaced,
-  `publish_failed` after 3 attempts a minute apart). A final status other than pending drops the
-  segment's bins. The video never waits for its keogram: it publishes with
+  `publish_failed` after 3 non-transient errors a minute apart). A film still rendering after
+  12 hours keeps its pending keogram and bins until finalization; no deadline publishes an
+  incomplete image while blocks can still arrive. Transport and database connectivity errors,
+  object-store timeouts, throttling and server errors, missing-object readback and publication
+  revision/fence races retry without consuming that three-error budget. Permanent errors end
+  automatic publication but retain any bins for recovery, including when a product is
+  withdrawn or superseded. Only a verified successful publication automatically deletes bins.
+  The twelve-row work batch excludes unfinished current films and orders by least recently
+  attempted, so an old failing publication or sidecar cannot starve new work.
+  The video never waits for its keogram: it publishes with
   `"keogram": {"state": "pending"}` in its sidecar, and the final status follows as a
   sidecar-only video revision once the keogram's embargo has lapsed. Withdrawing any keogram
   file withdraws the keogram: `public_api.assets` then serves none of its files. Keograms
   follow the stills lifecycle, not the video expiry.
+
+### Retained keogram recovery
+
+Inspect `weather.keogram` joined to `weather.segment` and `weather.keogram_bin` by
+`segment_id`: state/reason, attempts, film finalization, bin count and sum of
+`octet_length(strip)`. The existing `weather_pipeline_failures_total{stage="keogram"}`
+counts retry failures; `weather_pipeline_keograms_total{state="failed"}` counts terminal
+failures. Investigate retained rows alongside those metrics and database capacity.
+
+At the maximum geometry, one segment retains at most `1440 * 512 * 3 = 2,211,840`
+strip bytes. Six segments per day (two per camera) add at most **0.01236 GiB/day** of
+strip payload during a complete publication outage, plus database row/index and backup
+overhead. Normal successful publication adds no retained daily growth. Failed rows have
+no automatic expiry; they need repair or an explicit disposition, not a storage-age purge.
+
+To retry a repaired terminal failure, first confirm its exact segment and current revision,
+that its recorded region and bins are usable, and that it is not withdrawn. With that
+camera's single writer stopped, set only that row to `state='pending', reason=NULL,
+attempts=0, video_synced=false, updated_at=clock_timestamp()`. Keep `expected_revision`
+for acknowledgement-loss/idempotency recovery; revision conflicts reset it themselves.
+Resume the writer: a finalized film publishes on the next sweep; an unfinished film waits.
+Do not revive a superseded or withdrawn product by changing catalog fences or tombstones.
+If a person gives up the image, mark that exact row `failed` with reason
+`operator_abandoned` and `video_synced=false`; this stops attempts without deleting data.
+Deleting bins is a separate, explicit data-disposal operation requiring a verified restorable
+copy or the data owner's decision. Old `deadline_missed` rows whose bins were already deleted
+cannot be reconstructed from this change alone; new blocks retain the existing revival path.
+
+No schema change is needed. Before reverting to an older application image, stop the affected
+pipeline writers and protect retained pending rows by setting them to `failed` with reason
+`rollback_retained` and `video_synced=false` (preserve bins, region and expected revision).
+The old version understands these terminal rows and will not retry or delete their bins.
+Revert the generated image pin, then resume writers; after the fixed image returns, requeue
+only those protected rows by the recovery procedure above. A bare image rollback without
+this step restores the old deadline/three-failure deletion behavior for pending rows.
 
 ### Keogram regions
 
