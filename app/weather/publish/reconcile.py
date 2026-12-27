@@ -19,10 +19,12 @@ from .model import StagedObject
 from .objects import ObjectStore, StoreError
 from .publisher import ReadbackFailed, verify
 
-# An active publisher stages (uploads and reads back) well inside this; younger intents are
-# left alone. A publisher still staging past it may find its intent orphaned; it then fails
-# with IntentResolved and its caller retries with a new intent. Nothing inconsistent results.
-INTENT_GRACE = timedelta(hours=1)
+# Leave young publishers alone, but allow recovery before the shortest caller deadline:
+# pipeline.poster.DEADLINE is 20 minutes; finalize, hourly and keogram_publish use one
+# hour, as does schedule's unavailable-video publication. At 10 minutes, a stalled
+# publisher can race reconciliation; catalog.gate/commit still fence both attempts.
+# A publisher whose incomplete upload is orphaned retries with a new intent.
+INTENT_GRACE = timedelta(minutes=10)
 MULTIPART_STALE = timedelta(hours=6)
 BATCH = 100
 SIDECAR_PAGE = 500

@@ -408,9 +408,13 @@ weather media reconcile
 Run it from a pod with both bucket keys and Garage egress, which today means a
 pipeline pod. It is idempotent and prints counts:
 
-- `committed`: a pending intent older than 1 hour that is still valid (its
+- `committed`: a pending intent older than 10 minutes that is still valid (its
   objects read back, it holds the newest fence, its deadline hasn't passed and
   the revision still matches) is committed through the same fenced commit.
+  Younger intents are left to their publishers. Ten minutes leaves recovery time before
+  the poster publisher's 20-minute deadline and the video, hourly and keogram publishers'
+  one-hour deadlines. A stalled publisher may race recovery; the normal fence and revision
+  checks still apply. Stills are never committed without their selection row.
 - `orphaned`: any other stale intent is marked `orphan` with a fixed reason:
   `superseded`, `deadline`, `revision_conflict`, `withdrawn`,
   `private_reference`, `missing_object` (absent), `object_mismatch` (present
@@ -844,6 +848,14 @@ An asset that an unexpired product also publishes is kept. Video expiry never to
 events, `weather_day` or slot rows. Both flags are off; enabling them is planned work, tracked outside this repository. #38 extends the hourly rule
 to its slot rows. Metric: `weather_expiry_candidates{rule}`.
 
+Favorites, private notes and chosen poster frames are editorial metadata, **not retention
+pins**. The same video age rule applies to edited and unedited videos, including a manually
+chosen poster and all older publication revisions. Expiry preserves the video and editorial
+history rows (favorite, note and frame choice included), but does not promise their media
+will remain playable. A chosen poster shared with an unexpired publication stays under the
+shared-asset rule above. This keeps the finite video retention policy independent of edits;
+the editor's favorite control is not an archive or backup control.
+
 ### Media bucket capacity
 
 The quota of `weather-media` is 1,099.5 GB (1 TiB). The plan keeps the steady state below 80% of
@@ -884,11 +896,20 @@ GC deletes only bytes no restorable catalog state references: keys of `orphan` u
 resolved more than `WEATHER_GC_GRACE_DAYS` (90) ago, and `expired` assets tombstoned more than
 grace ago. It keeps a key any `media_asset` row, pending or committed intent, or orphan still
 inside grace names. Each deletion is fenced by a per-object-key transaction lock that the
-publisher also takes when it registers an intent and when it commits: under the lock GC
-re-checks the candidate and commits its `gc_deleted` row, then under the lock again deletes
-only if no pending intent or live row references the key (otherwise the audited bytes stay,
-`kept_after_audit`, with a `gc_kept` row that supersedes the `gc_deleted` one, so the key can
-be collected later). An upload registered after the delete sees the key gone and re-uploads,
+publisher also takes when it registers an intent and when it commits: in one transaction,
+under that lock, GC re-checks eligibility, deletes the object, then commits `gc_deleted`.
+A failed store delete rolls back, increments `errors` and `weather_gc_errors_total{bucket}`,
+and leaves the key eligible for the next run; the other keys continue. A crash between delete
+and commit also leaves the key eligible: deleting an already absent object is harmless, and
+the retry commits one true audit row while the key remains unreferenced. No committed
+success can suppress that retry. If a publisher intervenes before recovery, GC keeps its
+key instead; the earlier deletion can then have no audit row.
+A key referenced again after the initial scan is kept and gets `gc_kept` (reported under the
+legacy count name `kept_after_audit`), without a false `gc_deleted` row.
+The database lock does not fence a server-side DELETE that outlives a client timeout or
+process crash. Destructive GC remains disabled pending durable uncertain-delete fencing;
+never treat a transport timeout as proof that the object-store operation has stopped.
+An upload registered after the delete sees the key gone and re-uploads,
 so byte-identical content may be published again (the asset revives after readback) and is a
 GC candidate again from its next tombstone; purged bytes never revive. It **refuses** (exit 3)
 unless
@@ -897,7 +918,7 @@ unless
 set and grace ≥ max(both) + 7 days. Originals need `WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED`.
 With `WEATHER_GC_ENABLED` false (the default) it only counts candidates. The scheduler runs it
 for `weather-media` only once it is enabled and given a key; metrics `weather_gc_candidates`,
-`weather_gc_deletions_total`, `weather_gc_refusals_total{reason}`.
+`weather_gc_deletions_total`, `weather_gc_errors_total{bucket}`, `weather_gc_refusals_total{reason}`.
 
 ### Hard purge
 

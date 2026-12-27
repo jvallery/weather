@@ -715,9 +715,12 @@ def test_expiry_dry_runs_list_only_what_retention_covers_and_apply_tombstones(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("failure", ["delete", "audit"])
 def test_gc_deletes_only_unreferenced_objects_past_grace_and_refuses_unguarded(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
 ) -> None:
+    from weather.scheduler import lifecycle
+
     async def check() -> None:
         worker, buckets = engine("weather_worker"), stores()
         media = buckets[MEDIA_BUCKET]
@@ -769,13 +772,44 @@ def test_gc_deletes_only_unreferenced_objects_past_grace_and_refuses_unguarded(
                 "tombstone_candidates": 5,
                 "deleted": 0,
                 "kept_after_audit": 0,
+                "errors": 0,
             }
             assert await media.head(orphan_keys[0]) is not None
             enabled = LifecycleSettings(
                 gc_enabled=True, pitr_window_days=30, b2_version_retention_days=40
             )
+            real_delete, real_event = media.delete, lifecycle._event
+            failed = False
+
+            async def fail_delete(key: str) -> None:
+                nonlocal failed
+                if key == orphan_keys[0] and not failed:
+                    failed = True
+                    raise StoreError("delete")
+                await real_delete(key)
+
+            async def fail_audit(connection: Any, action: str, *args: Any) -> None:
+                await real_event(connection, action, *args)
+                if action == "gc_deleted":
+                    raise RuntimeError("crash after delete before commit")
+
+            if failure == "delete":
+                monkeypatch.setattr(media, "delete", fail_delete)
+                first = await gc(worker, media, enabled)
+                assert first["deleted"] == 5 and first["errors"] == 1
+                assert await media.head(orphan_keys[0]) is not None
+            else:
+                monkeypatch.setattr(lifecycle, "_event", fail_audit)
+                with pytest.raises(RuntimeError, match="crash after delete"):
+                    await gc(worker, media, enabled)
+                assert await media.head(orphan_keys[0]) is None
+                monkeypatch.setattr(lifecycle, "_event", real_event)
+            assert not await rows(
+                worker, "SELECT id FROM weather.object_event "
+                "WHERE action='gc_deleted' AND object_key=:key", key=orphan_keys[0],
+            )
             done = await gc(worker, media, enabled)
-            assert done["deleted"] == 6
+            assert done["deleted"] == (1 if failure == "delete" else 6)
             assert await media.head(orphan_keys[0]) is None
             # The orphan inside grace and every referenced or in-grace object remain.
             assert await media.head(orphan_keys[1]) is not None
@@ -975,7 +1009,7 @@ def test_hourly_backlog_reselects_expired_and_rowless_slots_with_sealed_input(
     asyncio.run(check())
 
 
-def test_gc_kept_supersedes_gc_deleted_when_a_publish_intervenes(
+def test_gc_keeps_a_key_referenced_after_the_scan_under_the_publisher_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import weather.scheduler.lifecycle as lifecycle
@@ -1011,27 +1045,30 @@ def test_gc_kept_supersedes_gc_deleted_when_a_publish_intervenes(
             """
             await admin(insert, c=CAMERA, k="2020-02-01/daytime", m=manifest, state="orphan",
                         reason="deadline", age=100)
-            real = lifecycle._event
+            real = lifecycle.lock_object
+            raced = False
 
-            async def racing(connection: Any, action: str, *args: Any) -> None:
-                await real(connection, action, *args)
-                if action == "gc_deleted":
-                    # A publisher registers an intent for the same bytes in between.
+            async def racing(connection: Any, object_key: str) -> None:
+                nonlocal raced
+                if not raced:
+                    raced = True
+                    # An intent registers after the scan, before GC takes the key lock.
                     await admin(insert, c=CAMERA, k="2020-02-02/daytime", m=manifest,
                                 state="pending", reason=None, age=0)
+                await real(connection, object_key)
 
-            monkeypatch.setattr(lifecycle, "_event", racing)
+            monkeypatch.setattr(lifecycle, "lock_object", racing)
             done = await gc(worker, media, enabled)
             assert done["deleted"] == 0 and done["kept_after_audit"] == 1
             assert await media.head(key) is not None
-            monkeypatch.setattr(lifecycle, "_event", real)
+            monkeypatch.setattr(lifecycle, "lock_object", real)
             events = [
                 r.action
                 for r in await rows(
                     worker, "SELECT action FROM weather.object_event ORDER BY created_at"
                 )
             ]
-            assert events == ["gc_deleted", "gc_kept"]
+            assert events == ["gc_kept"]
             # That intent later fails for good and its grace passes: gc_kept is the latest GC
             # event, so the key is a candidate again and is collected.
             await admin(

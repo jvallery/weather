@@ -16,11 +16,14 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from weather.pipeline import synthetic
+from weather.publish.objects import StoreError
 from weather.scheduler import cleanup as cleanup_module
+from weather.scheduler import lifecycle
 from weather.scheduler.cleanup import (
     CONDITION_QUERIES,
     ChunkRow,
@@ -49,6 +52,82 @@ T0 = datetime(2026, 10, 23, 15, 0, tzinfo=UTC)
 LAG = timedelta(seconds=6)
 REQUIRED = dict.fromkeys(("keogram", "hourly"), Mode.REQUIRED)
 EXPECTED = (2000, 0, W, H)  # cadence_ms, phase_ms, width, height of the corpus
+
+
+def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transaction-aware fake checks failure isolation and the audit/delete boundary."""
+    class Database:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, str]] = []
+            self.pending: list[tuple[str, str]] = []
+            self.locked = False
+
+        @contextlib.asynccontextmanager
+        async def connect(self) -> AsyncIterator[Any]:
+            yield self
+
+        @contextlib.asynccontextmanager
+        async def begin(self) -> AsyncIterator[Any]:
+            self.pending = []
+            try:
+                yield self
+                self.events.extend(self.pending)
+            finally:
+                self.pending = []
+                self.locked = False
+
+        async def execute(self, statement: Any, params: Any) -> Any:
+            sql = str(statement)
+            if "pg_advisory_xact_lock" in sql:
+                self.locked = True
+                return None
+            if sql == lifecycle.STILL_UNREFERENCED:
+                assert self.locked
+                return SimpleNamespace(scalar_one=lambda: True)
+            assert sql in (lifecycle.GC_ORPHANS, lifecycle.GC_TOMBSTONES)
+            keys = [] if sql == lifecycle.GC_TOMBSTONES else [
+                key for key in ("first", "second")
+                if ("gc_deleted", key) not in self.events
+                and (params["only"] is None or params["only"] == key)
+            ]
+            return SimpleNamespace(all=lambda: [SimpleNamespace(object_key=k) for k in keys])
+
+    db = Database()
+
+    async def event(connection: Any, action: str, bucket: str, key: str, *args: Any) -> None:
+        assert connection.locked
+        connection.pending.append((action, key))
+
+    class Store:
+        bucket = "weather-media"
+        failed = False
+        objects = {"first", "second"}
+
+        async def delete(self, key: str) -> None:
+            assert db.locked
+            if key == "first" and not self.failed:
+                self.failed = True
+                raise StoreError("delete")
+            self.objects.discard(key)
+
+    monkeypatch.setattr(lifecycle, "_event", event)
+
+    async def check() -> None:
+        store = Store()
+        settings = LifecycleSettings(
+            gc_enabled=True, pitr_window_days=30, b2_version_retention_days=40
+        )
+        first = await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
+        assert first["deleted"] == 1 and first["errors"] == 1
+        assert db.events == [("gc_deleted", "second")]
+        assert store.objects == {"first"}
+        second = await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
+        assert second["deleted"] == 1 and second["errors"] == 0
+        assert db.events == [("gc_deleted", "second"), ("gc_deleted", "first")]
+        assert not store.objects
+        assert (await lifecycle.gc(db, store, settings))["deleted"] == 0  # type: ignore[arg-type]
+
+    asyncio.run(check())
 
 
 def at(minutes: float) -> datetime:
