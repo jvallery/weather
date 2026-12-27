@@ -505,7 +505,11 @@ def test_operator_override_unchanged_and_changed_evidence_and_manual_events() ->
     database(check)
 
 
-def test_feed_pages_never_repeat_or_drop_under_concurrent_inserts_and_revisions() -> None:
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("visibility", ["withdrawn", "private"])
+def test_feed_pages_never_repeat_or_drop_under_concurrent_inserts_and_revisions(
+    order: str, visibility: str
+) -> None:
     async def check(admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, _: Any) -> None:
         start = utc("2026-07-01T16:00:00Z")
         now = utc("2026-07-02T12:00:00Z")
@@ -540,9 +544,13 @@ def test_feed_pages_never_repeat_or_drop_under_concurrent_inserts_and_revisions(
                 return written
 
         service = feed(api, now)
-        # A writer that is in flight when the first page takes its snapshot.
+        if order == "desc":
+            ids.reverse()
+        original = (await service.events(EventQuery(limit=100, order=order))).items
+        # An insert and a visibility change in flight when the first page takes its snapshot.
         async with editor.connect() as pending:
             await pending.begin()
+            await store.override(pending, ids[17], visibility=visibility, now=now, **OPERATOR)
             hidden, _ = await store.write_manual(
                 pending,
                 label="In flight",
@@ -552,29 +560,100 @@ def test_feed_pages_never_repeat_or_drop_under_concurrent_inserts_and_revisions(
                 now=now,
                 **OPERATOR,
             )
-            query = EventQuery(limit=5)
+            query = EventQuery(limit=5, order=order)
             page = await service.events(query)
             await pending.commit()
-        seen = [item.id for item in page.items]
+        seen = list(page.items)
         # Concurrent changes after the snapshot: move an unseen event behind the cursor, move a
         # seen one ahead of it, add a new event ahead, withdraw an unseen one.
-        await manual(ids[15], -10)
-        await manual(ids[1], 50)
+        await manual(ids[15], -10 if order == "asc" else 50)
+        await manual(ids[1], 50 if order == "asc" else -10)
         await manual(None, 40)
         async with editor.begin() as c:
-            await store.override(c, ids[18], visibility="withdrawn", now=now, **OPERATOR)
+            await store.override(c, ids[18], visibility=visibility, now=now, **OPERATOR)
+            await store.override(
+                c, ids[10], visibility="public", label="Relabelled", now=now, **OPERATOR
+            )
+        assert await service.event(ids[18]) is None
         while page.next_cursor:
             page = await service.events(query.model_copy(update={"cursor": page.next_cursor}))
-            seen += [item.id for item in page.items]
-        assert seen == [str(item) for item in ids]
+            seen += page.items
+        assert [item.id for item in seen] == [str(item) for item in ids if item not in ids[17:19]]
+        assert seen == [item for item in original if item.id not in {str(ids[17]), str(ids[18])}]
         # A new feed sees the new state, including the writer that was in flight.
         fresh = []
         page = await service.events(EventQuery(limit=100))
         fresh = [item.id for item in page.items]
-        assert str(hidden) in fresh and str(ids[18]) not in fresh
-        assert fresh.index(str(ids[15])) == 0 and len(fresh) == len(set(fresh)) == 21
+        assert str(hidden) in fresh and not {str(ids[17]), str(ids[18])} & set(fresh)
+        assert fresh.index(str(ids[15] if order == "asc" else ids[1])) == 0
+        assert len(fresh) == len(set(fresh)) == 20
         descending = await service.events(EventQuery(limit=100, order="desc"))
         assert [item.id for item in descending.items] == fresh[::-1]
+        await editor.dispose()
+
+    database(check)
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("withdraw_tail", [False, True])
+def test_feed_skips_withdrawn_pages_and_can_serve_a_republished_snapshot_revision(
+    order: str, withdraw_tail: bool
+) -> None:
+    async def check(admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, _: Any) -> None:
+        start = utc("2026-07-01T16:00:00Z")
+        now = utc("2026-07-02T12:00:00Z")
+        editor = engine("weather_editor")
+        try:
+            ids = []
+            async with editor.begin() as c:
+                for minute in range(8):
+                    event_id, _ = await store.write_manual(
+                        c,
+                        label=f"Note {minute}",
+                        basis="visual",
+                        start=start + timedelta(minutes=minute),
+                        end=start + timedelta(minutes=minute, seconds=30),
+                        now=now,
+                        **OPERATOR,
+                    )
+                    ids.append(event_id)
+            if order == "desc":
+                ids.reverse()
+            service = feed(api, now)
+            first = await service.events(EventQuery(limit=2, order=order))
+            assert [item.id for item in first.items] == [str(item) for item in ids[:2]]
+            assert first.next_cursor is not None
+            query = EventQuery(limit=2, order=order, cursor=first.next_cursor)
+            async with editor.begin() as c:
+                # Remove a whole page and its lookahead, or the entire remaining feed.
+                for event_id in ids[2 : 8 if withdraw_tail else 6]:
+                    await store.override(
+                        c, event_id, visibility="withdrawn", now=now, **OPERATOR
+                    )
+            page = await service.events(query)
+            expected = [] if withdraw_tail else [str(item) for item in ids[6:]]
+            assert [item.id for item in page.items] == expected
+            assert page.next_cursor is None
+            assert await service.event(ids[2]) is None
+
+            async with editor.begin() as c:
+                await store.override(
+                    c, ids[2], visibility="public", label="Republished", now=now, **OPERATOR
+                )
+            # Reusing the original cursor checks latest visibility, not any past withdrawal.
+            page = await service.events(query)
+            restored = page.items[0]
+            assert restored.id == str(ids[2]) and restored.revision == 1
+            assert restored.label != "Republished"
+            seen = list(page.items)
+            while page.next_cursor:
+                page = await service.events(query.model_copy(update={"cursor": page.next_cursor}))
+                seen += page.items
+            assert [item.id for item in seen] == [str(ids[2]), *expected]
+            current = await service.event(ids[2])
+            assert current is not None and current.revision == 3 and current.label == "Republished"
+        finally:
+            await editor.dispose()
 
     database(check)
 

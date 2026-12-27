@@ -6,7 +6,8 @@ on the first page, so rows that land later never shift an export. Its expiry sli
 but never passes an absolute cap from the first page.
 
 Event feed cursors (#41) carry (source start, event id) and the first page's exact PostgreSQL MVCC
-snapshot (pg_snapshot text), so concurrent inserts and revisions never repeat or drop an event.
+snapshot (pg_snapshot text), so concurrent inserts, moves and label changes never repeat or drop
+an event. Current visibility still applies: private or withdrawn events disappear on later pages.
 """
 
 import base64
