@@ -550,6 +550,7 @@ def test_reconcile_aborts_only_abandoned_multipart_uploads(
         db, buckets = engine("weather_worker"), stores()
         media_store = buckets["weather-media"]
         real_list = media_store.list_multipart
+        real_send = media_store._send
         keys = [f"video/{secrets.token_hex(32)}.mp4" for _ in range(3)]
         try:
             for key in keys:
@@ -568,8 +569,6 @@ def test_reconcile_aborts_only_abandoned_multipart_uploads(
                 ]
 
             monkeypatch.setattr(media_store, "list_multipart", aged_uploads)
-            real_send = media_store._send
-
             async def fail_abort(
                 operation: str, method: str, key: str | None, **kwargs: Any,
             ) -> Any:
@@ -593,6 +592,7 @@ def test_reconcile_aborts_only_abandoned_multipart_uploads(
             assert await media_store.abort_multipart(keys[0], found[keys[0]].upload_id)
             assert (await reconcile(db, buckets))["multipart_aborted"] == 0
         finally:
+            monkeypatch.setattr(media_store, "_send", real_send)
             for upload in await real_list():
                 if upload.key in keys:
                     await media_store.abort_multipart(upload.key, upload.upload_id)
