@@ -3131,9 +3131,9 @@
   {
     "ecosystem": "pypi",
     "name": "pytest",
-    "version": "9.0.3",
+    "version": "9.0.2",
     "license": "MIT",
-    "source": "https://pypi.org/pypi/pytest/9.0.3/json"
+    "source": "https://pypi.org/pypi/pytest/9.0.2/json"
   },
   {
     "ecosystem": "pypi",
