@@ -14,19 +14,19 @@ import logging
 import os
 import signal
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, start_http_server
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from weather.db import jobs
 from weather.db.connection import create_database_engine, wait_for_database
 from weather.logs import configure
 from weather.media.garage import media_store
 from weather.pipeline.summary import AggregateWeather
 from weather.scheduler.registry import Registry
-from weather.scheduler.runner import _run_job, zero_terminal_failures
+from weather.scheduler.runner import _run_job, claim_job, zero_terminal_failures
 from weather.search import documents
 from weather.search.cortex import DEFAULT_PROFILE, PROFILES, Embedder
 
@@ -39,20 +39,43 @@ from .slot import CortexSlot
 LOG = logging.getLogger("weather.ai")
 TICK_SECONDS = 60
 EVIDENCE_SECONDS = 900
+TICK_TIMEOUT_SECONDS = 30
+EVIDENCE_TIMEOUT_SECONDS = 60
+PERIODIC_BACKOFF_SECONDS = 30
+EMBEDDING_BATCH = 100
 QUEUE = Gauge("weather_ai_queue_depth", "Queued or running analysis jobs")
 OLDEST = Gauge("weather_ai_oldest_pending_seconds", "Age of the oldest pending analysis")
 PURGED = Gauge("weather_ai_raw_purged_last", "Raw responses purged by the last tick")
 ALIVE = Gauge("weather_intel_database_ready", "Intel's most recent database operation worked")
+PERIODIC_FAILURES = Counter(
+    "weather_intel_periodic_failures_total", "Failed periodic upkeep steps", ["step", "reason"]
+)
 
 
-async def tick(engine: AsyncEngine, now: datetime) -> None:
+async def tick(engine: AsyncEngine, now: datetime, *, profile_id: str) -> None:
     async with engine.begin() as connection:
         PURGED.set(await store.purge_raw(connection))
         await store.expire(connection, now)
         await store.nightly(connection, now)
+        await documents.enqueue_missing(connection, profile_id, now, limit=EMBEDDING_BATCH)
         depth, oldest = await store.queue_depth(connection)
     QUEUE.set(depth)
     OLDEST.set(oldest)
+
+
+async def _periodic(
+    step: str, action: Callable[[], Awaitable[object]], *, interval: float, timeout: float
+) -> float:
+    """A failed or stalled upkeep pass backs off without skipping the job claim."""
+    try:
+        async with asyncio.timeout(timeout):
+            await action()
+    except Exception as error:
+        reason = "timeout" if isinstance(error, TimeoutError) else "error"
+        PERIODIC_FAILURES.labels(step, reason).inc()
+        LOG.error("Intel %s failed (%s)", step, type(error).__name__)
+        return time.monotonic() + PERIODIC_BACKOFF_SECONDS
+    return time.monotonic() + interval
 
 
 async def serve(
@@ -64,13 +87,20 @@ async def serve(
     while not stop.is_set():
         try:
             if time.monotonic() >= next_tick:
-                await tick(engine, datetime.now(UTC))
-                next_tick = time.monotonic() + TICK_SECONDS
+                next_tick = await _periodic(
+                    "tick",
+                    lambda: tick(engine, datetime.now(UTC), profile_id=analyzer.profile_id),
+                    interval=TICK_SECONDS,
+                    timeout=TICK_TIMEOUT_SECONDS,
+                )
             if time.monotonic() >= next_evidence:
-                await analyzer.check_evidence(datetime.now(UTC))
-                next_evidence = time.monotonic() + EVIDENCE_SECONDS
-            async with engine.begin() as connection:
-                job = await jobs.claim(connection, kinds=kinds)
+                next_evidence = await _periodic(
+                    "evidence",
+                    lambda: analyzer.check_evidence(datetime.now(UTC)),
+                    interval=EVIDENCE_SECONDS,
+                    timeout=EVIDENCE_TIMEOUT_SECONDS,
+                )
+            job = await claim_job(engine, kinds)
             ALIVE.set(1)
             if job is not None:
                 await _run_job(engine, registry, job)
@@ -84,7 +114,6 @@ async def serve(
         except Exception as error:
             ALIVE.set(0)
             LOG.error("Intel loop failed (%s)", type(error).__name__)
-            next_tick = min(next_tick, time.monotonic() + 30)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=1)
 

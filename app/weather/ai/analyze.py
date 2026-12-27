@@ -64,6 +64,8 @@ BACKOFF_SECONDS = (5.0, 20.0)
 VISUAL_TOKENS = 4096
 EVIDENCE_LOOKBACK = timedelta(days=3)
 EVIDENCE_INTERVAL = timedelta(minutes=15)
+EVIDENCE_READ_TIMEOUT_SECONDS = 15
+MAX_EVIDENCE_FAILURES = 3
 MAX_REFRESHES = 3
 CAMERA_LABELS = projection.CAMERA_LABELS
 SCENES = {
@@ -85,6 +87,10 @@ REJECTIONS = Counter(
     "weather_ai_rejections_total", "Model replies rejected by validation", ["stage", "code"]
 )
 OUTCOMES = Counter("weather_ai_outcomes_total", "Analysis run outcomes", ["outcome"])
+EVIDENCE_FAILURES = Counter(
+    "weather_ai_evidence_failures_total",
+    "Evidence checks with unavailable or timed-out measurements",
+)
 LATENCY = Histogram(
     "weather_ai_call_seconds",
     "Cortex chat call latency",
@@ -813,13 +819,34 @@ class Analyzer:
                 ).mappings()
             )
         queued = 0
+        failures = 0
         for item in rows:
             try:
-                packet = await read_packet(
-                    self.weather, "check", item["starts_at"], item["ends_at"]
-                )
-            except SourceUnavailable:
-                return queued
+                async with asyncio.timeout(EVIDENCE_READ_TIMEOUT_SECONDS):
+                    packet = await read_packet(
+                        self.weather, "check", item["starts_at"], item["ends_at"]
+                    )
+            except (SourceUnavailable, TimeoutError):
+                EVIDENCE_FAILURES.inc()
+                # A failed interval moves behind unchecked films too. Never touch a newer
+                # publication or revision that arrived while its measurements were read.
+                async with self.engine.begin() as connection:
+                    await connection.execute(
+                        text("""UPDATE weather.analysis SET evidence_checked_at=:now
+                        WHERE video_id=:video AND revision=:revision
+                          AND publication_id=:publication"""),
+                        {
+                            "now": now,
+                            "video": item["video_id"],
+                            "revision": item["revision"],
+                            "publication": item["publication_id"],
+                        },
+                    )
+                failures += 1
+                if failures >= MAX_EVIDENCE_FAILURES:
+                    break
+                continue
+            failures = 0
             async with self.engine.begin() as connection:
                 if packet.evidence_hash != item["evidence_hash"]:
                     queued += await store.request_refresh(

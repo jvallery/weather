@@ -15,9 +15,10 @@ import struct
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import httpx2
@@ -39,6 +40,7 @@ from weather.api.search import (
     threshold,
 )
 from weather.api.source import SourceUnavailable
+from weather.search import documents as document_store
 from weather.search.cortex import PROFILES, Embedder, EmbeddingUnavailable, validate
 from weather.search.documents import VideoText, WindowText, documents
 
@@ -46,6 +48,26 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((Path(__file__).parent / "fixtures/search-recorded.json").read_text())
 PROFILE = PROFILES["embed-main-2560-v1"]
 STOP = {"a", "an", "and", "at", "in", "of", "on", "or", "the", "to", "with", "not", "no"}
+
+
+def test_embedding_recovery_keys_and_deadlines_use_the_utc_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enqueue = AsyncMock()
+    monkeypatch.setattr(document_store.jobs, "enqueue", enqueue)
+    document = UUID(int=1)
+    evening = datetime(2026, 7, 1, 20, tzinfo=timezone(timedelta(hours=-6)))
+
+    async def check() -> None:
+        for when in (evening, evening.astimezone(UTC), evening + timedelta(days=1)):
+            await document_store.enqueue_embedding(None, document, "digest", PROFILE.id, when)
+
+    asyncio.run(check())
+    first, same, tomorrow = [call.kwargs for call in enqueue.await_args_list]
+    assert first["key"] == same["key"] == f"search.embed:{document}:{PROFILE.id}:2026-07-02"
+    assert first["deadline"] == same["deadline"] == datetime(2026, 7, 4, tzinfo=UTC)
+    assert tomorrow["key"] == f"search.embed:{document}:{PROFILE.id}:2026-07-03"
+    assert tomorrow["deadline"] == datetime(2026, 7, 5, tzinfo=UTC)
 
 
 def unpack(encoded: str) -> list[float]:

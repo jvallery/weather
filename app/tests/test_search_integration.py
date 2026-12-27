@@ -593,8 +593,13 @@ def test_profile_change_backlog_and_reembedding() -> None:
         assert nxt.metrics.backlog._value.get() == 8  # type: ignore[attr-defined]
         now = datetime.now(UTC)
         async with worker.begin() as c:
-            assert await enqueue_missing(c, "next-v1", now) == 8
-            assert await enqueue_missing(c, "next-v1", now) == 8  # idempotent per day
+            # Even when none of the queued jobs has embedded anything, bounded ticks
+            # progress beyond the first batch. Existing keys of any status are skipped.
+            assert await enqueue_missing(c, "next-v1", now, limit=3) == 3
+            assert await enqueue_missing(c, "next-v1", now, limit=3) == 3
+            assert await enqueue_missing(c, "next-v1", now, limit=3) == 2
+            assert await enqueue_missing(c, "next-v1", now) == 0
+            assert await enqueue_missing(c, "next-v1", now + timedelta(days=1)) == 8
 
     database(check)
 

@@ -517,13 +517,13 @@ def test_exhausted_claim_is_bounded_and_skips_locked_rows() -> None:
                     "ORDER BY not_before,created_at,id LIMIT 1 FOR UPDATE"
                 ))
                 exhausted: list[str] = []
-                async with db.begin() as connection:
+                async with asyncio.timeout(5), db.begin() as connection:
                     assert await jobs.claim(
                         connection, kinds={"test.exhausted"}, exhausted=exhausted
                     ) is None
                 assert len(exhausted) == jobs.EXHAUSTED_BATCH
                 exhausted.clear()
-                async with db.begin() as connection:
+                async with asyncio.timeout(5), db.begin() as connection:
                     assert await jobs.claim(
                         connection, kinds={"test.exhausted"}, exhausted=exhausted
                     ) is None
@@ -534,6 +534,81 @@ def test_exhausted_claim_is_bounded_and_skips_locked_rows() -> None:
                     connection, kinds={"test.exhausted"}, exhausted=exhausted
                 ) is None
             assert len(exhausted) == 1
+        finally:
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_deadline_expiry_leaves_exhaustion_to_owning_consumer() -> None:
+    from weather.scheduler.runner import claim_job
+
+    async def check() -> None:
+        db = engine("weather_worker")
+        now = datetime.now(UTC)
+        try:
+            async with db.begin() as connection:
+                for kind, attempt in (("early", 4), ("exhausted", 5)):
+                    job_id = await jobs.enqueue(
+                        connection, kind=kind, key=kind, payload={},
+                        not_before=now - timedelta(minutes=10),
+                        deadline=now - timedelta(minutes=1),
+                    )
+                    await connection.execute(text(
+                        "UPDATE weather.job SET status='running',attempt=:attempt,"
+                        "lease_until=deadline WHERE id=:id"
+                    ), {"id": job_id, "attempt": attempt})
+            assert await claim_job(db, {"early"}, expire=True) is None
+            async with db.connect() as connection:
+                assert await scalar(connection,
+                    "SELECT status FROM weather.job WHERE kind='early'") == "expired"
+                assert await scalar(connection,
+                    "SELECT status FROM weather.job WHERE kind='exhausted'") == "running"
+            assert await claim_job(db, {"exhausted"}, expire=True) is None
+            async with db.connect() as connection:
+                assert await scalar(connection,
+                    "SELECT status||':'||last_error FROM weather.job WHERE kind='exhausted'"
+                ) == "failed:attempts_exhausted"
+            async with db.begin() as connection:
+                await queue(connection, "live", "live-fifth")
+                await connection.execute(text(
+                    "UPDATE weather.job SET attempt=4 WHERE kind='live'"
+                ))
+            fifth = await claim_job(db, {"live"}, expire=True)
+            assert fifth is not None and fifth.attempt == jobs.MAX_ATTEMPTS
+            assert await claim_job(db, {"live"}, expire=True) is None
+            async with db.begin() as connection:
+                assert await jobs.complete(connection, fifth)
+        finally:
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_exhaustion_rolls_back_and_still_claims_other_eligible_work() -> None:
+    async def check() -> None:
+        db = engine("weather_worker")
+        try:
+            async with db.begin() as connection:
+                await queue(connection, "test", "exhausted")
+                await connection.execute(text(
+                    "UPDATE weather.job SET attempt=:attempts WHERE idempotency_key='exhausted'"
+                ), {"attempts": jobs.MAX_ATTEMPTS})
+                await queue(connection, "test", "eligible")
+            for rollback in (True, False):
+                exhausted: list[str] = []
+                async with db.connect() as connection:
+                    transaction = await connection.begin()
+                    job = await jobs.claim(connection, kinds={"test"}, exhausted=exhausted)
+                    assert job is not None and job.attempt == 1
+                    assert exhausted == ["test"]
+                    if rollback:
+                        await transaction.rollback()
+                    else:
+                        await transaction.commit()
+            async with db.connect() as connection:
+                assert await scalar(connection,
+                    "SELECT count(*) FROM weather.job WHERE status='failed'") == 1
         finally:
             await db.dispose()
 
