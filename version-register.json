@@ -71,7 +71,7 @@
         "version": "3.14.11-slim-trixie",
         "digest": "sha256:8548aabd3961a19911cca28aabb3791b9301a018a99af27e5105b49db1b15b12",
         "image": "registry.vallery.net/jvallery/weather-python-base",
-        "source": "mirrors.txt (weather-python-base); Dockerfile.app; .python-version 3.14.9; pyproject.toml requires-python >=3.14.9,<3.15",
+        "source": "mirrors.txt (weather-python-base); Dockerfile.app; .python-version 3.14.11; pyproject.toml requires-python >=3.14.9,<3.15",
         "read_at": "2026-12-24"
       },
       "upstream": {

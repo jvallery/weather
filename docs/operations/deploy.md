@@ -15,6 +15,17 @@ pushed by digest. The pipeline `WEATHER_IMAGE_DIGEST` env follows the `weather-a
 kustomization's `replacements`, so it needs no edit. Image builds, integration tests, browser suites
 and SBOM generation run only in CI, never on a workstation.
 
+## Before a rollout
+
+A change to `deploy/k8s/kustomization.yaml` runs the full suite and both image health checks.
+The latter also run on smoke check changes, dispatch and nightly runs. Each uses a disposable
+no-push Kaniko stage based on one exact digest. It starts the deployed command under the image
+user in the image working directory. The API uses synthetic input and an offline database URL.
+Allow 60 seconds for its initial connection attempt. Both services must return their own
+`/healthz` response within 90 attempts or the required application check fails. This exercises
+the packaged programs. Container scheduling and readiness against live dependencies still need
+the rollout checks below.
+
 ## After a rollout
 
 The Argo CD Application `weather` must report the release's merge commit as its sync revision,

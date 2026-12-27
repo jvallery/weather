@@ -1,0 +1,5 @@
+scripts/ci.sh
+scripts/bootstrap-ci.sh
+scripts/ci-require-success.sh
+ci/manifests.sh
+ci/smoke.sh

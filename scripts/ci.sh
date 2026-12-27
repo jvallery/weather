@@ -24,7 +24,7 @@ while (( $# )); do
       checks+=(
         'uv lock --check'
         'uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet | cmp requirements.lock -'
-        'uv run --frozen ruff check app scripts'
+        'uv run --frozen ruff check app scripts deploy/k8s/restore-drill/restore_drill.py deploy/acceptance/restore/media-drill/driver.py'
         'uv run --frozen python scripts/lint_repository.py'
         'uv run --frozen python scripts/check_web_assets.py'
         'cd web && pnpm lint'
