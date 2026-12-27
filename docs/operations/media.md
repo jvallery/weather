@@ -632,6 +632,26 @@ curl -s 'https://weather.vallery.net/api/v1/stills?date=2026-11-01&camera=skycam
   | jq '.items[] | {slot_id, local_label, state, reason, offset_seconds, images: (.images|length)}'
 ```
 
+## Sealed-chunk validation retries
+
+The chunk index treats its first validation failure as provisional. Rendering and hourly
+selection defer through the existing unreadable-input path until a later refresh rereads
+the chunk. Retrying on the next refresh, rather than immediately, gives a transient read or
+client cache a chance to recover; it does not guarantee a cache refresh. A successful read
+clears the provisional failure. I/O errors remain retryable and do not consume the validation
+retry. A second validation failure makes the rejection final for that index's lifetime, so
+a damaged chunk cannot indefinitely block rendering. Restarting the process rebuilds the index.
+
+| Metric | Meaning |
+| --- | --- |
+| `weather_pipeline_invalid_chunks_total{camera}` | Chunks finally rejected after two validation failures on separate refreshes, counted once per index lifetime. Initialized to zero at pipeline startup; a restart can count a retained damaged chunk again. An increase means input was omitted: investigate the staging reads and chunk validation. |
+
+A final rejection does not quarantine the input or change cleanup eligibility. Cleanup
+independently inventories chunk headers and manifests and checks the catalog release
+conditions. If it can read that chunk successfully, it may eventually delete it after those
+conditions pass even though the renderer omitted its frames. Invalid input that cleanup
+cannot inventory is handled by the existing unindexed/orphan rules below.
+
 ## Staging cleanup and pressure
 
 `app/weather/scheduler/cleanup.py` (#19) runs inside each `pipeline-<camera>` pod, the only
