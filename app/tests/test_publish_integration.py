@@ -542,6 +542,69 @@ def test_reconcile_defaults_recover_valid_intents_before_the_caller_deadline(
     asyncio.run(check())
 
 
+def test_expired_referenced_retry_preserves_catalog_public_assets_and_gc_protection(
+    tmp_path: Path,
+) -> None:
+    from weather.scheduler.lifecycle import LifecycleSettings, gc
+
+    async def snapshot(db: AsyncEngine) -> dict[str, list[Any]]:
+        async with db.connect() as connection:
+            return {
+                table: list((await connection.execute(text(
+                    f"SELECT to_jsonb(t) FROM {table} t ORDER BY to_jsonb(t)::text"
+                ))).scalars())
+                for table in ("weather.media_asset", "weather.publication",
+                              "weather.publication_asset", "weather.video", "public_api.assets",
+                              "weather.object_event", "weather.object_delete")
+            }
+
+    async def check() -> None:
+        db, admin, buckets = engine("weather_worker"), engine(), stores()
+        publisher = Publisher(db, buckets)
+        try:
+            product = video(media(tmp_path))
+            await publisher.publish(product, expected_revision=0, deadline=DEADLINE)
+            # A crash after reusing already-published content leaves an expired retry.
+            staged = await publisher.stage(
+                product, expected_revision=0, deadline=NOW - timedelta(minutes=1),
+            )
+            async with admin.begin() as connection:
+                await connection.execute(text(
+                    "UPDATE weather.upload_intent SET created_at=clock_timestamp() - "
+                    "interval '30 minutes' WHERE id=:id"
+                ), {"id": staged.intent_id})
+            before = await snapshot(admin)
+            assert before["public_api.assets"]
+            # Empty stores prove expired-intent resolution needs no object operation.
+            result = await reconcile(db, {}, intents_only=True)
+            assert result["orphaned"] == 1 and result["errors"] == 0
+            assert await snapshot(admin) == before
+            async with admin.begin() as connection:
+                assert await scalar(connection,
+                    "SELECT state FROM weather.upload_intent WHERE id=:id",
+                    id=staged.intent_id) == "orphan"
+                # Even after grace, catalog and committed-intent references protect
+                # the shared keys without relying on the former pending intent.
+                await connection.execute(text(
+                    "UPDATE weather.upload_intent SET resolved_at=clock_timestamp() - "
+                    "interval '100 days' WHERE id=:id"
+                ), {"id": staged.intent_id})
+            for store in buckets.values():
+                preview = await gc(db, store, LifecycleSettings(), dry_run=True)
+                assert preview["orphan_candidates"] == preview["tombstone_candidates"] == 0
+                assert preview["deleted"] == 0
+            assert await snapshot(admin) == before
+            async with db.connect() as connection:
+                await no_missing_objects(connection, buckets)
+        finally:
+            for each in buckets.values():
+                await each.aclose()
+            await admin.dispose()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("failure", [None, "timeout", 503])
 def test_reconcile_aborts_only_abandoned_multipart_uploads(
     monkeypatch: pytest.MonkeyPatch, failure: str | int | None,

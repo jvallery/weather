@@ -510,7 +510,11 @@ async def gc(
     Unresolved attempts survive errors and restart, refuse publication and are never retried.
     A publisher that wins before the decision gets `gc_kept`, never a deletion success.
     """
-    check_grace(settings)
+    # An explicit preview never enters the write path. It can report candidates even
+    # before recovery windows are configured; every write-capable invocation still
+    # requires the guard, including one with deletion currently disabled by flags.
+    if not dry_run:
+        check_grace(settings)
     if store.bucket not in BUCKETS:
         raise ValueError("Unknown bucket")
     await _delete_gauge(engine, store.bucket)
