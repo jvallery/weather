@@ -23,6 +23,8 @@ from typing import Any
 from weather.capture.chunks import read_chunk
 from weather.timemodel._instant import epoch_seconds
 
+from . import metrics
+
 LOG = logging.getLogger("weather.pipeline")
 HOUR = 3600
 MAX_CAPTURE_SECONDS = 5
@@ -221,7 +223,9 @@ class ChunkIndex:
         self.expected = expected
         self.chunks: dict[Path, Chunk] = {}
         self.invalid: set[Path] = set()
-        # Chunks the last refresh could not read (I/O error); a block must not render past them.
+        # One validation failure is provisional until a later refresh reads the chunk again.
+        self.validation_pending: set[Path] = set()
+        # I/O errors and provisional validation failures; a block must not render past them.
         self.unreadable: set[Path] = set()
         self.generation = 0
         # Pruned chunk paths -> their window end, so a re-parse is known to be a re-add.
@@ -270,12 +274,22 @@ class ChunkIndex:
                     continue
                 except ValueError:
                     # Never log the path; a reason code is all an operator needs.
+                    if path not in self.validation_pending:
+                        self.validation_pending.add(path)
+                        self.unreadable.add(path)
+                        LOG.warning(
+                            "Sealed chunk validation failed; will retry (%s)", self.expected.camera
+                        )
+                        continue
+                    self.validation_pending.remove(path)
                     LOG.warning("Rejected an invalid sealed chunk (%s)", self.expected.camera)
                     self.invalid.add(path)
+                    metrics.INVALID_CHUNKS.labels(self.expected.camera).inc()
                     continue
                 finally:
                     self.header_seconds += time.monotonic() - parsing
                     self.headers_parsed += 1
+                self.validation_pending.discard(path)
                 chunk.seen = self.generation
                 chunk.readded = self.forgotten.pop(path, None) is not None
                 self.chunks[path] = chunk

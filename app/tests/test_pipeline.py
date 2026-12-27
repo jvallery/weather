@@ -1385,9 +1385,72 @@ def test_v2_renders_a_frame_that_lost_one_slot_instead_of_a_gap(tmp_path: Path) 
     assert prepared.result.recipe["recipe"] == "observed-exposure/v2"
 
 
+@pytest.mark.parametrize("finally_invalid", [False, True])
+def test_validation_retry_survives_io_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finally_invalid: bool
+) -> None:
+    from weather.pipeline import intake as intake_module
+
+    (path,) = synthetic.write_chunks(
+        tmp_path, "skycam_east", _frames(range(2)), geometry=(W, H)
+    )
+    index = ChunkIndex(tmp_path, _expected())
+    start = instant("2026-10-23T15:00:00Z")
+    real = intake_module.parse_chunk
+    errors = [ValueError("Invalid TAR"), OSError(5, "Input/output error")]
+    if finally_invalid:
+        errors.append(ValueError("Invalid TAR"))
+    counter = metrics.INVALID_CHUNKS.labels("skycam_east")
+    before = counter._value.get()
+
+    def flaky(path: Path, expected: Expected) -> object:
+        if errors:
+            raise errors.pop(0)
+        return real(path, expected)
+
+    monkeypatch.setattr(intake_module, "parse_chunk", flaky)
+    for _ in range(2):
+        index.refresh(start, start + 60)
+        assert index.unreadable == {path}
+        assert not index.invalid
+        assert counter._value.get() == before
+    for _ in range(3):
+        index.refresh(start, start + 60)
+        assert not index.unreadable
+        assert not index.validation_pending
+        assert len(index.window(start, start + 60).frames) == (0 if finally_invalid else 2)
+        assert counter._value.get() == before + int(finally_invalid)
+    # A successful retry clears the failure even if pruning later requires a fresh parse.
+    if not finally_invalid:
+        index.prune(start + 120)
+        errors.append(ValueError("Invalid TAR"))
+        index.refresh(start, start + 60)
+        assert index.unreadable == {path} and not index.invalid
+        assert counter._value.get() == before
+
+
+def test_invalid_chunk_metric_starts_at_zero_for_each_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from prometheus_client import CollectorRegistry, Counter
+    from weather.pipeline.recipe import CAMERAS
+
+    registry = CollectorRegistry()
+    counter = Counter(
+        "weather_pipeline_invalid_chunks_total", "Test", ["camera"], registry=registry
+    )
+    monkeypatch.setattr(metrics, "INVALID_CHUNKS", counter)
+    for camera in CAMERAS:
+        metrics.zero_pipeline(camera)
+        assert registry.get_sample_value(
+            "weather_pipeline_invalid_chunks_total", {"camera": camera}
+        ) == 0
+
+
 @needs_ffmpeg
+@pytest.mark.parametrize("error", [OSError(5, "Input/output error"), ValueError("Invalid TAR")])
 def test_an_unreadable_chunk_defers_the_block_instead_of_rendering_without_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     from weather.pipeline import intake as intake_module
 
@@ -1399,7 +1462,7 @@ def test_an_unreadable_chunk_defers_the_block_instead_of_rendering_without_it(
     def flaky(path: Path, expected: Expected) -> object:
         if not state["failed"]:
             state["failed"] = True
-            raise OSError(5, "Input/output error")
+            raise error
         return real(path, expected)
 
     monkeypatch.setattr(intake_module, "parse_chunk", flaky)
@@ -1409,6 +1472,44 @@ def test_an_unreadable_chunk_defers_the_block_instead_of_rendering_without_it(
     renderer.advance(FAR_FUTURE)
     prepared = prepare(renderer, weather=None, expected_revision=0)
     assert prepared.result.slots.accepted == 120
+
+
+@needs_ffmpeg
+def test_an_invalid_chunk_is_rejected_once_after_retry_and_does_not_block_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import intake as intake_module
+
+    _corpus(tmp_path, 120)
+    renderer = _renderer(tmp_path, _job(120, 60))
+    real = intake_module.parse_chunk
+    bad = sorted((tmp_path / "sealed" / "skycam_east").rglob("*.tar"))[0]
+    attempts = 0
+    counter = metrics.INVALID_CHUNKS.labels("skycam_east")
+    before = counter._value.get()
+
+    def invalid(path: Path, expected: Expected) -> object:
+        nonlocal attempts
+        if path == bad:
+            attempts += 1
+            raise ValueError("Invalid TAR")
+        return real(path, expected)
+
+    monkeypatch.setattr(intake_module, "parse_chunk", invalid)
+    with pytest.raises(OSError):
+        renderer.advance(FAR_FUTURE)
+    assert renderer.metas == []
+    assert attempts == 1 and counter._value.get() == before
+    renderer.advance(FAR_FUTURE)
+    prepared = prepare(renderer, weather=None, expected_revision=0)
+    assert prepared.result.slots.accepted == 60
+    for _ in range(3):
+        renderer.index.refresh(renderer.geometry.start, renderer.geometry.end)
+    assert attempts == 2
+    assert renderer.index.invalid == {bad}
+    assert not renderer.index.unreadable
+    assert not renderer.index.validation_pending
+    assert counter._value.get() == before + 1
 
 
 @needs_ffmpeg

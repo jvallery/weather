@@ -16,6 +16,11 @@ REJECTS = Counter(
     "Captured frames rejected per slot (decode, timing, geometry, settings, stale, changed)",
     ["camera", "reason"],
 )
+INVALID_CHUNKS = Counter(
+    "weather_pipeline_invalid_chunks_total",
+    "Sealed chunks rejected after validation failed on two refreshes; once per index lifetime",
+    ["camera"],
+)
 LATE = Counter(
     "weather_pipeline_late_frames_total",
     "Frames sealed after their block was already durable; not integrated",
@@ -139,6 +144,7 @@ def zero_pipeline(camera: str) -> None:
     LATENCY.labels(camera)
     HUMAN_POSTERS.labels(camera)
     READBACK_FAILURES.labels(camera)
+    INVALID_CHUNKS.labels(camera)
     for result in ("rendered", "gap", "interpolated", "held"):
         FRAMES.labels(camera, result)
     for state in STILL_STATES:
