@@ -251,10 +251,12 @@ counts retry failures; `weather_pipeline_keograms_total{state="failed"}` counts 
 failures. Investigate retained rows alongside those metrics and database capacity.
 
 At the maximum geometry, one segment retains at most `1440 * 512 * 3 = 2,211,840`
-strip bytes. Six segments per day (two per camera) add at most **0.01236 GiB/day** of
-strip payload during a complete publication outage, plus database row/index and backup
+strip bytes. Six segment revisions per day (two per camera, without clock-correction
+revisions) add at most **0.01236 GiB/day** of strip payload during a complete publication
+outage, plus database row/index and backup
 overhead. Normal successful publication adds no retained daily growth. Failed rows have
 no automatic expiry; they need repair or an explicit disposition, not a storage-age purge.
+Each additional retained revision adds up to **0.00206 GiB** of strip payload.
 
 To retry a repaired terminal failure, first confirm its exact segment and current revision,
 that its recorded region and bins are usable, and that it is not withdrawn. With that
@@ -270,12 +272,17 @@ copy or the data owner's decision. Old `deadline_missed` rows whose bins were al
 cannot be reconstructed from this change alone; new blocks retain the existing revival path.
 
 No schema change is needed. Before reverting to an older application image, stop the affected
-pipeline writers and protect retained pending rows by setting them to `failed` with reason
+pipeline writers, verify a restorable copy of the retained keogram rows and bins, and protect
+retained pending rows by setting them to `failed` with reason
 `rollback_retained` and `video_synced=false` (preserve bins, region and expected revision).
-The old version understands these terminal rows and will not retry or delete their bins.
-Revert the generated image pin, then resume writers; after the fixed image returns, requeue
-only those protected rows by the recovery procedure above. A bare image rollback without
-this step restores the old deadline/three-failure deletion behavior for pending rows.
+The old version understands these terminal rows: its normal sweep only syncs their sidecars
+and block writes leave them alone. Its exceptional bin-store failure handler can still delete
+bins, even for terminal rows. For a lossless rollback, keep pipeline writers stopped while
+the older image runs; collectors continue, so monitor staging space and repair forward
+promptly. Revert the generated image pin for the serving workloads. After the fixed image
+returns, requeue only the protected rows by the recovery procedure above and resume the
+writers. Record the stopped workloads in the operational tracker. A bare image rollback
+restores the old deadline/three-failure deletion behavior for pending rows.
 
 ### Keogram regions
 

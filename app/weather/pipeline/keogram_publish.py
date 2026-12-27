@@ -391,7 +391,10 @@ class Keograms:
             state, reason, embargoed = await self.finish(item)
         # The video's sidecar never names a keogram that is still embargoed; a later pass does.
         visible = embargoed is None or embargoed <= datetime.now(UTC)
-        if item.current and item.finalized and state != "pending" and not item.video_synced and visible:
+        if (
+            item.current and item.finalized and state != "pending"
+            and not item.video_synced and visible
+        ):
             await self.sync_video(item, state, reason)
 
     async def _final(

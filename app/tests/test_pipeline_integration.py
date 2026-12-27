@@ -1058,7 +1058,17 @@ def test_late_finalization_and_five_store_failures_retain_then_publish_bins(
             sample = Sample(0, 0, captured, "late-capture", captured, None, bytes(H * 3))
             async with worker_db.begin() as connection:
                 await write_bins(connection, job, REGION, [sample], None)
-            publisher = Publisher(worker_db, buckets)
+            class LostAcknowledgement(Publisher):
+                lost = False
+
+                async def publish(self, product: Any, **kwargs: Any) -> Any:
+                    committed = await super().publish(product, **kwargs)
+                    if product.kind == "keogram" and not self.lost:
+                        self.lost = True
+                        raise TimeoutError("commit acknowledgement lost")
+                    return committed
+
+            publisher = LostAcknowledgement(worker_db, buckets)
 
             def keograms() -> Keograms:
                 return Keograms(worker_db, publisher, REGION, asyncio.get_running_loop())
@@ -1097,6 +1107,11 @@ def test_late_finalization_and_five_store_failures_retain_then_publish_bins(
                 ))[0].n == 1
             await keograms().sweep("skycam_east", now + timedelta(minutes=5))
             assert failures == 5
+            # The commit succeeded, but its acknowledgement was lost. Retain the bins
+            # until a restarted publisher reads back the same revision successfully.
+            assert publisher.lost
+            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 1
+            await keograms().sweep("skycam_east", now + timedelta(minutes=6))
             row = (await rows(
                 admin, "SELECT state,observed,attempts FROM weather.keogram WHERE segment_id=:id",
                 id=segment.id,
@@ -1120,7 +1135,8 @@ def test_late_finalization_and_five_store_failures_retain_then_publish_bins(
     asyncio.run(check())
 
 
-def test_keogram_retry_batches_do_not_starve_newer_work() -> None:
+@pytest.mark.parametrize("terminal", [False, True])
+def test_keogram_retry_batches_do_not_starve_newer_work(terminal: bool) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
 
     async def check() -> None:
@@ -1135,12 +1151,18 @@ def test_keogram_retry_batches_do_not_starve_newer_work() -> None:
         try:
             async with worker_db.begin() as connection:
                 await schedule.freeze(connection, SITE, [
-                    past_cycle(now - timedelta(days=n)) for n in range(8)
+                    past_cycle(now - timedelta(days=n)) for n in range(16)
                 ])
+                # The sixteen oldest unfinished rows must not enter the limited batch.
                 await connection.execute(text(
                     "UPDATE weather.segment SET finalized_at=clock_timestamp() "
-                    "WHERE camera_id='skycam_east'"
-                ))
+                    "WHERE camera_id='skycam_east' AND starts_at > :cutoff"
+                ), {"cutoff": now - timedelta(days=8)})
+                if terminal:
+                    # The same fairness is needed when only the video sidecar is failing.
+                    await connection.execute(text(
+                        "UPDATE weather.keogram SET state='failed',reason='publish_failed'"
+                    ))
             keograms = Failing(
                 worker_db, Publisher(worker_db, {}), REGION, asyncio.get_running_loop(),
             )
@@ -1149,7 +1171,69 @@ def test_keogram_retry_batches_do_not_starve_newer_work() -> None:
             # Even during the old batch's backoff, all four newer rows are reached.
             await keograms.sweep("skycam_east", now + timedelta(seconds=10))
             assert len(attempted) == 16
-            assert {r.attempts for r in await rows(admin, "SELECT attempts FROM weather.keogram")} == {0}
+            assert {
+                r.attempts for r in await rows(admin, "SELECT attempts FROM weather.keogram")
+            } == {0}
+        finally:
+            await admin.dispose()
+            await worker_db.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("reason", ["region_config", "withdrawn", "rollback_retained"])
+def test_terminal_keograms_keep_bins_and_leave_the_retry_queue(reason: str) -> None:
+    from weather.publish import catalog
+
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    class WithdrawnPublisher(Publisher):
+        async def publish(self, product: Any, **kwargs: Any) -> Any:
+            raise catalog.Withdrawn()
+
+    async def check() -> None:
+        admin, worker_db = engine(), engine("weather_worker")
+        try:
+            async with worker_db.begin() as connection:
+                await schedule.freeze(connection, SITE, [past_cycle(now)])
+            segment = (await rows(
+                admin, "SELECT * FROM weather.segment WHERE camera_id='skycam_east' "
+                "AND kind='daytime'",
+            ))[0]
+            job = schedule.SegmentJob(
+                "skycam_east", segment.cycle_date, "daytime", segment.revision,
+                segment.starts_at, segment.ends_at, segment.frames,
+            )
+            captured = int(segment.starts_at.timestamp()) * 1_000_000
+            samples = [Sample(0, 0, captured, "retained", captured, None, bytes(H * 3))]
+            async with worker_db.begin() as connection:
+                await write_bins(connection, job, REGION, samples, None)
+                await connection.execute(
+                    text("UPDATE weather.segment SET finalized_at=clock_timestamp() WHERE id=:id"),
+                    {"id": segment.id},
+                )
+                if reason == "rollback_retained":
+                    # Existing schema/terminal state: legacy workers only sync the sidecar.
+                    await connection.execute(text(
+                        "UPDATE weather.keogram SET state='failed',reason='rollback_retained',"
+                        "video_synced=false WHERE segment_id=:id"
+                    ), {"id": segment.id})
+                    # A block retried by an older writer must not reopen a protected row.
+                    await write_bins(connection, job, REGION, samples, None)
+            keograms = Keograms(
+                worker_db, WithdrawnPublisher(worker_db, {}),
+                None if reason == "region_config" else REGION, asyncio.get_running_loop(),
+            )
+            await keograms.sweep("skycam_east", now)
+            row = (await rows(
+                admin, "SELECT state,reason,attempts,video_synced FROM weather.keogram "
+                "WHERE segment_id=:id", id=segment.id,
+            ))[0]
+            assert row.state == ("unavailable" if reason == "withdrawn" else "failed")
+            assert (row.reason, row.attempts, row.video_synced) == (reason, 0, True)
+            assert await due(worker_db, "skycam_east") == []
+            assert (await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin"))[0].n == 1
+            assert await rows(admin, "SELECT id FROM weather.publication") == []
         finally:
             await admin.dispose()
             await worker_db.dispose()
