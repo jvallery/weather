@@ -414,3 +414,23 @@ def test_connectivity_errors_are_told_apart_from_data_errors() -> None:
                              connection_invalidated=True)
     assert connectivity(dropped)
     assert not connectivity(InterfaceError("SELECT", {}, Exception("cursor already closed")))
+
+
+def test_publication_retries_transient_errors_without_spending_the_data_error_budget() -> None:
+    from weather.pipeline.keogram_publish import retryable
+    from weather.publish import catalog
+    from weather.publish.objects import StoreError
+    from weather.publish.publisher import ObjectConflict, ReadbackFailed
+
+    for error in (
+        StoreError("head"), StoreError("put", 503), StoreError("read", 429),
+        StoreError("put", 408), TimeoutError(), ConnectionRefusedError(),
+        catalog.RevisionConflict(), catalog.StaleFence(), catalog.IntentExpired(),
+        ReadbackFailed("missing", "missing_object"),
+    ):
+        assert retryable(error), type(error).__name__
+    for error in (
+        StoreError("put", 403), StoreError("put", 400), StoreError("bucket configuration"),
+        ReadbackFailed("hash differs"), ObjectConflict(), ValueError("bad data"),
+    ):
+        assert not retryable(error), type(error).__name__

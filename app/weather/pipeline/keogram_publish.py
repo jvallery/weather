@@ -26,7 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from weather.publish import catalog
 from weather.publish.model import EMBARGO, Product, ProductFile
-from weather.publish.publisher import Publisher
+from weather.publish.objects import StoreError
+from weather.publish.publisher import Publisher, ReadbackFailed
 
 from . import metrics, schedule
 from .keogram import (
@@ -56,6 +57,20 @@ def connectivity(error: BaseException) -> bool:
         isinstance(error, DBAPIError) and error.connection_invalidated
     )
 
+
+def retryable(error: BaseException) -> bool:
+    """Transport failures and publication races do not exhaust the data-error budget."""
+    if connectivity(error) or isinstance(
+        error, (catalog.RevisionConflict, catalog.StaleFence, catalog.IntentExpired)
+    ):
+        return True
+    if isinstance(error, StoreError):
+        if error.operation in {"bucket configuration", "credential load"}:
+            return False
+        return error.status is None or error.status in {408, 425, 429} or error.status >= 500
+    return isinstance(error, ReadbackFailed) and error.reason == "missing_object"
+
+
 SEGMENT = """SELECT id FROM weather.segment WHERE camera_id=:camera AND cycle_date=:cycle_date
              AND kind=:kind AND revision=:revision"""
 
@@ -72,16 +87,13 @@ def _segment(job: SegmentJob) -> dict[str, Any]:
 async def fail(
     connection: AsyncConnection, segment_id: UUID, reason: str, *, state: str = "failed"
 ) -> None:
-    """A final status without a keogram; the working bins go with it."""
+    """Stop automatic work without discarding the only surviving observations."""
     await connection.execute(
         text("""
         UPDATE weather.keogram SET state=:state,reason=:reason,updated_at=clock_timestamp()
         WHERE segment_id=:id AND state='pending'
     """),
         {"id": segment_id, "state": state, "reason": reason},
-    )
-    await connection.execute(
-        text("DELETE FROM weather.keogram_bin WHERE segment_id=:id"), {"id": segment_id}
     )
 
 
@@ -217,8 +229,8 @@ class Due:
 
 
 async def due(engine: AsyncEngine, camera: str) -> list[Due]:
-    """This camera's keograms with work left: a pending keogram whose video is finalized, whose
-    segment is past the late-render window or was superseded by a newer revision; or a final
+    """This camera's keograms with work left: a pending keogram whose video is finalized or
+    was superseded by a newer revision; or a final
     status not yet in its finalized video's sidecar (never before: the video's own publish must
     not race a sidecar revision, nor the sidecar claim a keogram that is still embargoed)."""
     async with engine.connect() as connection:
@@ -229,15 +241,14 @@ async def due(engine: AsyncEngine, camera: str) -> list[Due]:
               s.cycle_date,s.kind,s.revision,s.starts_at,s.ends_at,s.frames
             FROM weather.keogram k JOIN weather.segment s ON s.id=k.segment_id
             WHERE s.camera_id=:camera
-              AND ((k.state='pending' AND (NOT s.current OR s.finalized_at IS NOT NULL
-                     OR s.ends_at < clock_timestamp() - CAST(:late AS interval)))
+              AND ((k.state='pending' AND (NOT s.current OR s.finalized_at IS NOT NULL))
                    OR (s.current AND k.state<>'pending' AND NOT k.video_synced
                        AND s.finalized_at IS NOT NULL
                        AND (k.public_not_before IS NULL
                             OR k.public_not_before <= clock_timestamp())))
-            ORDER BY s.starts_at LIMIT 12
+            ORDER BY k.updated_at,s.starts_at,k.segment_id LIMIT 12
         """),
-            {"camera": camera, "late": schedule.LATE_RENDER},
+            {"camera": camera},
         )
         return [
             Due(
@@ -331,13 +342,25 @@ class Keograms:
             if now < self.backoff.get(item.segment_id, now):
                 continue
             try:
+                # Rotate every attempted row, including failed sidecar syncs, behind work
+                # not yet tried. An old outage must not monopolize the twelve-row batch.
+                async with self.engine.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE weather.keogram SET updated_at=clock_timestamp() "
+                             "WHERE segment_id=:id"),
+                        {"id": item.segment_id},
+                    )
                 await self.process(item)
                 self.backoff.pop(item.segment_id, None)
             except Exception as error:
                 metrics.FAILURES.labels(camera, "keogram").inc()
                 LOG.error("Keogram failed (%s, %s)", camera, type(error).__name__)
                 self.backoff[item.segment_id] = now + timedelta(seconds=60)
-                if item.state == "pending" and await self._attempt_failed(item):
+                if (
+                    item.state == "pending"
+                    and not retryable(error)
+                    and await self._attempt_failed(item)
+                ):
                     # Final: the video's sidecar says so now (or on a later pass).
                     try:
                         await self.sync_video(item, "failed", "publish_failed")
@@ -368,7 +391,10 @@ class Keograms:
             state, reason, embargoed = await self.finish(item)
         # The video's sidecar never names a keogram that is still embargoed; a later pass does.
         visible = embargoed is None or embargoed <= datetime.now(UTC)
-        if item.current and state != "pending" and not item.video_synced and visible:
+        if (
+            item.current and item.finalized and state != "pending"
+            and not item.video_synced and visible
+        ):
             await self.sync_video(item, state, reason)
 
     async def _final(
@@ -385,8 +411,9 @@ class Keograms:
             # A clock correction replaced this segment revision; its successor gets its own.
             return await self._final(item, "superseded")
         if not item.finalized:
-            # The segment never finished rendering inside its late-render window.
-            return await self._final(item, "deadline_missed", "unavailable")
+            # Late finalization can still use these bins after the raw chunks are gone.
+            # Publishing now would freeze an incomplete image while more blocks arrive.
+            return "pending", None, None
         if self.stage is None:
             return await self._final(item, "region_config")
         lost = self.stage.failed.get(job.key)
@@ -442,7 +469,7 @@ class Keograms:
                     deadline=datetime.now(UTC) + PUBLISH_DEADLINE,
                 )
             except catalog.Withdrawn:
-                # Its video was withdrawn: the keogram never publishes; its bins go too.
+                # Its video was withdrawn: stop publishing, but retain the observations.
                 await self._resolve(item, "unavailable", "withdrawn", None, None)
                 return "unavailable", "withdrawn", None
             except catalog.RevisionConflict:
@@ -491,7 +518,7 @@ class Keograms:
         assembled: Assembled | None,
         public_not_before: datetime | None,
     ) -> None:
-        """Record the final status and drop the bins in one transaction."""
+        """Record the final status; only verified publication releases the bins."""
         async with self.engine.begin() as connection:
             await connection.execute(
                 text("""
@@ -511,10 +538,11 @@ class Keograms:
                     "pnb": public_not_before,
                 },
             )
-            await connection.execute(
-                text("DELETE FROM weather.keogram_bin WHERE segment_id=:id"),
-                {"id": item.segment_id},
-            )
+            if assembled is not None:
+                await connection.execute(
+                    text("DELETE FROM weather.keogram_bin WHERE segment_id=:id"),
+                    {"id": item.segment_id},
+                )
 
     async def sync_video(self, item: Due, state: str, reason: str | None) -> None:
         """Put the final keogram status in the video's sidecar (a sidecar-only revision)."""
@@ -552,4 +580,3 @@ class Keograms:
             """),
                 {"id": item.segment_id},
             )
-
