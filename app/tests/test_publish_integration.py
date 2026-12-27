@@ -583,8 +583,8 @@ def test_expired_referenced_retry_preserves_catalog_public_assets_and_gc_protect
                 assert await scalar(connection,
                     "SELECT state FROM weather.upload_intent WHERE id=:id",
                     id=staged.intent_id) == "orphan"
-                # Even after grace, references protect the shared keys independently
-                # of the former pending intent and of the committed intent's manifest.
+                # Even after grace, catalog and committed-intent references protect
+                # the shared keys without relying on the former pending intent.
                 await connection.execute(text(
                     "UPDATE weather.upload_intent SET resolved_at=clock_timestamp() - "
                     "interval '100 days' WHERE id=:id"

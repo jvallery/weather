@@ -139,7 +139,9 @@ def test_explicit_expiry_preview_cannot_write(monkeypatch: pytest.MonkeyPatch) -
     assert engine.queries == []
 
 
-def test_failed_database_read_clears_previous_pending_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_database_read_clears_previous_pending_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     gauge = metrics.PendingAge()
     gauge.set(0)
     monkeypatch.setattr(metrics, "OLDEST_PENDING", gauge)
