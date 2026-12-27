@@ -217,6 +217,8 @@ def test_baseline_head_roles_and_least_privilege() -> None:
                     "weather.visible_asset",
                     # 0020_camera_output_grant
                     "weather.camera_output_grant",
+                    # 0024_object_delete
+                    "weather.object_delete",
                 }
                 # A public view that joins another barrier view per row cannot push the join
                 # key into it: the catalog re-read every asset per video and timed out
