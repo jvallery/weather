@@ -190,6 +190,27 @@
   },
   {
     "ecosystem": "npm",
+    "name": "@emnapi/core",
+    "version": "2.0.0-beta.2",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40emnapi%2Fcore/2.0.0-beta.2"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@emnapi/runtime",
+    "version": "2.0.0-beta.2",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40emnapi%2Fruntime/2.0.0-beta.2"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@emnapi/wasi-threads",
+    "version": "2.2.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40emnapi%2Fwasi-threads/2.2.0"
+  },
+  {
+    "ecosystem": "npm",
     "name": "@eslint-community/eslint-utils",
     "version": "4.10.1",
     "license": "MIT",
@@ -295,6 +316,13 @@
   },
   {
     "ecosystem": "npm",
+    "name": "@isaacs/nonrecursive-glob-match",
+    "version": "1.1.13",
+    "license": "BlueOak-1.0.0",
+    "source": "https://registry.npmjs.org/%40isaacs%2Fnonrecursive-glob-match/1.1.13"
+  },
+  {
+    "ecosystem": "npm",
     "name": "@jridgewell/gen-mapping",
     "version": "0.3.13",
     "license": "MIT",
@@ -330,6 +358,13 @@
   },
   {
     "ecosystem": "npm",
+    "name": "@napi-rs/wasm-runtime",
+    "version": "1.2.6",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40napi-rs%2Fwasm-runtime/1.2.6"
+  },
+  {
+    "ecosystem": "npm",
     "name": "@opentelemetry/api",
     "version": "1.10.0",
     "license": "Apache-2.0",
@@ -338,9 +373,9 @@
   {
     "ecosystem": "npm",
     "name": "@oxc-project/types",
-    "version": "0.155.0",
+    "version": "0.156.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40oxc-project%2Ftypes/0.155.0"
+    "source": "https://registry.npmjs.org/%40oxc-project%2Ftypes/0.156.0"
   },
   {
     "ecosystem": "npm",
@@ -520,107 +555,114 @@
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-android-arm-eabi",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-android-arm-eabi/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-android-arm-eabi/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-android-arm64",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-android-arm64/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-android-arm64/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-darwin-arm64",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-darwin-arm64/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-darwin-arm64/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-darwin-x64",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-darwin-x64/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-darwin-x64/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-freebsd-x64",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-freebsd-x64/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-freebsd-x64/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-arm-gnueabihf",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm-gnueabihf/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm-gnueabihf/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-arm64-gnu",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm64-gnu/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm64-gnu/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-arm64-musl",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm64-musl/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-arm64-musl/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-ppc64-gnu",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-ppc64-gnu/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-ppc64-gnu/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-s390x-gnu",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-s390x-gnu/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-s390x-gnu/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-x64-gnu",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-x64-gnu/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-x64-gnu/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-linux-x64-musl",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-x64-musl/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-linux-x64-musl/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-openharmony-arm64",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-openharmony-arm64/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-openharmony-arm64/1.2.19"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@rolldown/binding-wasm32-wasi",
+    "version": "1.2.19",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-wasm32-wasi/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-win32-arm64-msvc",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-win32-arm64-msvc/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-win32-arm64-msvc/1.2.19"
   },
   {
     "ecosystem": "npm",
     "name": "@rolldown/binding-win32-x64-msvc",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-win32-x64-msvc/1.2.15"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fbinding-win32-x64-msvc/1.2.19"
   },
   {
     "ecosystem": "npm",
@@ -663,6 +705,13 @@
     "version": "16.3.3",
     "license": "MIT",
     "source": "https://registry.npmjs.org/%40testing-library%2Freact/16.3.3"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@tybys/wasm-util",
+    "version": "0.10.5",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40tybys%2Fwasm-util/0.10.5"
   },
   {
     "ecosystem": "npm",
@@ -786,121 +835,121 @@
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/eslint-plugin",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Feslint-plugin/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Feslint-plugin/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/parser",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fparser/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fparser/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/project-service",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fproject-service/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fproject-service/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/scope-manager",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fscope-manager/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fscope-manager/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/tsconfig-utils",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftsconfig-utils/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftsconfig-utils/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/type-utils",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftype-utils/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftype-utils/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/types",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftypes/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftypes/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/typescript-estree",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftypescript-estree/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Ftypescript-estree/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/utils",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Futils/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Futils/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@typescript-eslint/visitor-keys",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fvisitor-keys/8.72.0"
+    "source": "https://registry.npmjs.org/%40typescript-eslint%2Fvisitor-keys/8.73.0"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/expect",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Fexpect/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Fexpect/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/mocker",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Fmocker/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Fmocker/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/pretty-format",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Fpretty-format/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Fpretty-format/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/runner",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Frunner/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Frunner/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/snapshot",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Fsnapshot/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Fsnapshot/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/spy",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Fspy/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Fspy/4.1.12"
   },
   {
     "ecosystem": "npm",
     "name": "@vitest/utils",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40vitest%2Futils/4.1.0"
+    "source": "https://registry.npmjs.org/%40vitest%2Futils/4.1.12"
   },
   {
     "ecosystem": "npm",
@@ -1059,9 +1108,9 @@
   {
     "ecosystem": "npm",
     "name": "brace-expansion",
-    "version": "5.0.12",
+    "version": "5.1.6",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/brace-expansion/5.0.12"
+    "source": "https://registry.npmjs.org/brace-expansion/5.1.6"
   },
   {
     "ecosystem": "npm",
@@ -1213,9 +1262,9 @@
   {
     "ecosystem": "npm",
     "name": "cross-spawn",
-    "version": "7.0.6",
+    "version": "7.1.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/cross-spawn/7.0.6"
+    "source": "https://registry.npmjs.org/cross-spawn/7.1.2"
   },
   {
     "ecosystem": "npm",
@@ -2025,9 +2074,9 @@
   {
     "ecosystem": "npm",
     "name": "minimatch",
-    "version": "10.2.6",
+    "version": "11.0.27",
     "license": "BlueOak-1.0.0",
-    "source": "https://registry.npmjs.org/minimatch/10.2.6"
+    "source": "https://registry.npmjs.org/minimatch/11.0.27"
   },
   {
     "ecosystem": "npm",
@@ -2249,9 +2298,9 @@
   {
     "ecosystem": "npm",
     "name": "postcss",
-    "version": "8.5.31",
+    "version": "8.5.35",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/postcss/8.5.31"
+    "source": "https://registry.npmjs.org/postcss/8.5.35"
   },
   {
     "ecosystem": "npm",
@@ -2368,9 +2417,9 @@
   {
     "ecosystem": "npm",
     "name": "rolldown",
-    "version": "1.2.15",
+    "version": "1.2.19",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/rolldown/1.2.15"
+    "source": "https://registry.npmjs.org/rolldown/1.2.19"
   },
   {
     "ecosystem": "npm",
@@ -2493,6 +2542,13 @@
   },
   {
     "ecosystem": "npm",
+    "name": "source-map-js",
+    "version": "1.3.0",
+    "license": "BSD-3-Clause",
+    "source": "https://registry.npmjs.org/source-map-js/1.3.0"
+  },
+  {
+    "ecosystem": "npm",
     "name": "stackback",
     "version": "0.0.2",
     "license": "MIT",
@@ -2612,6 +2668,13 @@
   },
   {
     "ecosystem": "npm",
+    "name": "tslib",
+    "version": "2.9.1",
+    "license": "0BSD",
+    "source": "https://registry.npmjs.org/tslib/2.9.1"
+  },
+  {
+    "ecosystem": "npm",
     "name": "type-check",
     "version": "0.4.0",
     "license": "MIT",
@@ -2648,9 +2711,9 @@
   {
     "ecosystem": "npm",
     "name": "typescript-eslint",
-    "version": "8.72.0",
+    "version": "8.73.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/typescript-eslint/8.72.0"
+    "source": "https://registry.npmjs.org/typescript-eslint/8.73.0"
   },
   {
     "ecosystem": "npm",
@@ -2718,16 +2781,16 @@
   {
     "ecosystem": "npm",
     "name": "vite",
-    "version": "8.3.5",
+    "version": "8.3.7",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/vite/8.3.5"
+    "source": "https://registry.npmjs.org/vite/8.3.7"
   },
   {
     "ecosystem": "npm",
     "name": "vitest",
-    "version": "4.1.0",
+    "version": "4.1.12",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/vitest/4.1.0"
+    "source": "https://registry.npmjs.org/vitest/4.1.12"
   },
   {
     "ecosystem": "npm",

@@ -17,8 +17,12 @@
     ],
     "executionMode": "branch"
   },
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
   "packageRules": [
     {
+      "description": "Keep routine development and toolchain updates disabled; vulnerabilityAlerts explicitly enables security fixes.",
       "matchManagers": [
         "npm"
       ],
