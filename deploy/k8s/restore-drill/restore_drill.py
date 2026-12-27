@@ -213,6 +213,13 @@ async def counts(dsn: dict, cutoff: dt.datetime) -> dict:
 
 class Drill:
     def __init__(self) -> None:
+        # Keep the default path compatible with an application-image rollback. An explicit
+        # override requires the validated setting; never silently ignore it on an old image.
+        self.source_host = "weather-pg-ro"
+        if "DATABASE_HOST" in os.environ:
+            from weather.db.connection import database_host
+
+            self.source_host = database_host("weather-pg-ro")
         self.job_name = os.environ["JOB_NAME"]
         self.job_uid = os.environ["JOB_UID"]
         self.operation = operation_from(self.job_name)
@@ -345,7 +352,7 @@ class Drill:
             self.receipt["rto_seconds"] = round((healthy - created).total_seconds())
             copy_dsn = {**self.credentials, "host": self.name + "-rw", "ssl": "require"}
             tls = ssl.create_default_context(cafile=self.ca)
-            source_dsn = {**self.credentials, "host": "weather-pg-ro", "ssl": tls}
+            source_dsn = {**self.credentials, "host": self.source_host, "ssl": tls}
             # Fall back to the newest restored row when the recovery log was not readable.
             probe = self.copy_counts(copy_dsn, now())
             point = last or probe["newest_rapid_wind"]
