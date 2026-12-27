@@ -1865,3 +1865,9 @@ def test_staging_bytes_follow_unlink_outcome(tmp_path: Path, outcome: str) -> No
     }
     assert all((size == 0) == (outcome == "success") for size in expected.values())
     assert {k: cleanup_module.BYTES.labels(CAMERA, k)._value.get() for k in expected} == expected
+    if outcome in {"identity", "unsafe"}:
+        for dry_run in (True, False):
+            run(cleanup.run(dry_run=dry_run))
+            assert {
+                k: cleanup_module.BYTES.labels(CAMERA, k)._value.get() for k in expected
+            } == expected

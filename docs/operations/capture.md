@@ -158,14 +158,15 @@ the collector waits at least 60 seconds before another attempt.
 
 A directory sync error after rename increments only `weather_capture_seal_uncertain_total`.
 The next manifest references the renamed chunk for reconciliation. Check that chunk
-for prior loss ranges and earlier uncertainty references. Its frames stay out of
+for prior loss ranges and earlier uncertainty references. When those ranges exist,
+the reference also summarizes their slot count and first and last timestamps in
+case a file disappears. Never add that count to the loss totals. Its frames stay out of
 both `captured` and definite loss until reconciliation, which does not backfill
 collector counters. Repeated failures leave frame age stale.
 
 A storage error before rename (for example ENOSPC, EDQUOT, ESTALE or EIO on write)
 increments `weather_capture_abandoned_chunks_total` for an open chunk, counts
-its buffered frames as `persist_failed`,
-abandons the current chunk, unlinks that collector's own tmp file and backs off
+its buffered frames as `persist_failed`, unlinks that collector's own tmp file and backs off
 1/2/4/8/16/30 seconds. During the backoff the collector makes no camera request and
 no NFS call; each slot is counted as `persist_failed` and summarized in the next
 sealed chunk's `loss_range`. The backoff resets after the next successful seal. A

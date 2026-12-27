@@ -863,9 +863,14 @@ def test_uncertain_seal_does_not_replay_loss(
             collector.storage_retry_ns = 0
             collector._store(slot(seq), attempt(seq), b"frame", "captured")
             collector._seal_or_abandon()
+    uncertain_paths = set((tmp_path / "sealed").rglob("*.tar"))
     collector._finish()
     paths = list((tmp_path / "sealed").rglob("*.tar"))
     assert len(paths) == 3
+    (recovered,) = set(paths) - uncertain_paths
+    evidence = read_chunk(recovered)[1]
+    assert evidence["start_at_utc"] == evidence["end_at_utc"] == attempt()["slot_at_utc"]
+    assert "prior loss count 1" in evidence["reconciliation"]
     rows = [record for path in paths for record in read_chunk(path)]
     assert [r["attempt_count"] for r in rows if r["record_type"] == "loss_range"] == [1]
     candidates = [r["candidate_id"] for r in rows if r.get("classification") == "seal_uncertain"]

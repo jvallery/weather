@@ -126,6 +126,7 @@ class Collector:
         self.sequence = 0
         self.writer: ChunkWriter | None = None
         self.pending = PendingLoss()
+        self._uncertain_loss = PendingLoss()
         self.uncertain: list[dict[str, object]] = []
         self.watermark = Watermark()
         self.backoff = Backoff()
@@ -233,18 +234,28 @@ class Collector:
         if writer is not None and writer.renamed:
             # The complete manifest already carries the previous loss and reconciliation
             # records. Chain to it once, even across repeated directory sync failures.
+            if self.pending.record:
+                self._uncertain_loss.add({**self.pending.record, "slot_count": self.pending.count})
             self.pending = PendingLoss()
-            self.uncertain = []
             self.metrics.seal_uncertain.inc()
-            self.uncertain.append(
-                {
-                    "record_type": "unsealed_range",
-                    "classification": "seal_uncertain",
-                    "candidate_id": hashlib.sha256(writer.identity.encode()).hexdigest(),
-                    "individual_details_lost": False,
-                    "reconciliation": "verify complete sealed chunk and accepted slots",
-                }
-            )
+            candidate: dict[str, object] = {
+                "record_type": "unsealed_range",
+                "classification": "seal_uncertain",
+                "candidate_id": hashlib.sha256(writer.identity.encode()).hexdigest(),
+                "individual_details_lost": False,
+                "reconciliation": "verify complete sealed chunk and accepted slots",
+            }
+            # Keep a bounded clue even if a renamed file vanishes before recovery.
+            if prior := self._uncertain_loss.record:
+                candidate.update(
+                    start_at_utc=prior["first_slot_at_utc"],
+                    end_at_utc=prior["last_slot_at_utc"],
+                    reconciliation=(
+                        "verify sealed chunks and accepted slots, prior loss count "
+                        f"{self._uncertain_loss.count}"
+                    ),
+                )
+            self.uncertain = [candidate]
         else:
             if writer is not None:
                 self.metrics.abandoned.inc()
@@ -265,7 +276,8 @@ class Collector:
         if frames:
             self.metrics.sealed(len(frames), int(str(frames[-1]["monotonic_completed_ns"])))
         self._chunk_records = []
-        self.pending.record = None
+        self.pending = PendingLoss()
+        self._uncertain_loss = PendingLoss()
         self.uncertain = []
         self.storage_backoff.success()
         self.metrics.seal_latency.observe(time.monotonic() - start)
