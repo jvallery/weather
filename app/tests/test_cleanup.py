@@ -54,13 +54,19 @@ REQUIRED = dict.fromkeys(("keogram", "hourly"), Mode.REQUIRED)
 EXPECTED = (2000, 0, W, H)  # cadence_ms, phase_ms, width, height of the corpus
 
 
-def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A transaction-aware fake checks failure isolation and the audit/delete boundary."""
+@pytest.mark.parametrize("failure", ["timeout", "cancel", "audit"])
+def test_gc_uncertain_delete_quarantines_reuse_after_restart(
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    """Server completion outlives the client and follows the attempted publication."""
+    from weather.publish import catalog
+
     class Database:
         def __init__(self) -> None:
             self.events: list[tuple[str, str]] = []
             self.pending: list[tuple[str, str]] = []
             self.locked = False
+            self.attempts: dict[uuid.UUID, Any] = {}
 
         @contextlib.asynccontextmanager
         async def connect(self) -> AsyncIterator[Any]:
@@ -69,17 +75,42 @@ def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.M
         @contextlib.asynccontextmanager
         async def begin(self) -> AsyncIterator[Any]:
             self.pending = []
+            before = {key: SimpleNamespace(**vars(row)) for key, row in self.attempts.items()}
             try:
                 yield self
                 self.events.extend(self.pending)
+            except BaseException:
+                self.attempts = before
+                raise
             finally:
                 self.pending = []
                 self.locked = False
 
         async def execute(self, statement: Any, params: Any) -> Any:
             sql = str(statement)
-            if "pg_advisory_xact_lock" in sql:
+            if "pg_advisory_xact_lock" in sql or "pg_try_advisory_xact_lock" in sql:
                 self.locked = True
+                return SimpleNamespace(scalar_one=lambda: True)
+            unresolved = [row for row in self.attempts.values() if row.completed_at is None]
+            if "SELECT count(*) FROM weather.object_delete" in sql:
+                return SimpleNamespace(scalar_one=lambda: len(unresolved))
+            if "SELECT EXISTS (SELECT 1 FROM weather.object_delete" in sql:
+                return SimpleNamespace(scalar_one=lambda: any(
+                    row.object_key == params["key"] for row in unresolved
+                ))
+            if "INSERT INTO weather.object_delete" in sql:
+                assert self.locked
+                attempt = uuid.uuid4()
+                self.attempts[attempt] = SimpleNamespace(
+                    object_key=params["key"], action=params["action"], bucket=params["bucket"],
+                    asset_id=params["asset"], reason=params["reason"], actor=params["actor"],
+                    completed_at=None,
+                )
+                return SimpleNamespace(scalar_one=lambda: attempt)
+            if "SELECT * FROM weather.object_delete" in sql:
+                return SimpleNamespace(one=lambda: self.attempts[params["id"]])
+            if "UPDATE weather.object_delete" in sql:
+                self.attempts[params["id"]].completed_at = T0
                 return None
             if sql == lifecycle.STILL_UNREFERENCED:
                 assert self.locked
@@ -88,6 +119,7 @@ def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.M
             keys = [] if sql == lifecycle.GC_TOMBSTONES else [
                 key for key in ("first", "second")
                 if ("gc_deleted", key) not in self.events
+                and not any(row.object_key == key for row in unresolved)
                 and (params["only"] is None or params["only"] == key)
             ]
             return SimpleNamespace(all=lambda: [SimpleNamespace(object_key=k) for k in keys])
@@ -97,17 +129,32 @@ def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.M
     async def event(connection: Any, action: str, bucket: str, key: str, *args: Any) -> None:
         assert connection.locked
         connection.pending.append((action, key))
+        if failure == "audit" and key == "first":
+            raise RuntimeError("process lost before audit commit")
 
     class Store:
         bucket = "weather-media"
-        failed = False
         objects = {"first", "second"}
+        calls: list[str]
+
+        def __init__(self) -> None:
+            self.release = asyncio.Event()
+            self.remote: asyncio.Task[None] | None = None
+            self.calls = []
 
         async def delete(self, key: str) -> None:
-            assert db.locked
-            if key == "first" and not self.failed:
-                self.failed = True
-                raise StoreError("delete")
+            assert not db.locked  # The durable decision has already committed.
+            assert any(row.object_key == key for row in db.attempts.values())
+            self.calls.append(key)
+            if key == "first" and failure != "audit":
+                async def delayed() -> None:
+                    await self.release.wait()
+                    self.objects.discard(key)
+
+                self.remote = asyncio.create_task(delayed())
+                if failure == "cancel":
+                    raise asyncio.CancelledError
+                raise StoreError("delete")  # Server work continues after client timeout.
             self.objects.discard(key)
 
     monkeypatch.setattr(lifecycle, "_event", event)
@@ -117,14 +164,35 @@ def test_gc_failed_delete_is_retried_without_a_false_audit(monkeypatch: pytest.M
         settings = LifecycleSettings(
             gc_enabled=True, pitr_window_days=30, b2_version_retention_days=40
         )
-        first = await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
-        assert first["deleted"] == 1 and first["errors"] == 1
-        assert db.events == [("gc_deleted", "second")]
-        assert store.objects == {"first"}
+        if failure == "timeout":
+            first = await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
+            assert first["deleted"] == 1 and first["errors"] == 1
+        else:
+            with pytest.raises(asyncio.CancelledError if failure == "cancel" else RuntimeError):
+                await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
+        # A new publisher cannot commit against bytes the original DELETE can still remove.
+        async with db.begin() as connection:
+            with pytest.raises(catalog.DeleteBlocked):
+                await asyncio.wait_for(catalog.lock_objects(connection, ["first"]), timeout=1)
+        if store.remote is not None:
+            assert "first" in store.objects
+            store.release.set()
+            await store.remote
+        assert "first" not in store.objects
+        # A restarted lifecycle pass sends no second request for the uncertain attempt.
         second = await lifecycle.gc(db, store, settings)  # type: ignore[arg-type]
-        assert second["deleted"] == 1 and second["errors"] == 0
-        assert db.events == [("gc_deleted", "second"), ("gc_deleted", "first")]
+        assert second["deleted"] == (0 if failure == "timeout" else 1)
+        assert store.calls.count("first") == 1
+        assert db.events == [("gc_deleted", "second")]
+        assert [row.object_key for row in db.attempts.values() if row.completed_at is None] == [
+            "first"
+        ]
         assert not store.objects
+        async with db.begin() as connection:
+            with pytest.raises(catalog.DeleteBlocked):
+                await catalog.lock_objects(connection, ["first"])
+        async with db.begin() as connection:
+            await catalog.lock_objects(connection, ["second"])
         assert (await lifecycle.gc(db, store, settings))["deleted"] == 0  # type: ignore[arg-type]
 
     asyncio.run(check())

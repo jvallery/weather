@@ -11,7 +11,9 @@ import hashlib
 import json
 import os
 import secrets
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from weather.db.models import metadata
 from weather.pipeline import schedule, synthetic
+from weather.publish import catalog
+from weather.publish.catalog import DeleteBlocked
 from weather.publish.model import MEDIA_BUCKET, ORIGINALS_BUCKET, Product, ProductFile
 from weather.publish.objects import ObjectStore, StoreError
 from weather.publish.publisher import Publisher
@@ -205,7 +209,9 @@ def test_lifecycle_schema_grants_and_audit_rows() -> None:
                         ).scalar_one()
                     )
 
-                for relation in ("staging_chunk", "staging_deletion", "object_event"):
+                for relation in (
+                    "staging_chunk", "staging_deletion", "object_event", "object_delete"
+                ):
                     name = f"weather.{relation}"
                     assert await can(name, "INSERT") and await can(name, "SELECT")
                     assert not await can(name, "DELETE") and not await can(name, "TRUNCATE")
@@ -223,6 +229,9 @@ def test_lifecycle_schema_grants_and_audit_rows() -> None:
                     ("staging_deletion", "sha256"): False,
                     ("media_asset", "state_changed_at"): True,
                     ("media_asset", "object_key"): False,
+                    ("object_delete", "completed_at"): True,
+                    ("object_delete", "object_key"): False,
+                    ("object_delete", "action"): False,
                 }
                 for (relation, column), allowed in columns.items():
                     assert (
@@ -715,9 +724,9 @@ def test_expiry_dry_runs_list_only_what_retention_covers_and_apply_tombstones(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["delete", "audit"])
+@pytest.mark.parametrize("failure", [None, "delete", "audit"])
 def test_gc_deletes_only_unreferenced_objects_past_grace_and_refuses_unguarded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None,
 ) -> None:
     from weather.scheduler import lifecycle
 
@@ -798,19 +807,33 @@ def test_gc_deletes_only_unreferenced_objects_past_grace_and_refuses_unguarded(
                 first = await gc(worker, media, enabled)
                 assert first["deleted"] == 5 and first["errors"] == 1
                 assert await media.head(orphan_keys[0]) is not None
-            else:
+            elif failure == "audit":
                 monkeypatch.setattr(lifecycle, "_event", fail_audit)
                 with pytest.raises(RuntimeError, match="crash after delete"):
                     await gc(worker, media, enabled)
                 assert await media.head(orphan_keys[0]) is None
                 monkeypatch.setattr(lifecycle, "_event", real_event)
-            assert not await rows(
-                worker, "SELECT id FROM weather.object_event "
-                "WHERE action='gc_deleted' AND object_key=:key", key=orphan_keys[0],
-            )
+            else:
+                assert (await gc(worker, media, enabled))["deleted"] == 6
+            if failure is not None:
+                assert not await rows(
+                    worker, "SELECT id FROM weather.object_event "
+                    "WHERE action='gc_deleted' AND object_key=:key", key=orphan_keys[0],
+                )
+                [attempt] = await rows(
+                    worker, "SELECT completed_at FROM weather.object_delete WHERE object_key=:key",
+                    key=orphan_keys[0],
+                )
+                assert attempt.completed_at is None
+            # A fresh pool cannot forget an uncertain DELETE or turn it into a retry.
+            await worker.dispose()
             done = await gc(worker, media, enabled)
-            assert done["deleted"] == (1 if failure == "delete" else 6)
-            assert await media.head(orphan_keys[0]) is None
+            assert done["deleted"] == (5 if failure == "audit" else 0)
+            assert (await media.head(orphan_keys[0]) is not None) == (failure == "delete")
+            assert len(await rows(
+                worker, "SELECT id FROM weather.object_delete WHERE object_key=:key",
+                key=orphan_keys[0],
+            )) == 1
             # The orphan inside grace and every referenced or in-grace object remain.
             assert await media.head(orphan_keys[1]) is not None
             for name in ("new_video", "old_still", "new_still", "old_keogram"):
@@ -823,12 +846,14 @@ def test_gc_deletes_only_unreferenced_objects_past_grace_and_refuses_unguarded(
             # Originals: their flag is false here, and the scheduler's GC targets media only.
             originals = await gc(worker, buckets[ORIGINALS_BUCKET], enabled)
             assert originals["deleted"] == 0
-            # Rerun: nothing left; audit rows for every deletion.
+            # Rerun: only acknowledged deletions have success audits; quarantine persists.
             assert (await gc(worker, media, enabled))["deleted"] == 0
             events = await rows(
                 worker, "SELECT reason FROM weather.object_event WHERE action='gc_deleted'"
             )
-            assert sorted(e.reason for e in events) == ["orphan"] + ["tombstone"] * 5
+            assert sorted(e.reason for e in events) == (
+                (["orphan"] if failure is None else []) + ["tombstone"] * 5
+            )
         finally:
             for store in buckets.values():
                 await store.aclose()
@@ -846,10 +871,18 @@ def test_hard_purge_needs_a_withdrawn_asset_and_leaves_an_audit_row(tmp_path: Pa
         media = buckets[MEDIA_BUCKET]
         try:
             end = NOW - timedelta(hours=3)
-            committed = await Publisher(worker, buckets).publish(
-                video_product(tmp_path, end.date(), "overnight", end - timedelta(hours=8), end),
-                expected_revision=0,
-                deadline=DEADLINE,
+            publisher = Publisher(worker, buckets)
+            product = video_product(
+                tmp_path, end.date(), "overnight", end - timedelta(hours=8), end
+            )
+            staged = await publisher.stage(product, expected_revision=0, deadline=DEADLINE)
+            committed = await publisher.commit(staged)
+            # Identical retry with an old expected revision would normally be marked committed
+            # by gate(). Its manifest names only the sidecar, not the poster being purged.
+            retry = await publisher.stage(
+                replace(product, files=tuple(f for f in product.files if f.role == "sidecar"),
+                        keep=("native", "web", "mobile", "poster")),
+                expected_revision=0, deadline=DEADLINE,
             )
             poster: UUID = committed.assets["poster"]
             with pytest.raises(PurgeRefused):
@@ -864,6 +897,136 @@ def test_hard_purge_needs_a_withdrawn_asset_and_leaves_an_audit_row(tmp_path: Pa
             assert row.state == "unavailable" and await media.head(row.object_key) is None
             [event] = await rows(worker, "SELECT action,reason,actor FROM weather.object_event")
             assert tuple(event) == ("purged", "third_party_privacy", "jason")
+            [attempt] = await rows(worker, "SELECT * FROM weather.object_delete")
+            assert attempt.action == "purged" and attempt.completed_at is not None
+            for candidate in (staged, retry):
+                with pytest.raises(DeleteBlocked):
+                    await asyncio.wait_for(publisher.commit(candidate), 5)
+                with pytest.raises(DeleteBlocked):
+                    async with worker.begin() as connection:
+                        await asyncio.wait_for(catalog.gate(connection, candidate), 5)
+            [intent] = await rows(
+                worker, "SELECT state FROM weather.upload_intent WHERE id=:id", id=retry.intent_id
+            )
+            assert intent.state == "pending"
+            assert len(await rows(worker, "SELECT id FROM weather.publication")) == 1
+            assert await purge(
+                worker, media, poster, reason="third_party_privacy", actor="jason"
+            ) == result
+            assert len(await rows(worker, "SELECT id FROM weather.object_delete")) == 1
+        finally:
+            for store in buckets.values():
+                await store.aclose()
+            await worker.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", [None, "delete", "audit", "historical"])
+def test_purged_originals_without_withdrawal_block_reuse_and_duplicate_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None,
+) -> None:
+    from weather.scheduler import lifecycle
+    from weather.scheduler.lifecycle import PurgeRefused
+
+    async def check() -> None:
+        worker, buckets = engine("weather_worker"), stores()
+        originals = buckets[ORIGINALS_BUCKET]
+        real_delete, real_event = originals.delete, lifecycle._event
+        calls = 0
+        try:
+            product = still_product(tmp_path, (NOW - timedelta(days=3)).replace(minute=0, second=0))
+            publisher = Publisher(worker, buckets)
+            staged = await publisher.stage(product, expected_revision=0, deadline=DEADLINE)
+            committed = await publisher.commit(staged)
+            original = committed.assets["original"]
+            key = next(item.key for item in staged.objects if item.role == "original")
+            pending = await publisher.stage(product, expected_revision=1, deadline=DEADLINE)
+            # Purge cannot race bytes already promised to a registered publisher.
+            with pytest.raises(PurgeRefused, match="pending"):
+                await purge(worker, originals, original, reason="privacy", actor="test_operator")
+            assert not await rows(worker, "SELECT id FROM weather.object_delete")
+            assert await originals.head(key) is not None
+            async with worker.begin() as connection:
+                await catalog.mark_orphan(connection, pending.intent_id, "superseded")
+
+            async def delete(object_key: str) -> None:
+                nonlocal calls
+                calls += 1
+                if failure == "delete":
+                    raise StoreError("delete timeout")
+                await real_delete(object_key)
+
+            async def lose_audit(connection: Any, action: str, *args: Any) -> None:
+                await real_event(connection, action, *args)
+                if action == "purged":
+                    raise RuntimeError("process lost after DELETE before audit commit")
+
+            monkeypatch.setattr(originals, "delete", delete)
+            if failure == "audit":
+                monkeypatch.setattr(lifecycle, "_event", lose_audit)
+            if failure == "historical":
+                # A completed pre-migration purge has only its append-only success audit.
+                await real_delete(key)
+                async with worker.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE weather.media_asset SET state='unavailable' WHERE id=:id"),
+                        {"id": original},
+                    )
+                    await real_event(connection, "purged", ORIGINALS_BUCKET, key, original,
+                                     "privacy", "test_operator")
+            elif failure in {"delete", "audit"}:
+                with pytest.raises(StoreError if failure == "delete" else RuntimeError):
+                    await purge(
+                        worker, originals, original, reason="privacy", actor="test_operator"
+                    )
+            else:
+                result = await purge(
+                    worker, originals, original, reason="privacy", actor="test_operator"
+                )
+                assert result["purged"] == str(original)
+            monkeypatch.setattr(lifecycle, "_event", real_event)
+            await worker.dispose()
+            publisher = Publisher(worker, buckets)
+            for _ in range(2):
+                with pytest.raises(DeleteBlocked):
+                    await asyncio.wait_for(
+                        publisher.stage(product, expected_revision=1, deadline=DEADLINE), 5
+                    )
+                with pytest.raises(DeleteBlocked):
+                    await asyncio.wait_for(publisher.commit(staged), 5)
+                with pytest.raises(DeleteBlocked):
+                    async with worker.begin() as connection:
+                        await asyncio.wait_for(catalog.gate(connection, staged), 5)
+                if failure in {"delete", "audit"}:
+                    with pytest.raises(PurgeRefused, match="delete_unresolved"):
+                        await purge(
+                            worker, originals, original, reason="privacy", actor="test_operator"
+                        )
+                elif failure is None:
+                    await purge(
+                        worker, originals, original, reason="privacy", actor="test_operator"
+                    )
+                assert (await gc(
+                    worker, originals,
+                    replace(GUARDED, gc_enabled=True, hourly_deletion_enabled=True),
+                ))["deleted"] == 0
+            assert calls == (0 if failure == "historical" else 1)
+            attempts = await rows(worker, "SELECT * FROM weather.object_delete")
+            audits = await rows(worker, "SELECT * FROM weather.object_event WHERE action='purged'")
+            if failure == "historical":
+                assert not attempts and len(audits) == 1
+            else:
+                [attempt] = attempts
+                assert attempt.action == "purged" and attempt.object_key == key
+                assert (attempt.completed_at is not None) == (failure is None)
+                assert len(audits) == (1 if failure is None else 0)
+            [asset] = await rows(
+                worker, "SELECT withdrawn,state FROM weather.media_asset WHERE id=:id", id=original
+            )
+            assert not asset.withdrawn and asset.state == "unavailable"
+            assert (await originals.head(key) is not None) == (failure == "delete")
+            assert len(await rows(worker, "SELECT id FROM weather.publication")) == 1
         finally:
             for store in buckets.values():
                 await store.aclose()
@@ -1078,6 +1241,290 @@ def test_gc_keeps_a_key_referenced_after_the_scan_under_the_publisher_lock(
             again = await gc(worker, media, enabled)
             assert again["deleted"] == 1 and await media.head(key) is None
         finally:
+            for store in buckets.values():
+                await store.aclose()
+            await worker.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", ["timeout", "cancellation", "audit"])
+def test_gc_uncertain_delete_quarantines_registration_commit_and_restarts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    """A client going away does not cancel the server's already accepted DELETE."""
+    from weather.scheduler import lifecycle
+
+    async def check() -> None:
+        worker, buckets = engine("weather_worker"), stores()
+        media = buckets[MEDIA_BUCKET]
+        entered, release = asyncio.Event(), asyncio.Event()
+        server: asyncio.Task[None] | None = None
+        collector: asyncio.Task[dict[str, int]] | None = None
+        enabled = replace(GUARDED, gc_enabled=True)
+        real_delete, real_event = media.delete, lifecycle._event
+        calls = 0
+        try:
+            end = NOW - timedelta(days=400)
+            product = keogram_product(tmp_path, end.date(), end - timedelta(hours=8), end)
+            publisher = Publisher(worker, buckets)
+            original = await publisher.stage(product, expected_revision=0, deadline=DEADLINE)
+            committed = await publisher.commit(original)
+            key = original.objects[0].key
+            # The pending correction names the endangered key only through a kept role.
+            correction = await publisher.stage(
+                replace(product, files=(ProductFile.sidecar({"revision": 2}),), keep=("keogram",)),
+                expected_revision=1, deadline=DEADLINE,
+            )
+            await admin(
+                "UPDATE weather.media_asset SET state='expired',"
+                "state_changed_at=clock_timestamp()-interval '100 days' WHERE id=:id",
+                id=committed.assets["keogram"],
+            )
+
+            async def finish_on_server(object_key: str) -> None:
+                entered.set()
+                await release.wait()
+                await real_delete(object_key)
+
+            async def delayed_delete(object_key: str) -> None:
+                nonlocal server, calls
+                calls += 1
+                assert object_key == key
+                server = asyncio.create_task(finish_on_server(object_key))
+                await entered.wait()
+                if failure == "timeout":
+                    try:
+                        await asyncio.wait_for(asyncio.shield(server), timeout=0.01)
+                    except TimeoutError as error:
+                        raise StoreError("delete timeout") from error
+                else:
+                    await asyncio.shield(server)
+
+            async def lose_audit(connection: Any, action: str, *args: Any) -> None:
+                await real_event(connection, action, *args)
+                if action == "gc_deleted":
+                    raise RuntimeError("process lost after DELETE before audit commit")
+
+            monkeypatch.setattr(media, "delete", delayed_delete)
+            if failure == "audit":
+                monkeypatch.setattr(lifecycle, "_event", lose_audit)
+            collector = asyncio.create_task(gc(worker, media, enabled))
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            if failure == "timeout":
+                result = await asyncio.wait_for(collector, timeout=5)
+                assert result["errors"] == 1 and result["deleted"] == 0
+            elif failure == "cancellation":
+                collector.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await collector
+
+            async def assert_blocked() -> None:
+                # A timeout here fails the test: refusal cannot wait for the remote DELETE.
+                with pytest.raises(DeleteBlocked):
+                    await asyncio.wait_for(
+                        publisher.stage(product, expected_revision=1, deadline=DEADLINE), 5
+                    )
+                for staged in (correction, original):
+                    with pytest.raises(DeleteBlocked):
+                        await asyncio.wait_for(publisher.commit(staged), 5)
+                    # Reconciliation calls gate directly, including for committed duplicates.
+                    with pytest.raises(DeleteBlocked):
+                        async with worker.begin() as connection:
+                            await asyncio.wait_for(catalog.gate(connection, staged), 5)
+                [attempt] = await rows(worker, "SELECT * FROM weather.object_delete")
+                assert attempt.object_key == key and attempt.completed_at is None
+                assert attempt.action == "gc_deleted"
+                assert not await rows(
+                    worker, "SELECT id FROM weather.object_event WHERE action='gc_deleted'"
+                )
+                [intent] = await rows(
+                    worker, "SELECT state FROM weather.upload_intent WHERE id=:id",
+                    id=correction.intent_id,
+                )
+                assert intent.state == "pending"
+                assert len(await rows(worker, "SELECT id FROM weather.publication")) == 1
+
+            await assert_blocked()
+            assert server is not None and not server.done()
+            assert await media.head(key) is not None
+            # Only after publication was refused may the original server request finish.
+            release.set()
+            await asyncio.wait_for(server, timeout=5)
+            if failure == "audit":
+                with pytest.raises(RuntimeError, match="process lost"):
+                    await asyncio.wait_for(collector, timeout=5)
+                monkeypatch.setattr(lifecycle, "_event", real_event)
+            assert await media.head(key) is None
+            await worker.dispose()
+            publisher = Publisher(worker, buckets)
+            await assert_blocked()
+            for _ in range(2):
+                result = await gc(worker, media, enabled)
+                assert result["deleted"] == result["errors"] == 0
+                assert result["tombstone_candidates"] == 0
+            assert calls == 1
+            # No new live publication was permitted to rely on the late-deleted bytes.
+            [asset] = await rows(
+                worker, "SELECT state FROM weather.media_asset WHERE object_key=:key", key=key
+            )
+            assert asset.state == "expired"
+            for item in correction.objects:
+                assert await media.head(item.key) is not None
+        finally:
+            release.set()
+            if server is not None:
+                await asyncio.gather(server, return_exceptions=True)
+            if collector is not None:
+                await asyncio.gather(collector, return_exceptions=True)
+            for store in buckets.values():
+                await store.aclose()
+            await worker.dispose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("candidate", ["orphan", "tombstone"])
+def test_gc_acknowledgement_audits_and_releases_atomically_before_reupload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, candidate: str,
+) -> None:
+    from weather.scheduler import lifecycle
+
+    async def check() -> None:
+        worker, buckets = engine("weather_worker"), stores()
+        media = buckets[MEDIA_BUCKET]
+        auditing, release = asyncio.Event(), asyncio.Event()
+        collector: asyncio.Task[dict[str, int]] | None = None
+        real_event = lifecycle._event
+        try:
+            end = NOW - timedelta(days=400)
+            product = keogram_product(tmp_path, end.date(), end - timedelta(hours=8), end)
+            publisher = Publisher(worker, buckets)
+            staged = await publisher.stage(product, expected_revision=0, deadline=DEADLINE)
+            if candidate == "orphan":
+                async with worker.begin() as connection:
+                    await catalog.mark_orphan(connection, staged.intent_id, "deadline")
+                await admin(
+                    "UPDATE weather.upload_intent "
+                    "SET resolved_at=clock_timestamp()-interval '100 days'"
+                )
+            else:
+                await publisher.commit(staged)
+                await admin(
+                    "UPDATE weather.media_asset SET state='expired',"
+                    "state_changed_at=clock_timestamp()-interval '100 days'"
+                )
+            revision = 0 if candidate == "orphan" else 1
+            key = staged.objects[0].key
+
+            async def hold_audit(connection: Any, action: str, *args: Any) -> None:
+                await real_event(connection, action, *args)
+                if action == "gc_deleted":
+                    auditing.set()
+                    await release.wait()
+
+            monkeypatch.setattr(lifecycle, "_event", hold_audit)
+            collector = asyncio.create_task(gc(worker, media, replace(GUARDED, gc_enabled=True)))
+            await asyncio.wait_for(auditing.wait(), 5)
+            assert await media.head(key) is None
+            [attempt] = await rows(worker, "SELECT * FROM weather.object_delete")
+            assert attempt.completed_at is None
+            assert not await rows(worker, "SELECT id FROM weather.object_event")
+            with pytest.raises(DeleteBlocked):
+                await asyncio.wait_for(
+                    publisher.stage(product, expected_revision=revision, deadline=DEADLINE), 5
+                )
+            release.set()
+            assert (await asyncio.wait_for(collector, 5))["deleted"] == 1
+            [completed] = await rows(worker, "SELECT * FROM weather.object_delete")
+            [audit] = await rows(worker, "SELECT * FROM weather.object_event")
+            assert completed.id == attempt.id and completed.completed_at is not None
+            assert audit.action == "gc_deleted" and audit.object_key == key
+            assert audit.reason == candidate
+            assert audit.created_at <= completed.completed_at
+            await worker.dispose()
+            published = await Publisher(worker, buckets).publish(
+                product, expected_revision=revision, deadline=DEADLINE
+            )
+            assert published.revision == revision + 1
+            [publication] = await rows(
+                worker, "SELECT committed_at FROM weather.publication WHERE id=:id",
+                id=published.publication_id,
+            )
+            assert completed.completed_at <= publication.committed_at
+            [asset] = await rows(
+                worker, "SELECT state FROM weather.media_asset WHERE object_key=:key", key=key
+            )
+            assert asset.state == "available"
+            size, sha, _ = await media.read(key)
+            assert (size, sha) == (staged.objects[0].size, staged.objects[0].sha256)
+            assert (await gc(worker, media, replace(GUARDED, gc_enabled=True)))["deleted"] == 0
+            assert await media.head(key) is not None
+        finally:
+            release.set()
+            if collector is not None:
+                await asyncio.gather(collector, return_exceptions=True)
+            for store in buckets.values():
+                await store.aclose()
+            await worker.dispose()
+
+    asyncio.run(check())
+
+
+def test_gc_lost_reservation_commit_acknowledgement_never_sends_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        worker, buckets = engine("weather_worker"), stores()
+        media = buckets[MEDIA_BUCKET]
+        real_begin = AsyncEngine.begin
+        calls = 0
+        try:
+            end = NOW - timedelta(days=400)
+            product = keogram_product(tmp_path, end.date(), end - timedelta(hours=8), end)
+            publisher = Publisher(worker, buckets)
+            staged = await publisher.stage(product, expected_revision=0, deadline=DEADLINE)
+            async with worker.begin() as connection:
+                await catalog.mark_orphan(connection, staged.intent_id, "deadline")
+            await admin(
+                "UPDATE weather.upload_intent "
+                "SET resolved_at=clock_timestamp()-interval '100 days'"
+            )
+
+            @asynccontextmanager
+            async def lose_commit_ack(db: AsyncEngine) -> AsyncIterator[Any]:
+                # The server commits the reservation; the client loses the acknowledgement
+                # leaving begin(), before control can reach the object-store DELETE.
+                async with real_begin(db) as connection:
+                    yield connection
+                raise RuntimeError("reservation commit acknowledgement lost")
+
+            async def unexpected_delete(key: str) -> None:
+                nonlocal calls
+                calls += 1
+                pytest.fail("An unacknowledged reservation must never send DELETE")
+
+            monkeypatch.setattr(AsyncEngine, "begin", lose_commit_ack)
+            monkeypatch.setattr(media, "delete", unexpected_delete)
+            with pytest.raises(RuntimeError, match="reservation commit acknowledgement lost"):
+                await gc(worker, media, replace(GUARDED, gc_enabled=True))
+            monkeypatch.setattr(AsyncEngine, "begin", real_begin)
+            await worker.dispose()
+            [attempt] = await rows(worker, "SELECT * FROM weather.object_delete")
+            assert attempt.object_key == staged.objects[0].key and attempt.completed_at is None
+            assert not await rows(worker, "SELECT id FROM weather.object_event")
+            assert await media.head(staged.objects[0].key) is not None
+            with pytest.raises(DeleteBlocked):
+                await asyncio.wait_for(
+                    publisher.stage(product, expected_revision=0, deadline=DEADLINE), 5
+                )
+            result = await gc(worker, media, replace(GUARDED, gc_enabled=True))
+            assert result["deleted"] == result["errors"] == result["orphan_candidates"] == 0
+            assert calls == 0
+            [unchanged] = await rows(worker, "SELECT * FROM weather.object_delete")
+            assert unchanged.id == attempt.id and unchanged.completed_at is None
+        finally:
+            monkeypatch.setattr(AsyncEngine, "begin", real_begin)
             for store in buckets.values():
                 await store.aclose()
             await worker.dispose()

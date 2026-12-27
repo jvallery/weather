@@ -26,7 +26,7 @@ import re
 from collections import Counter as Tally
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 from prometheus_client import Counter, Gauge
@@ -60,7 +60,11 @@ GC_DELETIONS = Counter(
     "weather_gc_deletions_total", "Objects GC deleted", ["bucket", "reason"]
 )
 GC_ERRORS = Counter(
-    "weather_gc_errors_total", "GC object deletes that failed and will be retried", ["bucket"]
+    "weather_gc_errors_total", "GC object deletes with uncertain completion", ["bucket"]
+)
+DELETE_UNRESOLVED = Gauge(
+    "weather_object_delete_unresolved", "Durable object deletes without acknowledged completion",
+    ["bucket"],
 )
 GC_REFUSALS = Counter("weather_gc_refusals_total", "GC runs refused by the grace guard", ["reason"])
 EXPIRY_CANDIDATES = Gauge(
@@ -396,7 +400,9 @@ WHERE (CASE WHEN k.class = 'original' THEN 'weather-originals' ELSE 'weather-med
     WHERE {KEY_OF} = k.object_key
       AND (r.state IN ('pending','committed') OR r.resolved_at >= grace.t))
   AND NOT EXISTS (SELECT 1 FROM weather.object_event e
-                  WHERE e.object_key = k.object_key AND e.action = 'purged')
+                   WHERE e.object_key = k.object_key AND e.action = 'purged')
+  AND NOT EXISTS (SELECT 1 FROM weather.object_delete d WHERE d.object_key = k.object_key
+                   AND (d.completed_at IS NULL OR d.action = 'purged'))
   AND (SELECT e.action FROM weather.object_event e
        WHERE e.object_key = k.object_key AND e.action IN ('gc_deleted','gc_kept')
          AND e.created_at >= k.orphaned_at
@@ -413,7 +419,9 @@ WHERE a.bucket = :bucket AND a.state = 'expired'
     SELECT 1 FROM weather.upload_intent r, jsonb_array_elements(r.manifest->'objects') o
     WHERE {KEY_OF} = a.object_key AND r.state = 'pending')
   AND NOT EXISTS (SELECT 1 FROM weather.object_event e
-                  WHERE e.object_key = a.object_key AND e.action = 'purged')
+                   WHERE e.object_key = a.object_key AND e.action = 'purged')
+  AND NOT EXISTS (SELECT 1 FROM weather.object_delete d WHERE d.object_key = a.object_key
+                   AND (d.completed_at IS NULL OR d.action = 'purged'))
   AND (SELECT e.action FROM weather.object_event e
        WHERE e.object_key = a.object_key AND e.action IN ('gc_deleted','gc_kept')
          AND e.created_at >= a.state_changed_at
@@ -441,6 +449,53 @@ async def lock_object(connection: AsyncConnection, key: str) -> None:
     )
 
 
+async def _start_delete(
+    connection: AsyncConnection, bucket: str, key: str, action: str,
+    asset_id: UUID | None, reason: str, actor: str,
+) -> UUID:
+    """Caller holds the key lock; commit this decision before sending any request."""
+    return cast(UUID, (await connection.execute(
+        text("""
+        INSERT INTO weather.object_delete (bucket,object_key,action,asset_id,reason,actor)
+        VALUES (:bucket,:key,:action,:asset,:reason,:actor) RETURNING id
+    """),
+        {"bucket": bucket, "key": key, "action": action, "asset": asset_id,
+         "reason": reason, "actor": actor},
+    )).scalar_one())
+
+
+async def _finish_delete(engine: AsyncEngine, attempt: UUID) -> None:
+    """Only the sender with the original successful response may call this.
+
+    Audit and fence release commit together. Lost response, cancellation, process loss or
+    an uncertain database commit never authorizes a new DELETE or automatic fence release.
+    """
+    async with engine.begin() as connection:
+        row = (await connection.execute(
+            text("SELECT * FROM weather.object_delete WHERE id=:id FOR UPDATE"),
+            {"id": attempt},
+        )).one()
+        if row.completed_at is not None:
+            return
+        await lock_object(connection, str(row.object_key))
+        await _event(connection, row.action, row.bucket, row.object_key, row.asset_id,
+                     row.reason, row.actor)
+        await connection.execute(
+            text("UPDATE weather.object_delete SET completed_at=clock_timestamp() WHERE id=:id"),
+            {"id": attempt},
+        )
+
+
+async def _delete_gauge(engine: AsyncEngine, bucket: str) -> None:
+    async with engine.connect() as connection:
+        count = (await connection.execute(
+            text("SELECT count(*) FROM weather.object_delete "
+                 "WHERE bucket=:bucket AND completed_at IS NULL"),
+            {"bucket": bucket},
+        )).scalar_one()
+    DELETE_UNRESOLVED.labels(bucket).set(count)
+
+
 async def gc(
     engine: AsyncEngine,
     store: Store,
@@ -449,20 +504,16 @@ async def gc(
     dry_run: bool = False,
     limit: int = 1000,
 ) -> dict[str, int]:
-    """Refuses before reading anything if the grace guard fails. Each deletion is fenced by the
-    object key lock the publisher also takes when it registers an intent and when it commits:
+    """Re-check under the key lock and commit a durable fence before one DELETE.
 
-    Under one lock and transaction, re-check eligibility, delete, then commit `gc_deleted`.
-    A failed delete rolls back and leaves the key eligible for the next run; other keys
-    continue. A crash after deletion but before commit also leaves it eligible: deleting
-    an absent object is harmless, and, while the key stays unreferenced, the retry commits
-    one true audit row. No false success suppresses that retry. An intervening publication
-    can instead keep the key, so this is not a durable record of every attempted deletion.
-    A key referenced again after the initial scan gets `gc_kept`. An intent registered
-    after deletion sees the key gone and re-uploads under the publisher's usual fence."""
+    Only acknowledged completion atomically releases the fence and writes `gc_deleted`.
+    Unresolved attempts survive errors and restart, refuse publication and are never retried.
+    A publisher that wins before the decision gets `gc_kept`, never a deletion success.
+    """
     check_grace(settings)
     if store.bucket not in BUCKETS:
         raise ValueError("Unknown bucket")
+    await _delete_gauge(engine, store.bucket)
     params = {
         "bucket": store.bucket,
         "grace": settings.grace_days,
@@ -509,16 +560,14 @@ async def gc(
                         continue
                     if not (await connection.execute(text(query), {**params, "only": key})).all():
                         continue
-                    await store.delete(key)
-                    await _event(
-                        connection,
-                        "gc_deleted",
-                        store.bucket,
-                        key,
-                        row.id if tombstone else None,
-                        reason,
-                        "gc",
+                    attempt = await _start_delete(
+                        connection, store.bucket, key, "gc_deleted",
+                        row.id if tombstone else None, reason, "gc",
                     )
+                DELETE_UNRESOLVED.labels(store.bucket).inc()
+                await store.delete(key)
+                await _finish_delete(engine, attempt)
+                DELETE_UNRESOLVED.labels(store.bucket).dec()
             except StoreError:
                 counts["errors"] += 1
                 GC_ERRORS.labels(store.bucket).inc()
@@ -538,9 +587,10 @@ class PurgeRefused(ValueError):
 async def purge(
     engine: AsyncEngine, store: Store, asset_id: UUID, *, reason: str, actor: str
 ) -> dict[str, str]:
-    """Delete one asset's bytes now (P20 third-party privacy, Jason's explicit instruction).
-    A public asset must be withdrawn first, so it already serves 404. Leaves a `purged`
-    audit row; the catalog row stays, `unavailable`."""
+    """Fence reuse permanently before DELETE; `purged` records acknowledged completion only.
+
+    An uncertain purge is never resent. Its durable decision still prohibits publication.
+    """
     if not REASON.fullmatch(reason) or not ACTOR.fullmatch(actor):
         raise PurgeRefused("invalid_reason_or_actor")
     async with engine.begin() as connection:
@@ -548,7 +598,7 @@ async def purge(
             await connection.execute(
                 text("""
             SELECT id,class,bucket,object_key,withdrawn FROM weather.media_asset
-            WHERE id=:id FOR UPDATE
+            WHERE id=:id
         """),
                 {"id": asset_id},
             )
@@ -559,6 +609,25 @@ async def purge(
             raise PurgeRefused("wrong_bucket")
         if row._mapping["class"] != "original" and not row.withdrawn:
             raise PurgeRefused("not_withdrawn")
+        await lock_object(connection, str(row.object_key))
+        if (await connection.execute(
+            text(f"""
+            SELECT EXISTS (SELECT 1 FROM weather.upload_intent r,
+              jsonb_array_elements(r.manifest->'objects') o
+              WHERE {KEY_OF} = :key AND r.state='pending')
+        """), {"key": row.object_key},
+        )).scalar_one():
+            raise PurgeRefused("pending_upload")
+        previous = (await connection.execute(
+            text("SELECT completed_at FROM weather.object_delete WHERE object_key=:key "
+                 "AND (completed_at IS NULL OR action='purged') "
+                 "ORDER BY started_at DESC LIMIT 1"),
+            {"key": row.object_key},
+        )).one_or_none()
+        if previous is not None:
+            if previous.completed_at is None:
+                raise PurgeRefused("delete_unresolved")
+            return {"purged": str(asset_id), "bucket": str(row.bucket)}
         await connection.execute(
             text("""
             UPDATE weather.media_asset SET state='unavailable',state_changed_at=clock_timestamp()
@@ -566,7 +635,11 @@ async def purge(
         """),
             {"id": asset_id},
         )
-        await _event(connection, "purged", row.bucket, str(row.object_key), row.id, reason, actor)
-    # Audited first; a failed delete raises and the operator reruns the same command.
+        attempt = await _start_delete(
+            connection, row.bucket, str(row.object_key), "purged", row.id, reason, actor,
+        )
+    DELETE_UNRESOLVED.labels(store.bucket).inc()
     await store.delete(str(row.object_key))
+    await _finish_delete(engine, attempt)
+    await _delete_gauge(engine, store.bucket)
     return {"purged": str(asset_id), "bucket": str(row.bucket)}

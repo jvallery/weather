@@ -1116,6 +1116,35 @@ object_event = Table(
 )
 Index("ix_object_event_object_key", object_event.c.object_key)
 
+# 0024_object_delete: a committed attempt fences reuse until its original response is audited.
+object_delete = Table(
+    "object_delete",
+    metadata,
+    _identity(),
+    Column("bucket", String(32), nullable=False),
+    Column("object_key", String(96), nullable=False),
+    Column("action", String(16), nullable=False),
+    _ref("asset_id", "media_asset", True),
+    Column("reason", String(64), nullable=False),
+    Column("actor", String(64), nullable=False),
+    Column(
+        "started_at", DateTime(timezone=True), nullable=False,
+        server_default=text("clock_timestamp()"),
+    ),
+    _instant("completed_at", True),
+    CheckConstraint("bucket IN ('weather-media','weather-originals')", name="bucket"),
+    CheckConstraint("object_key ~ '^[a-z]+/[0-9a-f]{64}[.][a-z0-9]{1,8}$'", name="object_key"),
+    CheckConstraint("action IN ('gc_deleted','purged')", name="action"),
+    CheckConstraint("length(reason) > 0", name="reason"),
+    CheckConstraint("length(actor) > 0", name="actor"),
+    CheckConstraint("completed_at >= started_at", name="completed_at"),
+)
+Index("ix_object_delete_key", object_delete.c.object_key)
+Index(
+    "uq_object_delete_unresolved", object_delete.c.object_key,
+    unique=True, postgresql_where=text("completed_at IS NULL"),
+)
+
 # 0012_analysis (#23): analysis heads, immutable revisions and 24 h private raw responses.
 analysis = Table(
     "analysis",
