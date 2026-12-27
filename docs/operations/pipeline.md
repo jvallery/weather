@@ -300,15 +300,23 @@ daytime and overnight frames by the procedure in [media operations](media.md#keo
 Both sky cameras use `x: [1984, 2112]`, `y: [0, 1088]`; `frontyard_1` uses
 `x: [1408, 1536]`, `y: [0, 1856]`. All are vertical with `mask: none`.
 
-A changed region needs a new `version`, including a version-only rename. The first block
-records the complete region on the segment's keogram row, even when it contributes no bins.
-A later block using another version reports `failed`/`region_changed`; final assembly uses
-the recorded region. Before releasing a region change, inspect pending and revivable
-`deadline_missed` rows, including rows with zero bins. An unfinished segment with a recorded
-old version must finish extracting under that region: the current worker uses one configured
-region for every segment, so a config-only rollout cannot preserve those segments. Resolve
-that transition before deploying; a snapshot of zero pending bins alone is insufficient.
-Published keograms retain their recorded regions and are not rebuilt by a configuration change.
+Give each change a new `version`. The first block records the complete region even when
+it contributes no bins. On restart or revival after `deadline_missed`, extraction and final
+assembly use that segment's recorded region. Only an unpinned segment adopts the configured
+region. A database read failure defers rendering for retry. Invalid recorded bounds or a
+mismatch at write time fail the keogram with `region_changed` and preserve its bins.
+
+Before release, record the segment IDs and regions of pending and revivable rows, including
+zero-bin rows. After release, check that those pins hold, that no new `region_changed`
+failures appear and that `weather_pipeline_keogram_region_errors_total` does not increase.
+Verify the running file and the first newly pinned segment per camera against the table in
+[media operations](media.md#keogram-regions). Check the public sidecar once published.
+
+**Rollback** requires the compatible reader while any unfinished or revivable row uses the
+new region. Restore just `keogram-regions.json` from the prior release, build and pin the
+resulting image normally, and repeat the checks above. Reverting directly to a binary that
+uses one region for every segment can fail those rows even for a version-only change.
+Leave existing blocks, bins and published media in place.
 
 ## Staging layout and cleanup preconditions (#19)
 

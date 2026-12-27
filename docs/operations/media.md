@@ -112,9 +112,9 @@ To check or change a region:
 1. Read one recent sealed daytime and one overnight frame per camera. If staging cleanup
    has already removed an hour, its archived hourly original is the sealed member's exact
    bytes and is suitable. Never fetch from a camera for this check. View each at native
-   geometry with the current and proposed regions drawn over it. Work in a `weather` pod
-   or a private mode-0700 scratch directory on the agent host; delete the copies and overlays
-   afterwards. Images never belong in Git, pull requests or CI artifacts. Keep per-camera
+   geometry with the current and proposed regions drawn over it. Use a temporary private
+   directory (mode 0700) and delete the copies and overlays afterwards. Images never
+   belong in Git, pull requests or CI artifacts. Keep per-camera
    observations in the private operational tracker; publish only bounds and a neutral reason.
 2. Sky cameras: a vertical band through the zenith-most open sky, horizon to top, 64–256 px
    wide, clear of fixed obstructions (eaves, masts, the housing). Front yard: its own band
@@ -122,11 +122,12 @@ To check or change a region:
    assumed sky strip.
 3. Record `x`, `y` (half-open pixels), `orientation` and `mask: none` under a new `version`,
    and check that `RegionConfig` validates (`app/tests/test_keogram.py`).
-4. Use a new version for each change. Follow the pipeline's transition checks before an image
-   release: unfinished segments must continue with their recorded region, never mixed regions.
-   A version-only rename has the same transition risk as changing coordinates. After release,
-   verify the running configuration, zero `weather_pipeline_keogram_region_errors_total`, and
-   a new segment with the new version for every camera.
+4. Give each change a new version. Follow the [pipeline checks](pipeline.md#keogram-regions)
+   before and after release. The first block pins the region even if it stores no bins.
+   Verify that unfinished segments retain that region and each camera adopts the new one
+   on its next unpinned segment. To roll back, restore only the previous region file and
+   release it with the compatible reader. An older binary can fail segments already started
+   with the new version.
 5. Keograms already published keep the region recorded in their sidecar. Do not rebuild them
    as part of calibration; record any proposed historical rebuild and its source availability
    separately in the operational tracker.

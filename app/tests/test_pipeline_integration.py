@@ -22,9 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from weather.db import jobs
 from weather.db.models import metadata
 from weather.pipeline import metrics, schedule, synthetic
-from weather.pipeline.intake import Expected
-from weather.pipeline.keogram import Region, Sample
-from weather.pipeline.keogram_publish import Due, Keograms, due, write_bins
+from weather.pipeline.intake import Candidate, Expected
+from weather.pipeline.keogram import Region, Sample, column
+from weather.pipeline.keogram_publish import Due, Keograms, due, load_bins, write_bins
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.summary import AggregateWeather
 from weather.pipeline.worker import PipelineConfig, Worker
@@ -586,6 +586,7 @@ def test_stopped_camera_is_unavailable_and_others_publish_exactly_once(
 # Keograms (#37) --------------------------------------------------------------------------------
 
 REGION = Region(version="test-1", x=(12, 20), y=(0, H), orientation="vertical")
+CHANGED = Region(version="test-2", x=(0, 8), y=(2, 10), orientation="vertical")
 
 
 def past_cycle(now: datetime) -> SolarCycle:
@@ -647,6 +648,79 @@ async def video_sidecar_keogram(admin: AsyncEngine, kind: str) -> Any:
     return json.loads(bytes(found[0].sidecar))["keogram"]
 
 
+@pytest.mark.parametrize(
+    ("pinned", "configured", "revive"),
+    [
+        (REGION, CHANGED, False),
+        (REGION, REGION.model_copy(update={"version": "renamed"}), True),
+        (CHANGED, REGION, True),  # configuration rollback with the compatible reader
+    ],
+)
+def test_zero_bin_pin_survives_restart(
+    pinned: Region, configured: Region, revive: bool, tmp_path: Path
+) -> None:
+    async def check() -> None:
+        admin, db = engine(), engine("weather_worker")
+        try:
+            now = datetime.now(UTC).replace(microsecond=0)
+            await start_segments(db, past_cycle(now), now)
+            day, night = await schedule.active(db, "skycam_east", now)
+            async with db.begin() as connection:
+                await write_bins(connection, day.job, pinned, [], None)
+            if revive:
+                async with admin.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE weather.keogram SET state='unavailable',"
+                             "reason='deadline_missed' WHERE segment_id=:id"),
+                        {"id": day.id},
+                    )
+            restarted = Keograms(db, Publisher(db, {}), configured, asyncio.get_running_loop())
+            stage = restarted.stage
+            assert stage is not None
+            rgb = synthetic.sky(W, H, 42)
+            for row in (day, night):
+                await restarted.prepare(row)
+            for row, expected in ((day, pinned), (night, configured)):
+                t = Fraction(row.job.starts_at.timestamp()) + 1
+                frame = Candidate(t, t, t, "verified", 0, "a", tmp_path, "x", "0" * 64, 1)
+                stage.frame(row.job, frame, rgb)
+                await asyncio.to_thread(stage.commit, row.job, 0, 60)
+                stored, = await load_bins(db, row.id)
+                assert stored.strip == column(rgb, expected)
+                status, = await rows(
+                    admin, "SELECT state,region FROM weather.keogram WHERE segment_id=:id",
+                    id=row.id,
+                )
+                assert (status.state, status.region) == ("pending", expected.record())
+            # Even reusing the version cannot slip a different crop past the write guard.
+            other = pinned.model_copy(update={"x": (1, 4)})
+            async with db.begin() as connection:
+                await write_bins(connection, day.job, other, [], None)
+            failed, = await rows(
+                admin, "SELECT state,reason FROM weather.keogram WHERE segment_id=:id", id=day.id
+            )
+            assert (failed.state, failed.reason) == ("failed", "region_changed")
+            assert len(await load_bins(db, day.id)) == 1
+            # Lost metadata must never cause surviving strips to be relabeled.
+            async with admin.begin() as connection:
+                await connection.execute(
+                    text("UPDATE weather.keogram SET region=NULL,region_version=NULL "
+                         "WHERE segment_id=:id"), {"id": night.id},
+                )
+            async with db.begin() as connection:
+                await write_bins(connection, night.job, pinned, [], None)
+            invalid, = await rows(
+                admin, "SELECT reason,region FROM weather.keogram WHERE segment_id=:id",
+                id=night.id,
+            )
+            assert (invalid.reason, invalid.region) == ("region_changed", None)
+        finally:
+            await admin.dispose()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
 def test_keograms_publish_after_their_videos_and_drop_their_bins(tmp_path: Path) -> None:
     now = datetime.now(UTC).replace(microsecond=0)
     cycle = past_cycle(now)
@@ -657,11 +731,26 @@ def test_keograms_publish_after_their_videos_and_drop_their_bins(tmp_path: Path)
         buckets = stores()
         try:
             await start_segments(worker_db, cycle, now)
+            # Stop after one durable daytime block. Reopen with different coordinates.
+            first = east_worker(tmp_path, worker_db, Publisher(worker_db, buckets))
+            first.keograms = Keograms(
+                worker_db, first.publisher, REGION, asyncio.get_running_loop()
+            )
+            day, night = await schedule.active(worker_db, "skycam_east", now)
+            renderer = first.renderer(day)
+            assert await asyncio.to_thread(renderer.advance, Fraction(now.timestamp()), limit=1)
+            assert not renderer.complete
+            before = await rows(admin, "SELECT bin,strip FROM weather.keogram_bin")
+            assert before and all(len(b.strip) == 3 * H for b in before)
             seen: list[int] = []
             original = write_bins
 
             async def counting(*args: Any, **kwargs: Any) -> None:
                 await original(*args, **kwargs)
+                job, region, samples = args[1:4]
+                expected = REGION if job.kind == "daytime" else CHANGED
+                assert region == expected
+                assert all(len(sample.strip) == 3 * expected.height for sample in samples)
                 found = await rows(admin, "SELECT count(*) AS n FROM weather.keogram_bin")
                 seen.append(found[0].n)
 
@@ -669,7 +758,9 @@ def test_keograms_publish_after_their_videos_and_drop_their_bins(tmp_path: Path)
 
             module.write_bins = counting  # type: ignore[assignment]
             try:
-                await east_worker(tmp_path, worker_db, Publisher(worker_db, buckets)).step(now)
+                restarted = east_worker(tmp_path, worker_db, Publisher(worker_db, buckets))
+                restarted.config = replace(restarted.config, region=CHANGED)
+                await restarted.step(now)
             finally:
                 module.write_bins = original
             # Bins streamed in before each block was durable (two segments, 60-frame blocks).
@@ -683,6 +774,9 @@ def test_keograms_publish_after_their_videos_and_drop_their_bins(tmp_path: Path)
                 )
             }
             assert set(keograms) == {"daytime", "overnight"}
+            for row, expected in ((day, REGION), (night, CHANGED)):
+                stored = keograms[row.job.kind]
+                assert stored.segment_id == row.id and stored.region == expected.record()
             for kind, row in keograms.items():
                 # 120 one-second captures across 1,440 bins: observed bins, explicit gaps.
                 assert (row.state, row.reason, row.observed) == ("partial", "gaps", 120), kind
@@ -711,6 +805,7 @@ def test_keograms_publish_after_their_videos_and_drop_their_bins(tmp_path: Path)
                 H,
             )
             assert roles[("daytime", "keogram_thumb")].width == 360
+            assert roles[("overnight", "keogram")].height == CHANGED.height
             # The video published first with its keogram pending; a sidecar revision follows.
             history = await rows(
                 admin,
