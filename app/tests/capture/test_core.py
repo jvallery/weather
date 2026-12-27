@@ -823,3 +823,81 @@ def test_staging_stop_resume_and_loss_summaries_are_logged(
     (record,) = caplog.records
     fields = record.fields  # type: ignore[attr-defined]
     assert (fields["event"], fields["overdue"], fields["timeout"]) == ("capture_loss", 3, 1)
+
+
+def test_initial_skipped_range_preserves_both_ends() -> None:
+    pending = PendingLoss()
+    pending.add({
+        "record_type": "skipped_range",
+        "slot_id": slot().slot_id,
+        "slot_at_utc": attempt()["slot_at_utc"],
+        "first_slot_id": slot().slot_id,
+        "last_slot_id": slot(7).slot_id,
+        "last_slot_at_utc": attempt(7)["slot_at_utc"],
+        "slot_count": 8,
+    })
+    assert pending.record is not None
+    assert pending.record["last_slot_id"] == slot(7).slot_id
+    assert pending.record["last_slot_at_utc"] == attempt(7)["slot_at_utc"]
+    pending.add(attempt(8))
+    assert pending.record["first_slot_id"] == slot().slot_id
+    assert pending.record["first_slot_at_utc"] == attempt()["slot_at_utc"]
+    assert pending.record["last_slot_id"] == slot(8).slot_id
+    assert pending.record["attempt_count"] == 9
+
+
+def test_uncertain_seal_does_not_replay_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import weather.capture.chunks as chunks
+
+    collector = Collector(config(tmp_path))
+    collector.pending.add(attempt())
+
+    def fail(path: Path) -> None:
+        raise OSError(errno.EIO, "directory sync")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chunks, "_fsync_dir", fail)
+        for seq in (1, 2):
+            collector.storage_retry_ns = 0
+            collector._store(slot(seq), attempt(seq), b"frame", "captured")
+            collector._seal_or_abandon()
+    collector._finish()
+    paths = list((tmp_path / "sealed").rglob("*.tar"))
+    assert len(paths) == 3
+    rows = [record for path in paths for record in read_chunk(path)]
+    assert [r["attempt_count"] for r in rows if r["record_type"] == "loss_range"] == [1]
+    candidates = [r["candidate_id"] for r in rows if r.get("classification") == "seal_uncertain"]
+    assert len(set(candidates)) == len(candidates) == 2
+    assert collector.metrics.seal_uncertain._value.get() == 2
+    assert collector.metrics.abandoned._value.get() == 0
+    assert collector.metrics.attempts["captured"]._value.get() == 0
+    assert collector.metrics.last_good_ns is None
+
+
+def test_only_sealed_frames_advance_freshness(tmp_path: Path) -> None:
+    collector = Collector(config(tmp_path))
+    captured = collector.metrics.attempts["captured"]
+    for seq in (0, 1):
+        record = attempt(seq)
+        record["monotonic_completed_ns"] = str((seq + 1) * 10**9)
+        collector._store(slot(seq), record, b"frame", "captured")
+    assert captured._value.get() == 0 and collector.metrics.last_good_ns is None
+    collector._seal()
+    assert captured._value.get() == 2 and collector.metrics.last_good_ns == 2 * 10**9
+
+    def fail(fd: int) -> None:
+        raise OSError(errno.EIO, "file sync")
+
+    for seq in (2, 3):
+        collector.storage_retry_ns = 0
+        collector._store(slot(seq), attempt(seq), b"frame", "captured")
+        assert collector.writer is not None
+        collector.writer.fsync = fail
+        collector._seal_or_abandon()
+        assert captured._value.get() == 2 and collector.metrics.last_good_ns == 2 * 10**9
+    collector._finish()
+    assert collector.metrics.abandoned._value.get() == 2
+    assert collector.metrics.attempts["persist_failed"]._value.get() == 2
+    assert captured._value.get() == 2 and collector.metrics.last_good_ns == 2 * 10**9

@@ -1756,8 +1756,7 @@ class Cleanup:
                         sha256=row.manifest_sha256,
                     )
                 )
-                if decision is not None:
-                    await self._execute(decision, report)
+                if decision is not None and await self._execute(decision, report):
                     sealed_bytes -= row.bytes
             await self._thread(
                 remove_empty_hours, self.staging, camera, now - timedelta(hours=settings.tmp_hours)
@@ -1773,8 +1772,7 @@ class Cleanup:
                 decision = await self.catalog.decide(
                     Deletion(kind="tmp", camera=camera, name=name, bytes=size, reason="stale_tmp")
                 )
-                if decision is not None:
-                    await self._execute(decision, report)
+                if decision is not None and await self._execute(decision, report):
                     tmp_bytes -= size
         BYTES.labels(camera, "tmp").set(max(0, tmp_bytes))
         # 6. Render directories of finished segments.
@@ -1807,9 +1805,7 @@ class Cleanup:
                     segment_id=state.segment_id,
                 )
             )
-            if decision is not None:
-                await self._execute(decision, report)
-            else:
+            if decision is None or not await self._execute(decision, report):
                 render_bytes += size
         # 7. Abandoned render directories and orphan files, bounded per pass.
         stale_apply = apply and settings.stale_enabled

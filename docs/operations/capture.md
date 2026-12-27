@@ -135,12 +135,15 @@ filesystem operation has remained blocked for more than 30 seconds, independentl
 of the collector event loop. Probe readiness does not imply fresh frames or a
 healthy camera. `/metrics` exposes `camera` labels, plus a bounded `result`:
 
-- `weather_capture_last_good_frame_age_seconds` (`-1` before a successful capture)
+- `weather_capture_last_good_frame_age_seconds` (`-1` until the first frame seals)
 - `weather_capture_attempts_total{camera,result}`, where `result` is one fixed value:
   `captured`, a failure class (`timeout`, `transport`, `protocol`, `authentication`,
   `redirect`, `http_status`, `content_type`, `oversized`, `truncated`, `jpeg_markers`,
   `geometry`), `overdue`, `backoff`, `staging_full`, `persist_failed` or `shutdown`.
-  Every value is exported at zero from start-up
+  Every value starts at zero. A successful seal adds all its frames to `captured`.
+  Frame age uses the last such frame's monotonic response completion time, so it
+  normally climbs for one chunk interval between updates. Slow seals include the
+  storage delay in that age. Metadata-only chunks leave it unchanged.
 - `weather_capture_request_seconds`, `weather_capture_request_bytes`
 - `weather_capture_seal_seconds`, `weather_capture_abandoned_chunks_total`,
   `weather_capture_seal_uncertain_total`
@@ -153,7 +156,15 @@ or use the owning cleanup/recovery workflow. The collector never spills frames o
 worker root storage. Camera authentication failures require owner investigation;
 the collector waits at least 60 seconds before another attempt.
 
-A storage error (for example ENOSPC, EDQUOT, ESTALE or EIO on write, seal or statvfs)
+A directory sync error after rename increments only `weather_capture_seal_uncertain_total`.
+The next manifest references the renamed chunk for reconciliation. Check that chunk
+for prior loss ranges and earlier uncertainty references. Its frames stay out of
+both `captured` and definite loss until reconciliation, which does not backfill
+collector counters. Repeated failures leave frame age stale.
+
+A storage error before rename (for example ENOSPC, EDQUOT, ESTALE or EIO on write)
+increments `weather_capture_abandoned_chunks_total` for an open chunk, counts
+its buffered frames as `persist_failed`,
 abandons the current chunk, unlinks that collector's own tmp file and backs off
 1/2/4/8/16/30 seconds. During the backoff the collector makes no camera request and
 no NFS call; each slot is counted as `persist_failed` and summarized in the next
