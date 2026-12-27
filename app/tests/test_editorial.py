@@ -553,9 +553,13 @@ def test_editor_routes_strip_forged_identity_then_require_authentik() -> None:
     public_api = next(r for m, r in routes.items() if "PathPrefix(`/api/`)" in m)
     for route in (operator_route, editor_route):
         chain = [(m["name"], m.get("namespace")) for m in route["middlewares"]]
-        assert chain[:2] == [
+        # Headers must wrap forward-auth's redirect as well as the backend response.
+        # Strip forged identity first; keep the authenticated request budget after auth.
+        assert chain == [
             ("apps-strip-auth-headers", "network-infra"),
+            ("weather-security-headers", None),
             ("ak-forwardauth", "network-infra"),
+            ("weather-rate-limit", None),
         ]
         assert route["priority"] > public_api["priority"]
     assert operator_route["services"] == [{"name": "api-operator", "port": 8001}]

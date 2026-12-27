@@ -22,10 +22,10 @@ spec:
     middlewares:
     - name: apps-strip-auth-headers
       namespace: network-infra
+    - name: weather-security-headers
     - name: ak-forwardauth
       namespace: network-infra
     - name: weather-rate-limit
-    - name: weather-security-headers
     services:
     - name: api-operator
       port: 8001
@@ -35,10 +35,10 @@ spec:
     middlewares:
     - name: apps-strip-auth-headers
       namespace: network-infra
+    - name: weather-security-headers
     - name: ak-forwardauth
       namespace: network-infra
     - name: weather-rate-limit
-    - name: weather-security-headers
     services:
     - name: web
       port: 80

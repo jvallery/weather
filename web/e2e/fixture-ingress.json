@@ -50,8 +50,8 @@
   {
    "match": "Host(`weather.vallery.net`) && PathPrefix(`/api/v1/operator`)",
    "middlewares": [
-    "weather-rate-limit",
-    "weather-security-headers"
+    "weather-security-headers",
+    "weather-rate-limit"
    ],
    "priority": 200,
    "upstream": "api"
@@ -59,8 +59,8 @@
   {
    "match": "Host(`weather.vallery.net`) && PathPrefix(`/editor`)",
    "middlewares": [
-    "weather-rate-limit",
-    "weather-security-headers"
+    "weather-security-headers",
+    "weather-rate-limit"
    ],
    "priority": 200,
    "upstream": "web"
