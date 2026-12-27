@@ -11,6 +11,10 @@ on:
   schedule:
     - cron: "7 13 * * *"
   workflow_dispatch:
+    inputs:
+      timing_probe:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,9 +24,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  timing-probe:
+    if: ${{ inputs.timing_probe == true }}
+    uses: ./.github/workflows/estate-checks.yml
+    with:
+      name: timing-probe
+      in-job-image: true
+      run: pnpm --dir web install --frozen-lockfile --ignore-scripts && python3 scripts/timing-probe.py
+      timeout-minutes: 15
   # Workflow lint: in-cluster runner labels only, checkout and estate-ci actions only. Context "workflow-lint / lint".
   # weather-ci-aggregate: small runners for the jobs of less than a minute, so they do not wait behind the suites.
   workflow-lint:
+    if: ${{ inputs.timing_probe != true }}
     uses: ./.github/workflows/estate-lint.yml
     with: {strict: true, runner: weather-ci-aggregate}
 
@@ -37,6 +50,7 @@ jobs:
   # classifier that fails runs every suite. workflow-lint, manifests and
   # lint-typecheck-supply-chain (gitleaks) always run.
   changes:
+    if: ${{ inputs.timing_probe != true }}
     uses: ./.github/workflows/estate-changes.yml
     with:
       # Every manifest except deploy/k8s/database/cluster.yaml, which counts as code: scripts/ci_integration.sh
@@ -59,6 +73,7 @@ jobs:
   # metadata starts no engine. Add only what no browser test reads: every other path, a new directory included,
   # starts all three.
   browser-changes:
+    if: ${{ inputs.timing_probe != true }}
     uses: ./.github/workflows/estate-changes.yml
     with:
       manifests: app/** deploy/** version-register.json
@@ -71,6 +86,7 @@ jobs:
   # shards are per engine (WEATHER_BROWSER_PROJECT, weather#209); each starts with
   # the e2e/warm-up.ts fixture warm-up, and webkit/firefox allow 45 s per test.
   application-checks:
+    if: ${{ inputs.timing_probe != true }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: lint-typecheck-supply-chain
@@ -80,7 +96,7 @@ jobs:
 
   application-unit:
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') }}
+    if: ${{ inputs.timing_probe != true && !cancelled() && !(needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: unit
@@ -90,7 +106,7 @@ jobs:
 
   application-integration:
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ inputs.timing_probe != true && !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +120,7 @@ jobs:
 
   application:
     needs: [changes, application-checks, application-unit, application-integration]
-    if: ${{ !cancelled() }}
+    if: ${{ inputs.timing_probe != true && !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: application
@@ -114,7 +130,7 @@ jobs:
 
   browser-engine:
     needs: [browser-changes]
-    if: ${{ !cancelled() && needs.browser-changes.outputs.code != 'false' }}
+    if: ${{ inputs.timing_probe != true && !cancelled() && needs.browser-changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +144,7 @@ jobs:
 
   browser:
     needs: [browser-changes, browser-engine]
-    if: ${{ !cancelled() }}
+    if: ${{ inputs.timing_probe != true && !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: browser
@@ -138,6 +154,7 @@ jobs:
       skip: ${{ needs.browser-changes.outputs.code == 'false' }}
 
   manifests:
+    if: ${{ inputs.timing_probe != true }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: manifests
