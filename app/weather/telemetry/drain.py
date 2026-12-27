@@ -113,7 +113,7 @@ async def store(db: AsyncConnection, receipt: Receipt, state: str, reason: str |
 async def project(
     db: AsyncConnection, receipt_id: uuid.UUID, packet: Packet, counts: Counter[str]
 ) -> int:
-    """Insert typed family rows with ON CONFLICT DO NOTHING; the first receipt's row wins."""
+    """Insert typed rows; strikes deduplicate by values, other families by packet ordinal."""
     serial = packet.envelope.get("serial_number") if packet.envelope else None
     projected = 0
     for row in packet.rows:
@@ -135,27 +135,54 @@ async def project(
             # Invalid source time or no seeded device: raw is retained; reproject can retry.
             counts["unprojected"] += 1
             continue
-        inserted = (
-            await db.execute(
-                text(f"""
-            INSERT INTO weather.{row.family}
-              (device_id,receipt_id,message_type,source_ts,row_idx,"values",quality)
-            VALUES(:device,:receipt,:family,:source,:idx,CAST(:values AS jsonb),
-                   CAST(:quality AS jsonb))
-            ON CONFLICT(device_id,message_type,source_ts,row_idx) DO NOTHING RETURNING id
-        """),
-                {
-                    "device": device,
-                    "receipt": receipt_id,
-                    "family": row.family,
-                    "source": source,
-                    "idx": row.ordinal,
-                    "values": json_text(row.values),
-                    "quality": json_text(row.quality),
-                },
-            )
-        ).first()
-        projected += int(inserted is not None)
+        idx = row.ordinal
+        while True:
+            if row.family == "evt_strike":
+                # A packet has one strike, but a device can report several in one second.
+                # Compare in PostgreSQL so JSON numeric spellings compare equally, and
+                # include legacy ordinal-zero rows. Receipt-dependent quality is not identity.
+                existing = (
+                    await db.execute(
+                        text("""
+                    SELECT coalesce(max(row_idx), -1) + 1 AS next_idx,
+                           coalesce(bool_or("values" = CAST(:values AS jsonb)), false) AS seen
+                    FROM weather.evt_strike
+                    WHERE device_id=:device AND message_type='evt_strike' AND source_ts=:source
+                """),
+                        {"device": device, "source": source, "values": json_text(row.values)},
+                    )
+                ).one()
+                if existing.seen:
+                    break
+                idx = existing.next_idx
+            inserted = (
+                await db.execute(
+                    text(f"""
+                INSERT INTO weather.{row.family}
+                  (device_id,receipt_id,message_type,source_ts,row_idx,"values",quality)
+                VALUES(:device,:receipt,:family,:source,:idx,CAST(:values AS jsonb),
+                       CAST(:quality AS jsonb))
+                ON CONFLICT(device_id,message_type,source_ts,row_idx) DO NOTHING RETURNING id
+            """),
+                    {
+                        "device": device,
+                        "receipt": receipt_id,
+                        "family": row.family,
+                        "source": source,
+                        "idx": idx,
+                        "values": json_text(row.values),
+                        "quality": json_text(row.quality),
+                    },
+                )
+            ).first()
+            if inserted is not None:
+                projected += 1
+                break
+            if row.family != "evt_strike":
+                break
+            # Another projector won this ordinal. The next READ COMMITTED statement
+            # sees its committed values: deduplicate or try the next free ordinal.
+            # No transaction-scoped locks accumulate across differently ordered batches.
     return projected
 
 

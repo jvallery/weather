@@ -117,7 +117,7 @@ The socket is bound to the NAD interface with `SO_BINDTODEVICE` (Linux ≥5.7, n
 The ingest role (`weather_ingest`) has SELECT/INSERT only.
 
 - `weather.telemetry_receipt`: one row per datagram: `raw_bytes`, `sha256` (checked by constraint), `received_at`, `parse_state` (`parsed`, `unsupported`, `quarantined`), `parse_reason`, `parser_revision`, `receiver_incarnation`. Raw bytes are authoritative and kept indefinitely.
-- `weather.<family>` (`obs_st`, `rapid_wind`, `evt_strike`, `evt_precip`, `device_status`, `hub_status`, legacy `obs_air`, `obs_sky`): typed `values` plus a compact `quality` `{"valid", "reason", "invalid": [field names]}`. The key is `(device_id, message_type, source_ts, row_idx)` with `ON CONFLICT DO NOTHING`, so the first receipt's row wins and replays are no-ops.
+- `weather.<family>` (`obs_st`, `rapid_wind`, `evt_strike`, `evt_precip`, `device_status`, `hub_status`, legacy `obs_air`, `obs_sky`): typed `values` plus a compact `quality` `{"valid", "reason", "invalid": [field names]}`. The key is `(device_id, message_type, source_ts, row_idx)` with `ON CONFLICT DO NOTHING`. Except for strikes, `row_idx` is the row's packet ordinal and the first receipt's row wins. Strikes use the next free ordinal within the device and source timestamp only when no existing row has equal canonical `values`. Numeric JSON spellings compare equally; receipt-dependent quality is not part of identity. Two strikes with different values in the same second survive; two with fully equal values cannot be distinguished from a repeated datagram and remain one row. Existing rows, including ordinal zero, are never replaced.
 - `weather.station` / `weather.device`: at each drain start the receiver inserts, if absent, station `home` (site `local`) plus device `hub` and `tempest` (`tempest-2`, … for further serials) from the Secret, valid from 2020-01-01. Serials live only in `device.private_id`.
 - `public_api.observations`: non-status families with public aliases. A value is shown only when its row is `valid` and the field is not listed in `invalid`; otherwise it is null. Future-timestamp rows (more than `future_seconds` after receipt) are stored with `valid=false`.
 
@@ -156,6 +156,16 @@ Other startup storage errors, including I/O, cannot-open, read-only, full, busy 
 
 ## Drain errors
 
+Row quarantine is retryable in the same receiver process. Before removing an
+undecodable SQLite row, the drain flushes its bytes to a quarantine file. If a
+previous attempt left an identical file, the retry verifies and syncs that copy;
+a different or partly written file is preserved and a numbered sibling holds
+the complete bytes. Depth, pending bytes and the quarantined-row counter change
+only after the SQLite delete commits, once per row. A failed file write, sync
+or delete leaves the row pending and increments the existing drain-error counter;
+the next batch retries without requiring a restart. Preserve all quarantine
+files for recovery, including partial copies.
+
 The drain sends up to 128 rows per transaction and acknowledges (deletes) spool rows only after the CNPG commit returns. Each receipt runs in its own SAVEPOINT: a receipt that fails deterministically (parser or data error) is stored raw-only as `parse_state='quarantined'`, `parse_reason='drain_failed'` (or its admission reason, such as `missing_hub_identity`), counted in `weather_telemetry_drain_quarantined_total`, and the batch continues. Connection loss, deadlock or serialization failure, resource exhaustion, statement or lock timeout, and missing privileges (SQLSTATE classes 08, 40, 53, 57, codes 42501 and 55P03) are not the receipt's fault: they fail the whole batch, nothing is acknowledged, and the spool retries it. Counters advance only after the commit.
 
 - `weather_telemetry_drain_errors_total` rising with a growing `weather_telemetry_spool_depth` and `weather_telemetry_drain_lag_seconds`: the database is unreachable or rejecting the ingest role. Leave the receiver running; it retries the same receipt IDs when access returns. Recovery is complete when the spool depth is 0 and the receipt counts in CNPG match.
@@ -168,6 +178,24 @@ The drain sends up to 128 rows per transaction and acknowledges (deletes) spool 
   ```
 
   It seeds devices from the Secret, re-parses every receipt received since that time (except `missing_hub_identity`) in pages along the `(received_at, id)` btree, and inserts missing rows with `ON CONFLICT DO NOTHING`. Existing rows are never changed, so running it twice is safe.
+
+  For strike recovery, first compare the number of distinct parsed strike
+  `(device, source timestamp, canonical values)` tuples in the retained receipts
+  with the family rows. Count duplicate datagrams separately; they do not represent
+  recoverable extra strikes. Start with a short recent period and monitor receiver
+  memory, `weather_telemetry_drain_lag_seconds`, spool depth and committed receipts
+  while replay runs. The command parses **every** receipt since the chosen time,
+  not only strikes. If the scan is heavy, work backward through successively older
+  `--since` values; already projected ranges remain idempotent. Then replay from
+  the first retained receipt, and compare the raw and projected strike counts
+  again. Repeat a short period and confirm zero new rows.
+
+  Live drain and replay may encounter receipts in different orders or concurrently.
+  The strike insert retries an ordinal conflict against a fresh READ COMMITTED
+  snapshot, checking values again before allocating another ordinal. The assigned
+  ordinal is not event order; consumers use the row ID and source timestamp.
+  Roll back an image by reverting its pin commit; recovered strike rows are valid
+  data and stay in place.
 
 ## Clock offset
 

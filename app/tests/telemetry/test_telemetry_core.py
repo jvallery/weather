@@ -576,6 +576,58 @@ def test_one_bad_spool_row_is_quarantined_alone_and_draining_continues(tmp_path:
         spool.close()
 
 
+@pytest.mark.parametrize("existing", [None, b"synthetic-bad", b"synthetic", b"different bytes"])
+def test_quarantine_retries_delete_and_preserves_existing_files(
+    tmp_path: Path, existing: bytes | None
+) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        bad, good = receipt(spool, b"synthetic-bad"), receipt(spool, b"synthetic-good")
+        assert spool.append(bad) and spool.append(good)
+        db = spool._conn_required()
+        db.execute("UPDATE receipt SET sha256='0' WHERE sequence=1")
+        destination = spool.root / "quarantine"
+        path = destination / f"row-{spool.incarnation}-1.bin"
+        if existing is not None:
+            destination.mkdir()
+            path.write_bytes(existing)
+
+        failures = 0
+
+        def fail_delete_once(action: int, *args: object) -> int:
+            nonlocal failures
+            if action == sqlite3.SQLITE_DELETE and failures == 0:
+                failures += 1
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        db.set_authorizer(fail_delete_once)
+        with pytest.raises(sqlite3.DatabaseError):
+            spool.batch()
+        assert failures == 1
+        assert spool.stats()["depth"] == 2
+        assert spool.stats()["pending_bytes"] == bad.charge + good.charge
+        assert spool.stats()["quarantined_rows"] == 0
+        copies = {p.name: p.read_bytes() for p in destination.iterdir()}
+        assert bad.raw in copies.values()
+        if existing is not None:
+            assert path.read_bytes() == existing
+        assert len(copies) == (2 if existing not in (None, bad.raw) else 1)
+
+        batch = spool.batch()
+        assert [item.receipt for item in batch] == [good]
+        assert spool.stats()["depth"] == 1
+        assert spool.stats()["pending_bytes"] == good.charge
+        assert spool.stats()["quarantined_rows"] == 1
+        assert spool.batch() == batch
+        assert spool.stats()["quarantined_rows"] == 1
+        assert {p.name: p.read_bytes() for p in destination.iterdir()} == copies
+        spool.acknowledge(batch)
+        assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
+    finally:
+        spool.close()
+
+
 def test_metrics_scrape_never_mutates_the_spool(tmp_path: Path) -> None:
     from typing import cast
 
