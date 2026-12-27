@@ -58,6 +58,10 @@ esac''',
         check=False,
     )
     assert result.returncode == (0 if failure == "none" else 1), result.stdout + result.stderr
+    batches = [part.split("===", 1)[0] for part in result.stdout.split("=== side by side:\n")[1:]]
+    assert len(batches) == 2
+    assert "pnpm test" in batches[0] and "pytest" not in batches[0]
+    assert "pnpm test" not in batches[1] and batches[1].count("pytest") == 3
     steps = trace.read_text().splitlines()
     assert steps[0] == "web"
     assert steps.count("python") == 3

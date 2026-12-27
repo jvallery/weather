@@ -19,7 +19,8 @@ stopped before its job runs out of time.
 
 The `unit` mode runs the web unit tests first, with a three-minute command bound,
 then the three Python workers and the asset-retention tests with a twenty-minute
-bound. This keeps the DOM and route tests' wall-clock deadlines from competing
+bound (each may also use the supervisor's 30-second termination grace). This
+keeps the DOM and route tests' wall-clock deadlines from competing
 with the CPU-heavy Python tests. Both phases run even when the first fails, and
 either phase or the combined coverage check can fail the job. Test timeouts and
 the history request replay snapshot are unchanged. When investigating timing,
