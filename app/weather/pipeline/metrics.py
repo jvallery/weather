@@ -133,6 +133,11 @@ FIRST_REFRESH_CHUNKS = Gauge(
 )
 
 
+POSTER_WITHDRAWN = Counter(
+    "weather_pipeline_poster_withdrawn_total",
+    "Poster choices refused by the publication withdrawal check",
+    ["camera"],
+)
 HUMAN_POSTERS = Counter(
     "weather_pipeline_human_posters_total",
     "Operator poster choices published as the video's poster (#78)",
@@ -143,6 +148,7 @@ HUMAN_POSTERS = Counter(
 def zero_pipeline(camera: str) -> None:
     LATENCY.labels(camera)
     HUMAN_POSTERS.labels(camera)
+    POSTER_WITHDRAWN.labels(camera)
     READBACK_FAILURES.labels(camera)
     INVALID_CHUNKS.labels(camera)
     for result in ("rendered", "gap", "interpolated", "held"):

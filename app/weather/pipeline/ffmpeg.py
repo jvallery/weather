@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -54,6 +55,9 @@ class FFmpegError(RuntimeError):
 
 # FFmpeg stderr is never logged; a failure is reduced to the first of these fixed tokens.
 _STDERR_CAUSES = (
+    ("no space left on device", "disk_full"),
+    ("cannot allocate memory", "out_of_memory"),
+    ("error initializing output stream", "encoder_init"),
     ("input/output error", "io_error"),
     ("i/o error", "io_error"),
     ("timed out", "io_timeout"),
@@ -389,6 +393,17 @@ class RenditionSpec:
     crf: int
 
 
+def _check_encoder(errors: IO[bytes], failure: str | None, sent: int | None = None) -> None:
+    """Only inspect a bounded prefix after the child is reaped. Any diagnostic fails."""
+    errors.seek(0)
+    data = errors.read(8192)
+    cause = stderr_cause(data)
+    if cause != "empty" or failure or errors.read(1):
+        if cause in ("empty", "other"):
+            cause = failure or "other"
+        raise FFmpegError("renditions", cause, sent)
+
+
 def encode_renditions(
     concat: Path,
     frames: int,
@@ -497,9 +512,7 @@ def encode_renditions(
                 raise
             finally:
                 source.close()
-            errors.seek(0)
-            if code or errors.read().strip():
-                raise FFmpegError("renditions")
+            _check_encoder(errors, "exit_status" if code else None)
         return
     assert feed is not None
     with tempfile.TemporaryFile() as errors:
@@ -508,20 +521,40 @@ def encode_renditions(
         )
         assert process.stdin is not None
         deadline = time.monotonic() + RENDITION_SECONDS
+        sent = 0
+        failure = None
         try:
             for frame in feed:
                 if time.monotonic() > deadline:
-                    raise FFmpegError("renditions")
-                process.stdin.write(frame)
-            process.stdin.close()
-            code = process.wait(timeout=max(1.0, deadline - time.monotonic()))
+                    raise FFmpegError("renditions", "io_timeout", sent)
+                # Catch only the encoder pipe. A failure producing frames belongs to the
+                # reader and must retain its own stage and frame.
+                try:
+                    process.stdin.write(frame)
+                except BrokenPipeError:
+                    failure = "broken_pipe"
+                    break
+                sent += 1
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                failure = "broken_pipe"
+            # A child closing stdin early may still be writing its diagnostic.
+            timeout = 1.0 if failure else max(1.0, deadline - time.monotonic())
+            try:
+                if process.wait(timeout=timeout):
+                    failure = failure or "exit_status"
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                failure = failure or "io_timeout"
         except BaseException:
             process.kill()
             process.wait()
+            with suppress(BrokenPipeError):
+                process.stdin.close()
             raise
-        errors.seek(0)
-        if code or errors.read().strip():
-            raise FFmpegError("renditions")
+        _check_encoder(errors, failure, sent)
 
 
 class MezzanineReader:

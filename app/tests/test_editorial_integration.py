@@ -673,7 +673,7 @@ def test_a_poster_choice_is_recorded_published_by_the_pipeline_and_survives_a_re
 
     async def body(admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, editor: Any) -> None:
         video, _publication = await seed(admin)
-        assert await poster.pending(worker, "skycam_east") is None
+        assert not await poster.pending(worker, "skycam_east")
         with pytest.raises(ValueError):
             Changes.model_validate({"poster": None})
         with pytest.raises(store.Invalid):
@@ -686,8 +686,8 @@ def test_a_poster_choice_is_recorded_published_by_the_pipeline_and_survives_a_re
             admin, "SELECT input FROM weather.editorial_audit WHERE subject_id=:v", v=video
         )
         assert audit == {"poster": {"frame": 450}}
-        pending = await poster.pending(worker, "skycam_east")
-        assert pending is not None and (pending.video_id, pending.frame) == (video, 450)
+        (pending,) = await poster.pending(worker, "skycam_east")
+        assert (pending.video_id, pending.frame) == (video, 450)
         assert pending.web_key == f"video/{sha('web-1')}.mp4"
         # The pipeline publishes revision 2 with the chosen poster, recording it as it commits.
         times = {"start": START, "end": END, "embargo": END + timedelta(seconds=630)}
@@ -715,13 +715,13 @@ def test_a_poster_choice_is_recorded_published_by_the_pipeline_and_survives_a_re
                     "sha": sha("human-450"),
                 },
             )
-        assert await poster.pending(worker, "skycam_east") is None
+        assert not await poster.pending(worker, "skycam_east")
         assert (await read(editor, video)).video.poster.published is True
         served = await public(api, video)
         assert served.poster is not None
         # A later private edit carries the frame forward and needs no new publication.
         await edit(editor, video, change(1, favorite=True))
-        assert await poster.pending(worker, "skycam_east") is None
+        assert not await poster.pending(worker, "skycam_east")
         assert (await read(editor, video)).video.poster.published is True
         # A pipeline re-render (revision 3, automatic poster) makes the choice pending again.
         roles["poster"] = ("poster", sha("auto-3"), "jpg", "image/jpeg")
@@ -731,8 +731,8 @@ def test_a_poster_choice_is_recorded_published_by_the_pipeline_and_survives_a_re
                 text("UPDATE weather.video SET publication_id=:p,revision=3 WHERE id=:v"),
                 {"p": third, "v": video},
             )
-        again = await poster.pending(worker, "skycam_east")
-        assert again is not None and again.frame == 450 and again.editorial_revision == 2
+        (again,) = await poster.pending(worker, "skycam_east")
+        assert again.frame == 450 and again.editorial_revision == 2
         assert (await read(editor, video)).video.poster.published is False
         # The applied record is append-only, and the worker cannot edit editorial history.
         with pytest.raises(DBAPIError):
