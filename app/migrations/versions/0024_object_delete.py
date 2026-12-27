@@ -12,16 +12,20 @@ depends_on = None
 def upgrade() -> None:
     op.execute("""
         CREATE TABLE weather.object_delete (
-            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-            bucket varchar(32) NOT NULL CHECK (bucket IN ('weather-media','weather-originals')),
-            object_key varchar(96) NOT NULL CHECK (
+            id uuid CONSTRAINT pk_object_delete PRIMARY KEY DEFAULT gen_random_uuid(),
+            bucket varchar(32) NOT NULL CONSTRAINT ck_object_delete_bucket
+                CHECK (bucket IN ('weather-media','weather-originals')),
+            object_key varchar(96) NOT NULL CONSTRAINT ck_object_delete_object_key CHECK (
                 object_key ~ '^[a-z]+/[0-9a-f]{64}[.][a-z0-9]{1,8}$'),
-            action varchar(16) NOT NULL CHECK (action IN ('gc_deleted','purged')),
-            asset_id uuid REFERENCES weather.media_asset(id) ON DELETE RESTRICT,
-            reason varchar(64) NOT NULL CHECK (length(reason) > 0),
-            actor varchar(64) NOT NULL CHECK (length(actor) > 0),
+            action varchar(16) NOT NULL CONSTRAINT ck_object_delete_action
+                CHECK (action IN ('gc_deleted','purged')),
+            asset_id uuid CONSTRAINT fk_object_delete_asset_id_media_asset
+                REFERENCES weather.media_asset(id) ON DELETE RESTRICT,
+            reason varchar(64) NOT NULL CONSTRAINT ck_object_delete_reason CHECK (length(reason) > 0),
+            actor varchar(64) NOT NULL CONSTRAINT ck_object_delete_actor CHECK (length(actor) > 0),
             started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            completed_at timestamptz CHECK (completed_at >= started_at)
+            completed_at timestamptz CONSTRAINT ck_object_delete_completed_at
+                CHECK (completed_at >= started_at)
         )
     """)
     op.execute("""
