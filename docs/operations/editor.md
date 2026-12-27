@@ -12,8 +12,10 @@ Code: `app/weather/editorial/` (API, CAS writes, projection, receipts) and
 ```text
 browser ──> Cloudflare tunnel ──> traefik-apps
    IngressRoute weather-editor (priority 200):
-     /editor*            apps-strip-auth-headers → ak-forwardauth → web:80 (client-only shell)
-     /api/v1/operator*   apps-strip-auth-headers → ak-forwardauth → api-operator:8001
+      /editor*            → web:80 (client-only shell)
+      /api/v1/operator*   → api-operator:8001
+    Both rules run:
+      apps-strip-auth-headers → weather-security-headers → ak-forwardauth → weather-rate-limit
 ```
 
 - Authentik application `weather-editor` (`forward_single`, Jason-only binding,
@@ -124,11 +126,24 @@ serials: never paste a response into an issue, log or chat.
 
 ## Checks
 
+The security-header middleware runs before forward-auth so that the sign-in redirect
+also carries HSTS, `X-Content-Type-Options: nosniff` and
+`Referrer-Policy: strict-origin-when-cross-origin`. Keep identity stripping first.
+Rate limiting stays after authentication: its existing budget applies to requests
+that pass authentication, not sign-in redirects. Moving it earlier would change that
+budget and introduce rate-limit responses before the authentication check.
+
+Check these three headers on the 302 responses below, without following the redirect.
+Framing remains the web application's path-specific policy: ordinary pages refuse
+framing, while `/embed/weather` permits the configured parent. Do not add a global
+framing policy to the shared header middleware.
+
 ```sh
 # Unauthenticated and forged requests end at Authentik (302), never at the API.
 for p in /editor /api/v1/operator/subjects/x /api/v1/operator/telemetry/receipts; do
-  curl -s -o /dev/null -w "$p %{http_code} %{redirect_url}\n" "https://weather.vallery.net$p"
-  curl -s -o /dev/null -w "$p forged %{http_code}\n" -H 'X-authentik-username: jason' \
+  headers='%header{strict-transport-security} %header{x-content-type-options} %header{referrer-policy}'
+  curl -s -o /dev/null -w "$p %{http_code} $headers\n" "https://weather.vallery.net$p"
+  curl -s -o /dev/null -w "$p forged %{http_code} $headers\n" -H 'X-authentik-username: synthetic-operator' \
     -H 'X-authentik-meta-app: weather-editor' "https://weather.vallery.net$p"
 done
 # The operator port is unreachable from a web pod (expect a timeout).
