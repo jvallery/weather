@@ -432,6 +432,16 @@ hostname for `weather-pg-rw:5432`, database `weather`. CNPG renews the CA every
 `ca.crt` again for each new connection, so no service needs a restart. Never log
 an engine URL, Secret, environment dump or raw database exception.
 
+`DATABASE_HOST` selects a different CNPG Service in the same namespace. Unset means
+`weather-pg-rw`; an explicit value must be a lowercase DNS label, start with a letter,
+end in `-rw` (primary) or `-ro` (standby), and fit in 63 characters. Empty values,
+URLs, ports, paths, IP addresses, wildcards and qualified domains fail engine creation
+with `DatabaseConfigurationError`, without logging the value or falling back. The
+database, port, role validation and verify-full TLS are unchanged. Change the host,
+mounted CA and network selectors together, following [recovery](recovery.md#4-prepare-the-new-databases-production-binding-not-rehearsed).
+The CI-only URL is not a recovery setting. A bad binding prevents startup/readiness and is visible through
+the existing workload and endpoint health alerts.
+
 `weather.db.connection.wait_for_database` retries the first connection for up
 to 60 seconds with backoff, because kube-router programs a new pod's
 NetworkPolicy a few seconds after start. The migrator, the scheduler and the
