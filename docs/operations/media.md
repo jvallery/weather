@@ -922,7 +922,7 @@ instruction.
 | Metric | Meaning and action |
 |---|---|
 | `weather_staging_ratio{camera}`, `weather_staging_watermark_level{camera}` | Occupancy and level (0–3) seen by each pipeline; -1 when statvfs fails |
-| `weather_staging_bytes{camera,class}` | `sealed` (inventoried), `tmp`, `render` bytes |
+| `weather_staging_bytes{camera,class}` | `sealed` (inventoried), `tmp`, `render` bytes after confirmed removals. Refused targets stay counted. An unlink error interrupts the pass and leaves that class at its last completed reading. |
 | `weather_staging_chunks{camera,condition}` | Present chunks: `eligible` or the first unmet condition |
 | `weather_staging_oldest_eligible_chunk_seconds{camera}` | Above 1 h with cleanup enabled: passes are failing; check `weather_staging_cleanup_failures_total` |
 | `weather_staging_oldest_pinned_chunk_seconds{camera,condition}` | Above 48 h: the named product is stuck (a stopped pipeline, a missing schedule, an unwired feature) |

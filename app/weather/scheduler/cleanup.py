@@ -401,6 +401,17 @@ def scan_sealed(staging: Path, camera: str) -> tuple[list[str], int, set[str]]:
     return names, ignored, listed
 
 
+def _remaining_bytes(staging: Path, names: set[str]) -> int:
+    """Count listed files whose catalog rows were resolved before unlink."""
+    total = 0
+    for name in names:
+        with contextlib.suppress(FileNotFoundError):
+            info = (staging / name).lstat()
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
 def remove_empty_hours(staging: Path, camera: str, before: datetime) -> None:
     """Drop empty sealed hour directories that no collector can write again (rmdir only)."""
     root = staging / "sealed" / camera
@@ -1706,7 +1717,8 @@ class Cleanup:
         rows = [row for row in present if row.name in listed]
         report.add("unlisted", len(present) - len(rows) - len(gone))
         # Listed files without a present row: invalid, unreadable, or a resolved row's name.
-        unindexed = ignored + len(listed - {row.name for row in rows})
+        outside_rows = listed - {row.name for row in rows}
+        unindexed = ignored + len(outside_rows)
         UNINDEXED.labels(camera).set(unindexed)
         report.add("unindexed", unindexed)
         # 3. Evaluate the four conditions from catalog rows.
@@ -1739,6 +1751,10 @@ class Cleanup:
             report.add(f"pinned_{name}", len(kept))
         report.add("eligible", len(eligible))
         sealed_bytes = sum(row.bytes for row in rows)
+        # A decision marks a row deleted before unlink. Include any known names
+        # still on disk after retries or in dry runs, without making them eligible.
+        if remaining := outside_rows & known:
+            sealed_bytes += await self._thread(_remaining_bytes, self.staging, remaining)
         # 4. Delete eligible chunks (decision row first, then unlink).
         if apply:
             for row in eligible:
@@ -1756,8 +1772,7 @@ class Cleanup:
                         sha256=row.manifest_sha256,
                     )
                 )
-                if decision is not None:
-                    await self._execute(decision, report)
+                if decision is not None and await self._execute(decision, report):
                     sealed_bytes -= row.bytes
             await self._thread(
                 remove_empty_hours, self.staging, camera, now - timedelta(hours=settings.tmp_hours)
@@ -1773,8 +1788,7 @@ class Cleanup:
                 decision = await self.catalog.decide(
                     Deletion(kind="tmp", camera=camera, name=name, bytes=size, reason="stale_tmp")
                 )
-                if decision is not None:
-                    await self._execute(decision, report)
+                if decision is not None and await self._execute(decision, report):
                     tmp_bytes -= size
         BYTES.labels(camera, "tmp").set(max(0, tmp_bytes))
         # 6. Render directories of finished segments.
@@ -1807,9 +1821,7 @@ class Cleanup:
                     segment_id=state.segment_id,
                 )
             )
-            if decision is not None:
-                await self._execute(decision, report)
-            else:
+            if decision is None or not await self._execute(decision, report):
                 render_bytes += size
         # 7. Abandoned render directories and orphan files, bounded per pass.
         stale_apply = apply and settings.stale_enabled

@@ -64,19 +64,13 @@ class PendingLoss:
             self.record = {
                 "record_type": "loss_range",
                 "failure_class": "persist_failed",
-                "first_slot_id": record.get("slot_id"),
-                "last_slot_id": record.get("slot_id"),
-                "first_slot_at_utc": record.get("slot_at_utc"),
-                "last_slot_at_utc": record.get("slot_at_utc"),
-                "attempt_count": self.count,
+                "first_slot_id": record.get("first_slot_id", record.get("slot_id")),
+                "first_slot_at_utc": record.get("first_slot_at_utc", record.get("slot_at_utc")),
                 "individual_details_lost": True,
             }
-        else:
-            self.record["last_slot_id"] = record.get("last_slot_id", record.get("slot_id"))
-            self.record["last_slot_at_utc"] = record.get(
-                "last_slot_at_utc", record.get("slot_at_utc")
-            )
-            self.record["attempt_count"] = self.count
+        self.record["last_slot_id"] = record.get("last_slot_id", record.get("slot_id"))
+        self.record["last_slot_at_utc"] = record.get("last_slot_at_utc", record.get("slot_at_utc"))
+        self.record["attempt_count"] = self.count
 
 
 def unsealed_inventory(staging: Path, camera: str) -> list[dict[str, object]]:
@@ -132,6 +126,7 @@ class Collector:
         self.sequence = 0
         self.writer: ChunkWriter | None = None
         self.pending = PendingLoss()
+        self._uncertain_loss = PendingLoss()
         self.uncertain: list[dict[str, object]] = []
         self.watermark = Watermark()
         self.backoff = Backoff()
@@ -236,21 +231,38 @@ class Collector:
         if writer is not None:
             writer.abandon()
             self.writer = None
-            self.metrics.abandoned.inc()
         if writer is not None and writer.renamed:
+            # The complete manifest already carries the previous loss and reconciliation
+            # records. Chain to it once, even across repeated directory sync failures.
+            if self.pending.record:
+                self._uncertain_loss.add({**self.pending.record, "slot_count": self.pending.count})
+            self.pending = PendingLoss()
             self.metrics.seal_uncertain.inc()
-            self.uncertain.append(
-                {
-                    "record_type": "unsealed_range",
-                    "classification": "seal_uncertain",
-                    "candidate_id": hashlib.sha256(writer.identity.encode()).hexdigest(),
-                    "individual_details_lost": False,
-                    "reconciliation": "verify complete sealed chunk and accepted slots",
-                }
-            )
+            candidate: dict[str, object] = {
+                "record_type": "unsealed_range",
+                "classification": "seal_uncertain",
+                "candidate_id": hashlib.sha256(writer.identity.encode()).hexdigest(),
+                "individual_details_lost": False,
+                "reconciliation": "verify complete sealed chunk and accepted slots",
+            }
+            # Keep a bounded clue even if a renamed file vanishes before recovery.
+            if prior := self._uncertain_loss.record:
+                candidate.update(
+                    start_at_utc=prior["first_slot_at_utc"],
+                    end_at_utc=prior["last_slot_at_utc"],
+                    reconciliation=(
+                        "verify sealed chunks and accepted slots, prior loss count "
+                        f"{self._uncertain_loss.count}"
+                    ),
+                )
+            self.uncertain = [candidate]
         else:
+            if writer is not None:
+                self.metrics.abandoned.inc()
             for record in self._chunk_records:
                 self.pending.add(record)
+                if record.get("status") == "captured":
+                    self.metrics.result("persist_failed")
         self._chunk_records = []
 
     def _seal(self) -> None:
@@ -260,8 +272,12 @@ class Collector:
         start = time.monotonic()
         self.writer.seal()
         self.writer = None
+        frames = [r for r in self._chunk_records if r.get("status") == "captured"]
+        if frames:
+            self.metrics.sealed(len(frames), int(str(frames[-1]["monotonic_completed_ns"])))
         self._chunk_records = []
-        self.pending.record = None
+        self.pending = PendingLoss()
+        self._uncertain_loss = PendingLoss()
         self.uncertain = []
         self.storage_backoff.success()
         self.metrics.seal_latency.observe(time.monotonic() - start)
@@ -365,7 +381,7 @@ class Collector:
     ) -> None:
         """On the I/O thread: persist one attempt, count it, refresh the watermark."""
         try:
-            if self._persist(slot, record, body):
+            if self._persist(slot, record, body) and result != "captured":
                 self.metrics.result(result)
         except OSError:
             self._abandon()

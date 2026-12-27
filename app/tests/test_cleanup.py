@@ -1822,3 +1822,52 @@ def test_superseded_release_point_protects_blocks_on_decision_and_replay(
         assert (directory / "blocks" / "00000.mkv").read_bytes() == b"m" * 10
     [pending] = catalog.deletions.values()
     assert pending.reason == "abandoned_superseded" and pending.segment_id == started.segment_id
+
+
+@pytest.mark.parametrize("outcome", ["identity", "unsafe", "success", "error"])
+def test_staging_bytes_follow_unlink_outcome(tmp_path: Path, outcome: str) -> None:
+    now = at(24 * 60)
+    catalog = FakeCatalog(now)
+    catalog.segments = [SegmentSpan(at(-60), at(600), None, True)]
+    paths = corpus(tmp_path)
+    start = int(T0.timestamp()) * NS
+    stale = tmp_path / "tmp" / CAMERA / f"{start}_{start + 60 * NS}__deadpod-abc-3.tar"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_bytes(b"stale")
+    os.utime(stale, (T0.timestamp(), T0.timestamp()))
+    render = render_tree(tmp_path / "render" / CAMERA, "2026-10-22_daytime_r1-v1", T0)
+    catalog.render_states[date(2026, 10, 22), "daytime", 1] = RenderState(
+        uuid.uuid4(), True, "published", now - timedelta(hours=3), True, True
+    )
+
+    def unlink(root: Path, decision: Deletion) -> bool:
+        if outcome == "error":
+            raise OSError("synthetic unlink failure")
+        if outcome == "unsafe":
+            raise cleanup_module.UnsafeTarget("synthetic refusal")
+        return outcome == "success" and remove(root, decision)
+
+    cleanup = make(tmp_path, catalog)
+    cleanup.remover = unlink
+    before = sum(p.stat().st_size for p in paths) + 5 + 10
+    if outcome == "error":
+        run(cleanup.run(dry_run=True))
+        with pytest.raises(OSError, match="synthetic unlink failure"):
+            run(cleanup.run())
+        assert not cleanup.healthy and not catalog.unlinked_names
+    else:
+        report = run(cleanup.run())
+        assert report.get("deleted_bytes", 0) == (before if outcome == "success" else 0)
+    expected = {
+        "sealed": sum(p.stat().st_size for p in paths if p.exists()),
+        "tmp": 5 if stale.exists() else 0,
+        "render": 10 if render.exists() else 0,
+    }
+    assert all((size == 0) == (outcome == "success") for size in expected.values())
+    assert {k: cleanup_module.BYTES.labels(CAMERA, k)._value.get() for k in expected} == expected
+    if outcome in {"identity", "unsafe"}:
+        for dry_run in (True, False):
+            run(cleanup.run(dry_run=dry_run))
+            assert {
+                k: cleanup_module.BYTES.labels(CAMERA, k)._value.get() for k in expected
+            } == expected

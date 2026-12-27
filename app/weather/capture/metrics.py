@@ -46,7 +46,7 @@ class CaptureMetrics:
         self.attempts = {result: attempts.labels(camera, result) for result in RESULTS}
         self.age = Gauge(
             "weather_capture_last_good_frame_age_seconds",
-            "Age; -1 means no successful capture",
+            "Seconds since receipt of the latest sealed frame, or -1 before the first",
             ["camera"],
             registry=self.registry,
         ).labels(camera)
@@ -72,7 +72,7 @@ class CaptureMetrics:
         ).labels(camera)
         self.abandoned = Counter(
             "weather_capture_abandoned_chunks_total",
-            "Uncertain chunks left in tmp",
+            "Chunks abandoned before rename",
             ["camera"],
             registry=self.registry,
         ).labels(camera)
@@ -91,8 +91,10 @@ class CaptureMetrics:
 
     def result(self, result: str, count: int = 1) -> None:
         self.attempts[result].inc(count)
-        if result == "captured":
-            self.last_good_ns = time.monotonic_ns()
+
+    def sealed(self, count: int, completed_ns: int) -> None:
+        self.attempts["captured"].inc(count)
+        self.last_good_ns = completed_ns
 
     def render(self) -> bytes:
         self.age.set(
