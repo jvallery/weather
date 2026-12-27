@@ -11,15 +11,14 @@ original database, volumes, buckets and archives. A recovered drill copy is
 never a production destination: its storage is disposable and its backup and
 availability settings are deliberately incomplete.
 
-**Readiness limit (2026-12-26): the production cut-over is not rehearsed.**
-`app/weather/db/connection.py` hard-codes `weather-pg-rw`; changing an environment
-variable named `DATABASE_HOST` currently does nothing. The smallest prerequisite
-is a supported database-host setting, defaulting to the existing host, with
-verified TLS and an isolated application connection test. Do not substitute the
-CI-only database URL. Steps 4 and 6 below describe the required binding change,
-not an executable cut-over available in the current release. Stop before them
-until that prerequisite is released and rehearsed. See [Rehearsal status](#rehearsal-status)
-for the evidence and the other steps that have not been exercised.
+**Readiness limit (2026-12-27): the production cut-over is not rehearsed.**
+`DATABASE_HOST` now selects a separately named CNPG Service, defaulting to
+`weather-pg-rw`. An isolated restored-copy application read proved the paired
+host/CA binding and rejection of the wrong hostname and CA. This removes the
+hard-coded-host prerequisite; it does not prove writer fencing, production
+cut-over, replacement archiving or reconciliation of later writes. Steps 4 and 6
+still require those incident-specific checks. Do not substitute the CI-only
+database URL. See [Rehearsal status](#rehearsal-status) for the scope of the proof.
 
 ### 1. Preserve the recovery point and stop further damage
 
@@ -146,12 +145,12 @@ impossible to recreate even when its catalog row survives.
 
 ### 4. Prepare the new database's production binding (not rehearsed)
 
-Do this only after the supported-host prerequisite above is released. Prepare
-one reviewed configuration change while clients remain stopped:
+Use an application image containing the supported `DATABASE_HOST` setting.
+Prepare one reviewed configuration change while clients remain stopped:
 
 | Binding | Required change |
 |---|---|
-| Host | All clients dial the new Cluster's generated `<recovery-name>-rw`, including the migration process. Never redirect the old CNPG-owned Service. |
+| Host | Set `DATABASE_HOST=<recovery-name>-rw` on every application client, including the migration process. The value is a short, lowercase Service name in the same namespace, at most 63 characters, starting with a letter and ending in `-rw` or `-ro`. Empty values, URLs, ports, paths, IPs, wildcards and qualified domains fail configuration without fallback. Never redirect the old CNPG-owned Service. |
 | Trust | Project `<recovery-name>-ca` into each client's `ca.crt`, keeping hostname verification. The old `weather-pg-ca` does not establish trust in a new CNPG CA. |
 | Roles | Retain the role names and existing `weather-pg-{migrator,ingest,worker,api,editor}` references; their names need not match the new Cluster. Restore role/password alignment through CNPG's declared management and test logins without reading values. Set `bootstrap.recovery.database: weather`, `owner: weather_migrator` and `secret.name: weather-pg-migrator` in the replacement manifest before creating it; the owner is not one of the four managed application roles. The unmodified drill instead preserves historical role state. |
 | Network | Admit the new `cnpg.io/cluster` selector in client egress and replacement ingress/replication policies; cover the API/editor, preview, receiver, scheduler, pipelines, intel and migrator. Do not widen to the whole namespace. |
@@ -162,6 +161,63 @@ CA and rejection of an incorrect hostname/CA. A local superuser SQL read or the
 existing drill's `ssl=require` connection does not prove production `verify-full`.
 Inventory all references rather than changing only the API. Keep the old binding
 recorded so it can be restored before any replacement writes.
+
+#### Binding inventory
+
+The application clients below all call `weather.db.connection.create_database_engine`.
+Set `DATABASE_HOST` in the application container's `env` and replace the CA source
+in its projected database volume. Both settings are necessary; a new host with the
+old CA fails verification. Keep `DATABASE_CREDENTIAL_DIRECTORY` and the projected
+file names unchanged. CA renewal is still read on every new connection.
+
+| Client | Manifest / CA projection |
+|---|---|
+| Migrator, including the Alembic process | `deploy/k8s/migrate/migrate.yaml`, `database` volume |
+| Receiver and receipt drain | `deploy/k8s/receiver/receiver.yaml`, `database` volume |
+| Scheduler and its queued jobs | `deploy/k8s/scheduler/scheduler.yaml`, `database` volume |
+| All three pipelines | Each Deployment in `deploy/k8s/pipeline/deployments.yaml`, `database` volume |
+| Intel | `deploy/k8s/intel/intel.yaml`, `database` volume |
+| API and editor listener | `deploy/k8s/application.yaml`, **both** `database` and `database-editor` volumes; both engines use the same `DATABASE_HOST` |
+| Preview readers | `deploy/k8s/preview/preview.yaml`, `database` volume |
+| One-off CLI / maintenance clients | Publication, reconciliation, reprojection, pipeline and scheduler commands use the same engine; render each Job with the same host/CA pair before running it |
+
+NetworkPolicies are additive. Inventory **all** matching policies, not only the
+shared one. The exact database selector appears in
+`deploy/k8s/database/network-policies.yaml` (shared client egress and instance
+ingress/replication), `migrate/migrate.yaml`, `receiver/receiver.yaml`,
+`scheduler/scheduler.yaml`, and `pipeline/network-policy.yaml` under `deploy/k8s`.
+Create separately named policies for the replacement's ingress and replication;
+retain the original Cluster's policy. Update every matching client egress rule to
+the intended target, without admitting the whole namespace. Also check placement
+selectors in the new Cluster manifest against its new name.
+
+Operational readers have separate bindings:
+
+- `deploy/acceptance/restore/role-logins.yaml`: set `PGHOST` to the replacement
+  primary and project its CA at `/auth/ca.crt`. Keep `PGSSLMODE=verify-full`.
+- `deploy/k8s/restore-drill/cronjob.yaml`: the production comparison reader uses
+  `DATABASE_HOST`, defaulting to `weather-pg-ro`. Set it to the replacement's
+  `-ro` Service and project the replacement CA into `database`. The copy target
+  remains separate. The default path remains compatible with an older application
+  image; an explicit override requires the new image and fails closed otherwise.
+- The database drill's `copy.yaml`, `drill.yaml` and `restore_drill.py` under
+  `deploy/k8s/restore-drill/` identify the archive source, original Barman server
+  name and receipt source path. Point future drills at the replacement's **new**
+  archive only after it has a proven base/WAL chain and offsite copy. Keep old
+  history available as a separate recovery source. Update the production backup
+  schedule's Cluster reference too.
+- `deploy/acceptance/restore/media-drill/catalog-init.sh` separately names the
+  catalog archive path and Barman server for backup listing, base restore and WAL
+  restore. Update all three together. The media drill's API and driver connect to
+  their **pod-local** catalog: `media-drill.yaml` supplies the loopback host alias
+  and `media-drill/keys.sh` issues its throwaway certificate. Keep that isolated
+  pairing; do not point a media drill at the production replacement.
+
+Before applying the binding, render the full configuration and inspect all of
+these clients, hooks and future Job templates. A running process keeps its host
+and pools until restarted; changing a template alone does not move an existing
+Job. Prove each intended role can log in before resuming its writes. This inventory
+does not authorize a production switch during a drill.
 
 Before enabling writes, give the replacement three healthy instances with the
 production synchronous-replication and placement settings. Enable its Barman
@@ -313,7 +369,7 @@ scope. They do not prove a complete bucket restore or a production cut-over.
   actually performed. No production cut-over, Argo mode change, writer fencing,
   archive write, complete bucket copy, metadata replacement or subsequent-write
   reconciliation is proven by rendering a manifest or reading the source code.
-- The host/CA cut-over test is blocked by the hard-coded host described above.
+- The isolated host/CA connection test passed on 2026-12-27, as recorded below.
   No production command in steps 1–6 is claimed as rehearsed merely because its
   isolated equivalent or a historical drill passed.
 - A synthetic, in-memory check on 2026-12-26 called the real publisher's `upload`
@@ -321,6 +377,27 @@ scope. They do not prove a complete bucket restore or a production cut-over.
   `ObjectConflict` and `ReadbackFailed`, respectively. With the expected metadata,
   the identical upload made no PUT and full verification passed. This proves the
   application behavior, not an offsite copy or a storage metadata-replacement call.
+
+#### 2026-12-27 isolated application binding proof
+
+A separately named manual copy restored from the offsite archive, with disposable
+storage and no archiver. A read-only Job called the application's own connection
+code through the copy's generated primary Service and projected CA. It selected
+the restored public station view and confirmed a read-only transaction.
+
+| Check | Result |
+|---|---|
+| Application read with the copy host and CA | Passed; one restored station |
+| Wrong hostname, resolving to the same copy Service | Refused with TLS hostname-verification code 62 |
+| Correct copy hostname with the original Cluster's CA | Refused with TLS chain-verification code 19 |
+| Positive read after both negatives | Passed |
+| Independent isolation check | A private-port canary admitted all ingress. A separate positive-control Job reached it before and after the checks; the reader and restored instance could not. Canary identity was unchanged. The reader had copy-only database egress and no production database-role label or API token. |
+
+The initial proof used the released-image dependencies with the new connection
+module projected from the reviewed source. Neither a superuser read nor
+`ssl=require` counted as the application proof. The production binding and original
+Cluster, Services and CA were unchanged. This is a connection rehearsal, **not a
+production cut-over** or a rehearsal of all writer roles.
 
 #### 2026-12-26 manual database walkthrough
 
