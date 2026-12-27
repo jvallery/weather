@@ -64,6 +64,7 @@ function snapshot() {
   for (const video of result.items) {
     if (state.productState) video.state = state.productState;
     if (state.analysis) video.analysis = structuredClone(analyses[state.analysis]);
+    if (state.analysis === "degraded") video.analysis.raw_response = "RAW-MODEL-TEXT-SENTINEL";
     if (state.description) video.analysis.description = state.description;
     if (state.reason) video.reason = state.reason;
     for (const rendition of video.renditions) rendition.asset.bytes = statSync(media).size;

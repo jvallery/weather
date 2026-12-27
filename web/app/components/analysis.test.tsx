@@ -46,7 +46,7 @@ test("model text is escaped, unknown fields are dropped and a broken analysis de
   // An unknown basis fails closed: that claim is dropped, the rest stay.
   expect(hostile.claims.map((claim) => claim.text)).toEqual(["<script>x</script>"]);
   expect(html).not.toContain("unknown basis");
-  const degraded = parse(variants.degraded);
+  const degraded = parse({ ...variants.degraded, raw_response: "RAW-MODEL-TEXT-SENTINEL" });
   expect("raw_response" in degraded).toBe(false);
   expect(renderToStaticMarkup(<AnalysisPanel analysis={degraded} />)).not.toContain("RAW-MODEL-TEXT-SENTINEL");
   expect(parse({ state: 42 }).state).toBe("unavailable");

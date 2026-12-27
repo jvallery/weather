@@ -89,3 +89,17 @@ test("a transient image-read failure keeps the last good preview and retries in 
   await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
+
+test("resuming during a preview request keeps one polling chain", async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn(async () => Response.json(pointer(700)));
+  vi.stubGlobal("fetch", fetch);
+  render(<PreviewTile camera="skycam_east" />);
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

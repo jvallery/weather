@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { localTime } from "../lib/format";
 import { parseEvents, parseTimelapses } from "../lib/weather-api";
 import {
-  buildPatch, draftFrom, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
+  buildPatch, draftFrom, reloadDraft, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
   type Draft, type ManualEvent, type OperatorProblem, type Result, type Subject, type Tag,
 } from "../lib/operator-api";
 
@@ -67,17 +67,21 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     return () => { live = false; };
   }, [api, fetcher]);
 
+  const loadVersion = useRef(0);
   async function load(id: string, keepDraft = false) {
     setMessage(null); setErrors([]); setConflict(false); setRebaseRequired(false);
     if (!UUID_PATTERN.test(id)) { setMessage({ kind: "fault", text: "Enter a video or event ID (a lowercase UUID)." }); return; }
+    const version = ++loadVersion.current;
     const result = await api.subject(id);
+    if (version !== loadVersion.current) return;
     if (!result.ok) { setMessage({ kind: "fault", text: problemText(result.problem, result.status) }); return; }
     setSubject(result.data);
-    if (!keepDraft || !draft) setDraft(draftFrom(result.data));
+    setDraft((current) => keepDraft && current && subject ? reloadDraft(subject, current, result.data) : draftFrom(result.data));
   }
 
   function settle(result: Result<Subject>, saved: string) {
     if (result.ok) {
+      loadVersion.current++;
       setSubject(result.data); setDraft(draftFrom(result.data)); setConflict(false); setRebaseRequired(false);
       setMessage({ kind: "notice", text: `${saved} Editorial revision ${result.data.revision}.` });
       return;

@@ -21,3 +21,11 @@ test("statistics and resolution follow the metric and the window", () => {
   expect(chartStatistics({ metric: "rain_today", label: "Rain today", canonical_unit: "mm", conversions: [], statistics: [], expected_interval_seconds: 60, longest_aggregate_seconds: null, longest_raw_seconds: null })).toEqual([]);
   expect([resolutionFor(86_400_000), resolutionFor(5 * 86_400_000), resolutionFor(31 * 86_400_000)]).toEqual(["300", "3600", "10800"]);
 });
+
+test.each(["2026-13-01", "2026-02-30"])("rejects impossible history date %s before reading metrics", async (date) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const request = new Request(`https://weather.example/weather/history?from=${date}&to=${date}`);
+  await expect(loader({ request } as Parameters<typeof loader>[0])).rejects.toMatchObject({ status: 400 });
+  expect(fetch).not.toHaveBeenCalled();
+});

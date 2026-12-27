@@ -61,7 +61,7 @@ function Keogram({ video, keogram, span: segment, cursor, onSelect }: { video: T
  * through the same map. A playback report only moves the cursor when the frame changes, so a
  * seek never echoes back as a second seek.
  */
-export function LinkedPlayback({ video, requested, events, units, registry, side }: { video: Timelapse; requested: string | null; events: readonly WeatherEvent[] | null; units: Units; registry: MetricRegistry | null; side?: (panel: ReactNode) => ReactNode }) {
+export function LinkedPlayback({ video, requested, events, eventNotice, units, registry, side }: { video: Timelapse; requested: string | null; events: readonly WeatherEvent[] | null; eventNotice?: ReactNode; units: Units; registry: MetricRegistry | null; side?: (panel: ReactNode) => ReactNode }) {
   const span = useMemo<Span>(() => ({ start: instant(video.source_interval.start)!, end: instant(video.source_interval.end)! }), [video]);
   const sidecar = useQuery({
     queryKey: ["sidecar", video.video_id, video.revision, video.sidecar?.url],
@@ -161,7 +161,7 @@ export function LinkedPlayback({ video, requested, events, units, registry, side
         {(side ?? ((panel: ReactNode) => panel))(<PlayerPanel video={video} quality={quality} onQuality={setQuality} coverageLabel={partialLabel} moment={moment} />)}
       </aside>
     </div>
-    <EventStrip title="Weather events in this recording" events={events} video={video} onSeek={map ? (event) => { seekTo(eventSpan(event)); } : undefined} />
+    <EventStrip title="Weather events in this recording" events={events} notice={eventNotice} video={video} onSeek={map ? (event) => { seekTo(eventSpan(event)); } : undefined} />
   </>;
 }
 function eventSpan(event: WeatherEvent): Span {

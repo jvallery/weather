@@ -120,6 +120,32 @@ function plainProblem(value: string, name: string, max: number): string | null {
 }
 const tagKey = (tags: readonly Tag[]) => JSON.stringify([...tags].map((item) => [item.visibility, item.tag]).sort());
 
+/** Replay local edits against a newer revision, keeping untouched fields current. */
+export function reloadDraft(original: Subject, draft: Draft, latest: Subject): Draft {
+  const base = draftFrom(original);
+  const next = draftFrom(latest);
+  next.reason = draft.reason;
+  if (draft.description !== base.description && !draft.clearDescription) next.description = draft.description;
+  next.clearDescription = draft.clearDescription && latest.description?.human != null;
+  if (draft.note !== base.note && !draft.clearNote) next.note = draft.note;
+  next.clearNote = draft.clearNote && latest.note !== null;
+  if (draft.favorite !== base.favorite) next.favorite = draft.favorite;
+  if (draft.posterFrame !== base.posterFrame) next.posterFrame = draft.posterFrame;
+  if (draft.label !== base.label) next.label = draft.label;
+  if (draft.visibility !== base.visibility) next.visibility = draft.visibility;
+  // The API replaces the whole tag set. Replay changes by name so an unrelated
+  // addition or visibility change survives even when both editors changed tags.
+  const tags = new Map(next.tags.map(item => [item.tag, item]));
+  for (const { tag } of base.tags) {
+    if (!draft.tags.some(item => item.tag === tag)) tags.delete(tag);
+  }
+  for (const item of draft.tags) {
+    if (base.tags.find(old => old.tag === item.tag)?.visibility !== item.visibility) tags.set(item.tag, item);
+  }
+  next.tags = [...tags.values()];
+  return next;
+}
+
 /** Only changed fields are sent; client checks mirror the server and never truncate. */
 export function buildPatch(subject: Subject, draft: Draft, rebase = false): { body: SubjectPatch | null; errors: string[] } {
   const errors: string[] = [];

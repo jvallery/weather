@@ -50,32 +50,32 @@
    "offset_seconds": 12.4,
    "images": [
     {
-     "asset_id": "s1031-1920-poster",
-     "url": "/media/s1031-1920-poster",
+     "asset_id": "2161bb34-4c3c-5d88-9e67-b36e5f52a8c8",
+     "url": "/media/2161bb34-4c3c-5d88-9e67-b36e5f52a8c8",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 1920,
      "height": 870
     },
     {
-     "asset_id": "s1031-960-poster",
-     "url": "/media/s1031-960-poster",
+     "asset_id": "f93a4140-8cc7-50be-84e4-3107d31b9022",
+     "url": "/media/f93a4140-8cc7-50be-84e4-3107d31b9022",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 960,
      "height": 435
     },
     {
-     "asset_id": "s1031-480-poster",
-     "url": "/media/s1031-480-poster",
+     "asset_id": "d567e304-d98a-50c7-9781-47dd3775e226",
+     "url": "/media/d567e304-d98a-50c7-9781-47dd3775e226",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 480,
      "height": 218
     },
     {
-     "asset_id": "s1031-480w-poster",
-     "url": "/media/s1031-480w-poster",
+     "asset_id": "96aa5b8c-d1ec-5ee5-a67a-dc6f71e2f64e",
+     "url": "/media/96aa5b8c-d1ec-5ee5-a67a-dc6f71e2f64e",
      "mime": "image/webp",
      "bytes": 1000,
      "width": 480,
@@ -109,32 +109,32 @@
    "offset_seconds": -2.0,
    "images": [
     {
-     "asset_id": "s1101a-1920-poster",
-     "url": "/media/s1101a-1920-poster",
+     "asset_id": "53644151-4de7-5d96-9753-7cf6bea03412",
+     "url": "/media/53644151-4de7-5d96-9753-7cf6bea03412",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 1920,
      "height": 870
     },
     {
-     "asset_id": "s1101a-960-poster",
-     "url": "/media/s1101a-960-poster",
+     "asset_id": "1835fc79-9481-5173-87e8-3a99bf994eb7",
+     "url": "/media/1835fc79-9481-5173-87e8-3a99bf994eb7",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 960,
      "height": 435
     },
     {
-     "asset_id": "s1101a-480-poster",
-     "url": "/media/s1101a-480-poster",
+     "asset_id": "f109d0cb-5fc0-5e0c-8188-48e84f224a1b",
+     "url": "/media/f109d0cb-5fc0-5e0c-8188-48e84f224a1b",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 480,
      "height": 218
     },
     {
-     "asset_id": "s1101a-480w-poster",
-     "url": "/media/s1101a-480w-poster",
+     "asset_id": "2add1077-fd87-510f-9b2b-395af8b7f78b",
+     "url": "/media/2add1077-fd87-510f-9b2b-395af8b7f78b",
      "mime": "image/webp",
      "bytes": 1000,
      "width": 480,
@@ -168,32 +168,32 @@
    "offset_seconds": 660.0,
    "images": [
     {
-     "asset_id": "s1101b-1920-poster",
-     "url": "/media/s1101b-1920-poster",
+     "asset_id": "fc12fd1e-2b4c-5497-8fa8-f8b4c1679013",
+     "url": "/media/fc12fd1e-2b4c-5497-8fa8-f8b4c1679013",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 1920,
      "height": 870
     },
     {
-     "asset_id": "s1101b-960-poster",
-     "url": "/media/s1101b-960-poster",
+     "asset_id": "87f6c890-e170-57eb-982b-7c78dca7d10d",
+     "url": "/media/87f6c890-e170-57eb-982b-7c78dca7d10d",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 960,
      "height": 435
     },
     {
-     "asset_id": "s1101b-480-poster",
-     "url": "/media/s1101b-480-poster",
+     "asset_id": "32f65482-3c11-521d-984a-d71350abbd6f",
+     "url": "/media/32f65482-3c11-521d-984a-d71350abbd6f",
      "mime": "image/jpeg",
      "bytes": 1000,
      "width": 480,
      "height": 218
     },
     {
-     "asset_id": "s1101b-480w-poster",
-     "url": "/media/s1101b-480w-poster",
+     "asset_id": "681e7338-79cb-5f4d-9d57-c479a3ae4f0c",
+     "url": "/media/681e7338-79cb-5f4d-9d57-c479a3ae4f0c",
      "mime": "image/webp",
      "bytes": 1000,
      "width": 480,

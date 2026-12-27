@@ -31,11 +31,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     ...days.map((day) => eventsRead(request, new URLSearchParams({ day, camera: camera.data, limit: "100" }))),
   ]);
   const video = catalog?.items.find((item) => item.camera === camera.data && item.cycle_date === date && item.segment === segment.data && instant(item.source_interval.start) !== null && instant(item.source_interval.end) !== null) || null;
+  const partialDays = days.filter((_, index) => eventPages[index]?.next_cursor);
   const unique = new Map(eventPages.flatMap((page) => page?.items || []).map((event) => [event.id, event]));
   const events = eventPages.some((page) => page === null) ? null : [...unique.values()]
     .filter((event) => !video || (Date.parse(event.source_interval.start) < Date.parse(video.source_interval.end) && Date.parse(event.source_interval.end) > Date.parse(video.source_interval.start)))
     .sort((a, b) => Date.parse(a.source_interval.start) - Date.parse(b.source_interval.start) || (a.id < b.id ? -1 : 1));
-  return { camera: camera.data, segment: segment.data, date, today: localDate(new Date().toISOString()), video, apiUnavailable: catalog === null, events, requested, registry, units: unitsFrom(url) };
+  return { camera: camera.data, segment: segment.data, date, today: localDate(new Date().toISOString()), video, apiUnavailable: catalog === null, events, partialDays, requested, registry, units: unitsFrom(url) };
 }
 
 const path = (camera: string, date: string, segment: string, units: string) => `/timelapses/${camera}/${date}/${segment}/${units === "metric" ? "?units=metric" : ""}`;
@@ -60,7 +61,10 @@ function Side({ video, camera, segment, date, units, panel }: { video: Timelapse
   </>;
 }
 export default function VideoPage() {
-  const { camera, segment, date, today, video, apiUnavailable, events, requested, registry, units } = useLoaderData<typeof loader>();
+  const { camera, segment, date, today, video, apiUnavailable, events, partialDays, requested, registry, units } = useLoaderData<typeof loader>();
+  const eventNotice = partialDays.length > 0 && <>Some events may be missing. Browse the full feed for {partialDays.map((day, index) =>
+    <span key={day}>{index > 0 && " and "}<Link to={`/events/?day=${day}&camera=${camera}`}>{day}</Link></span>
+  )}.</>;
   const { previous, next } = adjacentDays(date, today);
   return <>
     <PageHead eyebrow={`Timelapse · ${cycleLabel(date, segment)}`} title={`${CAMERA_LABELS[camera]} · ${SEGMENT_LABELS[segment]}`}>
@@ -69,7 +73,7 @@ export default function VideoPage() {
     {!video ? <>
       <p className={apiUnavailable ? "fault" : "notice"}>{apiUnavailable ? "Recording API unavailable. Source times and playback cannot be confirmed." : "No recording is available for this camera and segment yet."}</p>
       <div className="card"><Switcher camera={camera} segment={segment} date={date} units={units} /></div>
-      <EventStrip title="Weather events on this date" events={events} />
-    </> : <LinkedPlayback key={`${video.video_id}-${video.revision}`} video={video} requested={requested} events={events} units={units} registry={registry} side={(panel) => <Side video={video} camera={camera} segment={segment} date={date} units={units} panel={panel} />} />}
+      <EventStrip title="Weather events on this date" events={events} notice={eventNotice} />
+    </> : <LinkedPlayback key={`${video.video_id}-${video.revision}`} video={video} requested={requested} events={events} eventNotice={eventNotice} units={units} registry={registry} side={(panel) => <Side video={video} camera={camera} segment={segment} date={date} units={units} panel={panel} />} />}
   </>;
 }

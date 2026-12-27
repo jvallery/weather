@@ -13,9 +13,9 @@ export function slotLabel(still: Pick<Still, "local_label" | "fold">): string {
   return `${still.local_label.slice(11, 16)} UTC${still.local_label.slice(19)}${still.fold ? " (repeated hour)" : ""}`;
 }
 export function localHour(still: Pick<Still, "local_label">): number { return Number(still.local_label.slice(11, 13)); }
-function offsetLabel(seconds: number): string {
+export function offsetLabel(seconds: number): string {
   const sign = seconds < 0 ? "−" : "+";
-  const value = Math.abs(seconds);
+  const value = Math.round(Math.abs(seconds) * 10) / 10;
   return `${sign}${value >= 60 ? `${Math.floor(value / 60)} min ${(value % 60).toFixed(1)} s` : `${value.toFixed(1)} s`} from :30`;
 }
 export function StillCard({ still, heading }: { still: Still; heading: string }) {

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import EditorRoute, { Editor } from "./editor";
-import { buildPatch, draftFrom, posterCandidates, type Subject } from "../lib/operator-api";
+import { buildPatch, draftFrom, reloadDraft, posterCandidates, type Subject } from "../lib/operator-api";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const VIDEO = "11111111-2222-4333-8444-555555555555";
@@ -61,7 +61,11 @@ test("a PATCH carries expected_revision, the reason and only the changed fields"
 });
 
 test("a 409 is shown once, never retried, and the draft is kept", async () => {
-  const fetcher = server((url, init) => init?.method === "PATCH" ? json(409, { code: "revision_conflict", message: "The subject changed; reload it.", current_revision: 4 }) : undefined);
+  let reads = 0;
+  const fetcher = server((url, init) => {
+    if (init?.method === "PATCH") return json(409, { code: "revision_conflict", message: "The subject changed; reload it.", current_revision: 4 });
+    if (url.endsWith(VIDEO) && ++reads > 1) return json(200, { ...subject, revision: 4, favorite: true, note: "Updated", tags: [] });
+  });
   await open(fetcher);
   fireEvent.change(screen.getByLabelText(/Human description/), { target: { value: "Fog lifting by noon." } });
   fireEvent.change(screen.getByLabelText(/Reason for this change/), { target: { value: "Correct the AI" } });
@@ -70,7 +74,12 @@ test("a 409 is shown once, never retried, and the draft is kept", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(patches(fetcher)).toHaveLength(1);
   expect((screen.getByLabelText(/Human description/) as HTMLTextAreaElement).value).toBe("Fog lifting by noon.");
-  expect(screen.getByText("Reload the subject and keep my draft")).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByText("Reload the subject and keep my draft")); });
+  expect(patches(fetcher)).toHaveLength(1);
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  expect(JSON.parse(String(patches(fetcher)[1][1]?.body))).toEqual({
+    expected_revision: 4, reason: "Correct the AI", changes: { description: "Fog lifting by noon." },
+  });
 });
 
 test("a stale human revision shows old and new evidence and an explicit rebase", async () => {
@@ -163,3 +172,14 @@ test("the poster picker selects a candidate, previews it and saves only the fram
   expect(await screen.findByText(/frame 1650 .* is being published/)).toBeTruthy();
 });
 
+
+test("reloading keeps other editors' tag changes alongside local additions and removals", () => {
+  const draft = draftFrom(subject);
+  draft.tags = [draft.tags[0], { tag: "fog", visibility: "public" }];
+  const latest: Subject = { ...subject, tags: [
+    { tag: "snow", visibility: "private" }, subject.tags[1], { tag: "rain", visibility: "public" },
+  ] };
+  expect(reloadDraft(subject, draft, latest).tags).toEqual([
+    latest.tags[0], latest.tags[2], draft.tags[1],
+  ]);
+});

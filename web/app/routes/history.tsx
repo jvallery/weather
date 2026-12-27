@@ -7,7 +7,7 @@ import { PageHead } from "../components/common";
 import { conversionAvailable, dateShift, humanize, localDate, localDayStart, localTime, metricLabel, metricValue, shortDateTime } from "../lib/format";
 import { intervalSchema } from "../lib/contracts";
 import { aggregatesRead, metricRegistryRead } from "../lib/public-api.server";
-import { unitsFrom } from "../lib/route-params";
+import { calendarDate, unitsFrom } from "../lib/route-params";
 import type { MetricDefinition } from "../lib/weather-api";
 export const meta = () => [{ title: "Measured weather history · Weather" }];
 export const links = () => [{ rel: "stylesheet", href: plotStyles }];
@@ -37,7 +37,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const now = Date.now();
   // A local date range (the date selector: first and last day, inclusive) or explicit UTC bounds.
   const from = url.searchParams.get("from"), to = url.searchParams.get("to");
-  if ((from || to) && !(from && to && DATE.test(from) && DATE.test(to) && from <= to)) throw new Response("Invalid history dates", { status: 400 });
+  if ((from !== null || to !== null) && !(from && to && calendarDate(from) <= calendarDate(to))) throw new Response("Invalid history dates", { status: 400 });
   const chosen = url.searchParams.get("range") || "24h";
   if (!Object.hasOwn(RANGES, chosen)) throw new Response("Invalid history range", { status: 400 });
   const givenStart = url.searchParams.get("start"), givenEnd = url.searchParams.get("end");
@@ -71,7 +71,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // A view longer than one raw request allows has no export link.
   return { aggregates: result.kind === "ok" ? result.data : null, issue: result.kind === "invalid" ? result.issue : null, registry, start, end, metric, statistics, resolution, units: unitsFrom(url), range: shown, selection, shortened, longest, exportUrl: span <= longest.raw ? `/api/v1/weather/observations?${raw}` : null, from: from && to && !shortened ? from : localDate(start), to: from && to ? to : localDate(new Date(Date.parse(end) - 1).toISOString()) };
 }
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** Low, mean, high (or total) over the window, from the interval statistics; gaps are skipped, never zero. */
 export function summarize(rows: HistoryRow[], statistics: string[]): { label: string; value: number; at?: string }[] {
   const series = (statistic: string) => rows.flatMap((row) => row.values[statistic] === null || row.values[statistic] === undefined ? [] : [{ value: row.values[statistic]!, at: row.start }]);

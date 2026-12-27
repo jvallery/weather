@@ -74,6 +74,7 @@ export async function publicReadResult<T>(path: string, parse: Parser<T>, reques
 }
 export async function publicRead<T>(path: string, parse: Parser<T>, requestSignal: AbortSignal, params = new URLSearchParams()): Promise<T | null> {
   const result = await publicReadResult(path, parse, requestSignal, params);
+  if (result.kind === "invalid") throw new Response("Invalid request", { status: 400 });
   return result.kind === "ok" ? result.data : null;
 }
 export function unavailableCurrent(now: number): Current {

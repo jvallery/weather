@@ -66,5 +66,20 @@ export function useCurrent(initial: Current, apiUnavailable = false, options: Cu
   useEffect(() => {
     if (refreshOnResume && resumes > 0 && visible) void client.refetchQueries({ queryKey: CURRENT_QUERY_KEY, type: "active" }, { cancelRefetch: false });
   }, [client, refreshOnResume, resumes, visible]);
-  return { ...result, loaderUnavailable: apiUnavailable && !successfulPoll };
+  return { ...result, successfulPoll, loaderUnavailable: apiUnavailable && !successfulPoll };
+}
+
+/** Start at the server render time. Each successful poll recalibrates the
+ * offset, and failed polls leave ages advancing on the last known offset. */
+export function useServerClock(renderedAt: number, result: ReturnType<typeof useCurrent>) {
+  const [now, setNow] = useState(renderedAt);
+  const { successfulPoll, dataUpdatedAt, data: { generated_at } } = result;
+  useEffect(() => {
+    const offset = successfulPoll ? dataUpdatedAt - Date.parse(generated_at) : Date.now() - renderedAt;
+    const tick = () => setNow(Date.now() - (Math.abs(offset) > 2000 ? offset : 0));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [renderedAt, successfulPoll, dataUpdatedAt, generated_at]);
+  return now;
 }

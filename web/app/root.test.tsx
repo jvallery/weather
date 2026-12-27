@@ -46,3 +46,7 @@ test("embed route errors render the unavailable card, not the site error page", 
     cleanup();
   }
 });
+test("bad page links explain how to recover", async () => {
+  expect((await boundaryFor(new UNSAFE_ErrorResponseImpl(400, "Bad Request", "invalid"))).textContent).toMatch(/dates or filters/);
+  expect(screen.getByText(/page link has expired/)).toBeTruthy();
+});

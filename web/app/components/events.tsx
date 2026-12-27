@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import type { ReactNode } from "react";
 import { Link } from "./unit-link";
 import { CAMERA_LABELS, localDate, localTime, shortDateTime, shortTime } from "../lib/format";
 import type { Timelapse, WeatherEvent } from "../lib/weather-api";
@@ -49,10 +50,11 @@ export function EventItem({ event, seekTo, onSeek, showVideos = false }: { event
 }
 /** A day's events in source order. Each event is shown once, whatever videos it overlaps. */
 /** With `onSeek`, a bookmark seeks the page's player through its time map (the event's interval). */
-export function EventStrip({ title, events, unavailable, video, onSeek }: { title: string; events: readonly WeatherEvent[] | null; unavailable?: boolean; video?: Pick<Timelapse, "source_interval">; onSeek?: (event: WeatherEvent) => void }) {
+export function EventStrip({ title, events, notice, unavailable, video, onSeek }: { title: string; events: readonly WeatherEvent[] | null; notice?: ReactNode; unavailable?: boolean; video?: Pick<Timelapse, "source_interval">; onSeek?: (event: WeatherEvent) => void }) {
   return <section className="event-strip" aria-labelledby="event-strip-title"><div className="section-head"><h2 id="event-strip-title">{title}</h2>{events && events.length > 0 && <span className="small">{events.length} {events.length === 1 ? "event" : "events"} · times America/Denver</span>}</div>
+    {notice && <p className="notice">{notice}</p>}
     {unavailable || events === null ? <p className="fault">Events API unavailable. No events are shown in its place.</p>
-      : events.length === 0 ? <p className="muted">No weather events recorded for this period.</p>
+      : events.length === 0 ? !notice && <p className="muted">No weather events recorded for this period.</p>
       : <ol className="events">{events.map((event) => <EventItem key={event.id} event={event} seekTo={video ? bookmarkInstant(event, video) : null} onSeek={onSeek} />)}</ol>}
   </section>;
 }

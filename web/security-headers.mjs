@@ -14,3 +14,10 @@ export function securityHeaders(path, nonce) {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
   };
 }
+
+/** Vite fingerprints bundled assets. Public files retain their names across releases. */
+export function staticCacheControl(path) {
+  return /\/assets\/[^/]+-[\w-]{8,}\.[\w.]+$/.test(path)
+    ? "public, max-age=31536000, immutable"
+    : "public, max-age=300";
+}

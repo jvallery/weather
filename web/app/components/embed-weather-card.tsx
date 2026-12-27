@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
-import { useEffect, useState } from "react";
 import type { Units } from "../lib/contracts";
 import type { Current, MetricRegistry } from "../lib/weather-api";
 import { ageLabel, conversionAvailable, localTime, metricValue } from "../lib/format";
-import { useCurrent } from "../lib/use-current";
+import { useCurrent, useServerClock } from "../lib/use-current";
 
 const shownMetrics = [
   ["temperature", "Temperature"],
@@ -28,11 +27,7 @@ export function EmbedWeatherCard({ initial, renderedAt, units = "us", registry =
   apiUnavailable?: boolean;
 }) {
   const result = useCurrent(initial, apiUnavailable, { refreshOnResume: true, jitterFraction: 0.1 });
-  const [now, setNow] = useState(renderedAt);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useServerClock(renderedAt, result);
   const current = result.data;
   const failed = result.isError || result.loaderUnavailable;
   const sourceUnits = current.metrics.some((metric) => shownMetrics.some(([id]) => id === metric.metric)
