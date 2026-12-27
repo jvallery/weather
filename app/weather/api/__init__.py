@@ -16,6 +16,7 @@ from prometheus_client import REGISTRY, CollectorRegistry
 from starlette.datastructures import State
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from weather import logs
 from weather.config import Settings
 from weather.media.catalog import CatalogResolver, media_routes
 from weather.media.garage import GarageBody, media_store
@@ -24,11 +25,12 @@ from weather.media.sidecar import SidecarResolver
 from weather.timemodel import PublicSchedule, ScheduleError, SiteConfig, load_site, public_site
 
 from .cursors import CursorCodec
+from .failures import ReadFailures
 from .keograms import DatabaseSource as KeogramSource
 from .registry import cadences
 from .routes import install
 from .search import SearchReader, SearchService
-from .service import WeatherService
+from .service import ApiMetrics, WeatherService
 from .source import WeatherReader
 from .stills import DatabaseSource as StillSource
 from .timelapses import Catalog, DatabaseSource, TimelapseCursor
@@ -86,6 +88,9 @@ def build_app(
     """Without a service (no database configured) data routes answer 503."""
     app = FastAPI(title="Weather", version="1", docs_url=None, redoc_url=None)
     app.state.weather = service
+    app.state.api_metrics = (
+        service.metrics if service is not None else ApiMetrics(CollectorRegistry())
+    )
     app.state.search = search
     app.state.media = media
 
@@ -127,8 +132,10 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
     key = read_cursor_key()
     site = read_site()
     schedule = PublicSchedule(site)
+    failures = ReadFailures(registry)
     service = WeatherService(
-        WeatherReader(engine, schedule=schedule), CursorCodec(key), cadences=cadences(settings),
+        WeatherReader(engine, schedule=schedule, failures=failures), CursorCodec(key),
+        cadences=cadences(settings),
         registry=registry, site=site,
     )
     # Without Cortex configuration or its key, search stays available as lexical/numeric.
@@ -137,7 +144,7 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
         settings.search_profile,
     )
     search = SearchService(
-        SearchReader(engine, schedule),
+        SearchReader(engine, schedule, failures=failures),
         embedder,
         profile_id=settings.search_profile,
         cadences=cadences(settings),
@@ -176,9 +183,11 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
             await engine.dispose()
 
     app = build_app(service, search, origin)
-    app.state.timelapses = Catalog(DatabaseSource(engine, schedule), TimelapseCursor(key))
-    app.state.stills = StillSource(engine)
-    app.state.keograms = KeogramSource(engine, schedule)
+    app.state.timelapses = Catalog(
+        DatabaseSource(engine, schedule, failures=failures), TimelapseCursor(key)
+    )
+    app.state.stills = StillSource(engine, failures=failures)
+    app.state.keograms = KeogramSource(engine, schedule, failures=failures)
     app.router.lifespan_context = lifespan
     return app
 
@@ -221,8 +230,10 @@ class _Server(uvicorn.Server):
 
 async def serve(settings: Settings) -> None:
     """The public listener on PORT and the operator listener on OPERATOR_PORT."""
+    logs.configure("api")
+    logs.event(log, "api_starting")
     servers = [
-        _Server(uvicorn.Config(app, host="0.0.0.0", port=port, access_log=False))
+        _Server(uvicorn.Config(app, host="0.0.0.0", port=port, access_log=False, log_config=None))
         for app, port in (
             (create_app(settings), settings.port),
             (create_operator(settings), settings.operator_port),

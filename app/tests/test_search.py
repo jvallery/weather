@@ -587,7 +587,8 @@ def test_each_statement_gets_the_smaller_remaining_budget_and_never_resets_it() 
     limit = int(found.group(1))
     assert 0 < limit <= 300
     spent = SearchSession(recorder, time.monotonic() - 0.01)  # type: ignore[arg-type]
-    with pytest.raises(SourceUnavailable):
+    # The reader's transaction boundary classifies this deadline before sanitizing it.
+    with pytest.raises(TimeoutError):
         run(spent.terms("rain"))
     assert len(recorder.sql) == 2  # the exhausted budget ran nothing
 

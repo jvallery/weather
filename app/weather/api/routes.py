@@ -31,7 +31,7 @@ from .models import (
 )
 from .registry import PublicError, unavailable
 from .search import SearchService
-from .service import WeatherService
+from .service import ApiMetrics, WeatherService
 from .stills import router as stills
 from .timelapses import router as timelapses
 
@@ -54,10 +54,15 @@ ROUTES = {
     "/api/v1/weather/aggregates": "aggregates",
     "/api/v1/weather/almanac": "almanac",
     "/api/v1/timelapses": "timelapses",
+    "/api/v1/timelapses/{video_id}": "timelapse",
     "/api/v1/stills": "stills",
     "/api/v1/keograms": "keograms",
     SEARCH: "search",
     "/api/v1/events": "events",
+    "/api/v1/events/{event_id}": "event",
+    "/healthz": "health",
+    "/api/healthz": "health",
+    "/readyz": "ready",
 }
 NOT_FOUND = Problem(code="not_found", message="No such public event.")
 router = APIRouter()
@@ -257,15 +262,22 @@ def install(app: FastAPI) -> None:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         started = time.monotonic()
-        response = await call_next(request)
-        service = getattr(request.app.state, "weather", None)
-        path = request.url.path
-        route = ROUTES.get(path) or ("event" if path.startswith("/api/v1/events/") else None)
-        if isinstance(service, WeatherService) and route:
-            service.metrics.latency.labels(route, str(response.status_code)).observe(
-                time.monotonic() - started
-            )
-        return response
+        status = None
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        except Exception:
+            status = 500
+            raise
+        finally:
+            metrics = getattr(request.app.state, "api_metrics", None)
+            # Resolve the matched template after routing, including when the handler raised.
+            # The exact-path fallback covers requests rejected by the body bound first.
+            template = getattr(request.scope.get("route"), "path", None)
+            route = ROUTES.get(template or request.url.path, "unmatched")
+            if isinstance(metrics, ApiMetrics) and status is not None:
+                metrics.latency.labels(route, str(status)).observe(time.monotonic() - started)
 
 
 def public_openapi() -> dict[str, Any]:

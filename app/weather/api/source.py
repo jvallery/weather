@@ -19,6 +19,7 @@ from weather.products.public_segments import video_row
 from weather.timemodel import PublicSchedule
 from weather.timemodel.public import NEAR
 
+from .failures import ReadFailures
 from .registry import COLUMNS, IMPORT_CAP_SECONDS, REPORT_SECONDS, Family, Source
 
 EPOCH_ORIGIN = datetime.fromisoformat("1970-01-01T00:00:00+00:00")
@@ -224,8 +225,10 @@ class WeatherReader:
         aggregate_ms: int = 10000,
         aggregate_slots: int = 3,
         schedule: PublicSchedule | None = None,
+        failures: ReadFailures | None = None,
     ) -> None:
         self._engine, self._schedule = engine, schedule
+        self._failures = failures if failures is not None else ReadFailures()
         self._statement_ms, self._aggregate_ms = statement_ms, aggregate_ms
         # Background readers wait here; the api admits its requests first (admission.py).
         self._aggregate_slots = asyncio.Semaphore(aggregate_slots)
@@ -252,8 +255,9 @@ class WeatherReader:
                     result = await connection.execute(text(sql), parameters)
                     results.append([dict(row) for row in result.mappings().all()])
                 return results
-        except Exception:
+        except Exception as error:
             # Never retain or log driver errors, SQL or parameters.
+            self._failures.record("weather", error)
             raise SourceUnavailable() from None
 
     async def ping(self) -> bool:
@@ -360,6 +364,7 @@ class WeatherReader:
         if deadline is not None:
             budget_ms = min(budget_ms, int((deadline - time.monotonic()) * 1000))
             if budget_ms <= 0:
+                self._failures.record("weather", TimeoutError())
                 raise SourceUnavailable()
         reach = max(cap, timedelta(seconds=REPORT_SECONDS), timedelta(seconds=IMPORT_CAP_SECONDS))
         parameters: dict[str, Any] = {
@@ -383,7 +388,8 @@ class WeatherReader:
         try:
             async with asyncio.timeout(budget_ms / 1000):
                 await self._aggregate_slots.acquire()
-        except TimeoutError:
+        except TimeoutError as error:
+            self._failures.record("weather", error)
             raise SourceUnavailable() from None
         try:
             results = await self._run(statements, budget_ms, AGGREGATE_WORK_MEM)
