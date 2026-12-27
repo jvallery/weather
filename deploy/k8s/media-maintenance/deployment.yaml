@@ -1,0 +1,151 @@
+# Ships disabled. Enable one replica only after the image, keys, recovery settings and
+# metrics scrape are ready; see docs/operations/media.md#scheduled-media-maintenance.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-maintenance
+  namespace: weather
+  labels: &labels
+    app.kubernetes.io/part-of: weather
+    app.kubernetes.io/component: media-maintenance
+    app.kubernetes.io/name: media-maintenance
+    weather.vallery.net/database-role: worker
+    agent-fleet.vallery.net/owner: jvallery
+    agent-fleet.vallery.net/project: weather
+  annotations:
+    argocd.argoproj.io/sync-wave: '2'
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      priorityClassName: estate-app
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      serviceAccountName: media-maintenance
+      imagePullSecrets:
+      - name: zot-origin-cluster-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: media-maintenance
+        image: weather-app
+        command:
+        - python
+        - -m
+        - weather.publish.maintenance
+        env:
+        - name: DATABASE_CREDENTIAL_DIRECTORY
+          value: /var/run/weather-db
+        - name: GARAGE_ENDPOINT
+          value: https://s3.vallery.net
+        - name: GARAGE_CREDENTIAL_DIRECTORY
+          value: /var/run/weather-garage
+        - name: METRICS_PORT
+          value: '9000'
+        - name: WEATHER_MEDIA_MAINTENANCE_INTERVAL_SECONDS
+          value: '120'
+        - name: WEATHER_MEDIA_MAINTENANCE_PASS_TIMEOUT_SECONDS
+          value: '90'
+        - name: WEATHER_RETENTION_ENABLED
+          value: 'false'
+        - name: WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED
+          value: 'false'
+        - name: WEATHER_GC_ENABLED
+          value: 'false'
+        - name: WEATHER_RECOVERY_PITR_WINDOW_DAYS
+          valueFrom:
+            configMapKeyRef:
+              name: weather-database-policy
+              key: recovery.pitr_window_days
+        - name: WEATHER_GC_GRACE_DAYS
+          valueFrom:
+            configMapKeyRef:
+              name: weather-database-policy
+              key: recovery.media_gc_grace_days
+        # B2 version retention is not specified here. Explicit dry-run GC can inventory
+        # without it; write-capable GC still requires verified recovery windows.
+        - name: TMPDIR
+          value: /tmp
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        ports:
+        - name: metrics
+          containerPort: 9000
+        # A scrapeable process is not proof of a successful maintenance pass.
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: metrics
+          periodSeconds: 15
+          timeoutSeconds: 5
+        volumeMounts:
+        - name: database
+          mountPath: /var/run/weather-db
+          readOnly: true
+        - name: garage
+          mountPath: /var/run/weather-garage
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: database
+        projected:
+          defaultMode: 288
+          sources:
+          - secret:
+              name: weather-pg-worker
+              items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+          - secret:
+              name: weather-pg-ca
+              items:
+              - key: ca.crt
+                path: ca.crt
+      - name: garage
+        projected:
+          defaultMode: 288
+          sources:
+          - secret:
+              name: weather-media-s3-writer
+              items:
+              - key: AWS_ACCESS_KEY_ID
+                path: weather-media/access_key_id
+              - key: AWS_SECRET_ACCESS_KEY
+                path: weather-media/secret_access_key
+          - secret:
+              name: weather-originals-s3-writer
+              items:
+              - key: AWS_ACCESS_KEY_ID
+                path: weather-originals/access_key_id
+              - key: AWS_SECRET_ACCESS_KEY
+                path: weather-originals/secret_access_key
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi

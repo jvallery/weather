@@ -45,6 +45,7 @@ async def reconcile(
     older_than: timedelta = INTENT_GRACE,
     multipart_older_than: timedelta = MULTIPART_STALE,
     limit: int = BATCH,
+    intents_only: bool = False,
 ) -> dict[str, int]:
     counts = {
         "committed": 0, "orphaned": 0, "sidecars_restored": 0, "multipart_aborted": 0, "errors": 0
@@ -92,6 +93,10 @@ async def reconcile(
             # The store is unreachable or its bucket is not configured here: decide nothing.
             failed("intent")
             continue
+    if intents_only:
+        # Frequent recovery must not wait behind an unbounded sidecar/bucket scan.
+        # The scheduled role samples pending age independently, including on failure.
+        return counts
     media = stores.get("weather-media")
     after = None
     while media is not None:

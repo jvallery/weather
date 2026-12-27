@@ -124,3 +124,20 @@ def test_reconcile_cancellation_is_not_a_success(monkeypatch: pytest.MonkeyPatch
     store: Any = SimpleNamespace(list_multipart=AsyncMock(side_effect=asyncio.CancelledError))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(reconcile(db, {"weather-media": store}))  # type: ignore[arg-type]
+
+
+def test_intent_only_pass_never_scans_or_mutates_bucket_maintenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = empty_catalog(monkeypatch)
+    sidecars = AsyncMock(side_effect=AssertionError("sidecar scan must be separate"))
+    monkeypatch.setattr(catalog, "current_sidecars", sidecars)
+    store: Any = SimpleNamespace(
+        list_multipart=AsyncMock(side_effect=AssertionError("no bucket scan")),
+    )
+    result = asyncio.run(reconcile(
+        db, {"weather-media": store}, intents_only=True,  # type: ignore[arg-type]
+    ))
+    assert all(value == 0 for value in result.values())
+    sidecars.assert_not_awaited()
+    store.list_multipart.assert_not_awaited()

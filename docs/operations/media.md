@@ -450,8 +450,9 @@ can exit without a result; missing JSON is not a successful empty pass.
 A runner must retain the counts even on failure, propagate nonzero exit status (also
 through logging pipelines), and mark a pass failed when a directly called function
 returns nonzero `errors`. Only a complete error-free pass updates last-success time.
-Metrics here live in the calling process; a future scheduled runner must expose or
-persist them, rather than expect the short-lived CLI to be scraped after exit.
+Metrics here live in the calling process. The scheduled media-maintenance process below
+keeps its metrics server running between passes; short-lived CLI metrics cannot be scraped
+after exit.
 
 Give each pass an outer deadline and record timeout/cancellation as failure, not success
 or zero candidates. Object-store calls have a 10-second connect and 60-second operation
@@ -464,8 +465,90 @@ Later passes may retry stale multipart aborts. An uncertain **object DELETE** is
 its durable fence survives timeout/cancellation and must never be cleared or retried to
 infer completion. Check `weather_object_delete_unresolved` as well as each pass's errors;
 a later pass can report zero new errors while an earlier delete remains quarantined.
-See [unresolved object deletion](#unresolved-object-deletion). Scheduling, expiry and
-destructive GC remain disabled pending their separate enablement work.
+See [unresolved object deletion](#unresolved-object-deletion). The scheduled workload ships
+disabled; retention expiry and destructive GC remain disabled separately.
+
+### Scheduled media maintenance
+
+`python -m weather.publish.maintenance` is a long-lived process separate from the camera
+pipelines and job scheduler. `deploy/k8s/media-maintenance/` declares its Deployment,
+ServiceAccount and NetworkPolicy. It ships at **zero replicas**. When enabled, use exactly
+**one replica with `Recreate`**, so old and new processes cannot overlap during rollout.
+It mounts the worker database credentials, CA and the same two per-bucket writer keys as
+the pipelines, plus a 64 MiB temporary directory. It has no staging volume or camera access.
+Resource requests are 100m CPU / 128 MiB, with limits 500m / 256 MiB.
+
+Each cycle runs intent-only reconciliation, then calls expiry and GC for `weather-media`
+and `weather-originals` with explicit `dry_run=True`, and finally samples the oldest
+pending-intent age. Cycles run sequentially on a 120-second start-to-start cadence, with
+no overlapping passes. The 90-second pass budget reserves 60 seconds for reconciliation
+and 7.5 seconds each for expiry, each bucket's GC inventory and pending-age observation.
+A stage failure or timeout leaves the later stages their own budgets. Database statements
+have a 5-second timeout. An enclosing 90-second cycle deadline also bounds total work;
+timeout cancellation unwinds the active operation before another cycle can begin. A cycle
+is successful only if all five stages complete without errors. Intent recovery uses the same
+readback, immutable deadline, fencing and
+still-selection checks as the CLI. It can commit recoverable intents or mark stale ones
+orphan; it does not extend their deadlines. This scheduled mode skips the full sidecar
+scan/repair and all multipart listing/abort work. Full `weather media reconcile` remains
+an operator command with the broader behavior described above.
+
+The deployment explicitly keeps `WEATHER_RETENTION_ENABLED`,
+`WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED` and `WEATHER_GC_ENABLED` at `false`. The runner's
+explicit dry runs provide an additional bound: changing those flags alone does not enable
+expiry or deletion in this process. GC candidate counts are inventories, not deletion
+authorization. Explicit GC dry runs skip the recovery-window guard because they cannot
+write; every write-capable GC invocation still requires configured recovery windows, even
+when its feature flags are false.
+The existing GC candidate queries still exclude class `original` while the hourly archive
+deletion flag is false: a zero count for `weather-originals` is not proof of an empty
+bucket or of no aged originals.
+
+| Configuration | Manifest value | Purpose |
+|---|---|---|
+| `WEATHER_MEDIA_MAINTENANCE_INTERVAL_SECONDS` | 120 | Start-to-start cycle cadence; at most 300 seconds |
+| `WEATHER_MEDIA_MAINTENANCE_PASS_TIMEOUT_SECONDS` | 90 | Total stage budget: two-thirds for reconciliation, one-twelfth for each of four read-only stages; must be positive and less than the interval |
+| `METRICS_PORT` | 9000 | Long-lived `/metrics` listener |
+| `WEATHER_RECOVERY_PITR_WINDOW_DAYS` | ConfigMap `weather-database-policy`, `recovery.pitr_window_days` | Declared database recovery window |
+| `WEATHER_GC_GRACE_DAYS` | Same ConfigMap, `recovery.media_gc_grace_days` | GC candidate grace period |
+| `WEATHER_RECOVERY_B2_VERSION_RETENTION_DAYS` | Unset | Actual custody version-retention window must be verified and configured before write-capable GC |
+
+The ConfigMap does not supply the B2 version-retention value. An off-site copy's freshness
+target is not a version-retention guarantee, and must not be substituted for one. The dry-run
+workload can run without this value; that says nothing about readiness to delete media.
+
+**Before enablement:** release an app image containing the entry point; verify the worker
+schema and required Secret/key names exist; confirm database and Garage connectivity;
+and configure the monitoring scrape and failure/freshness alerts. The NetworkPolicy admits
+metrics from `observability`, DNS, CNPG and the existing Garage HTTPS route only. No scrape
+or alert rule is installed by this manifest. Change replicas to one through Git and retain
+all three false flags. This adds no media product, capture cadence or retained media bytes.
+
+**Verify:** inspect the running image and replica count, then scrape `/metrics` from the
+running process. Readiness checks only that listener, not maintenance success. Observe
+successive completed cycles, oldest pending-intent age, per-stage results and candidate
+counts for both buckets. Confirm no expiry or deletion results increase. A failure or
+timeout must not advance the affected stage's last-success timestamp; a healthy listener
+alone is insufficient.
+
+| Metric | Meaning and action |
+|---|---|
+| `weather_media_maintenance_passes_total{stage,result}` | Stage outcomes: `success`, `error`, `timeout`, `cancelled`; failures/timeouts require investigation even when the pod is Ready |
+| `weather_media_maintenance_last_attempt_timestamp_seconds{stage}` | Last attempt; stale values mean the loop is not advancing |
+| `weather_media_maintenance_last_success_timestamp_seconds{stage}` | Last fully successful stage; partial results are not success |
+| `weather_media_maintenance_duration_seconds{stage}` | Stage runtime; investigate repeated deadline exhaustion before pending intents lose their recovery window |
+
+Stages are `reconcile`, `expire`, `gc_media`, `gc_originals` and `pending`, plus `cycle` for
+the enclosing deadline and overall result. The process also
+exposes the existing publication and lifecycle metrics, including candidate inventories and
+unresolved deletion fences. A failed pending-age observation removes the age sample rather
+than presenting a stale value as current. Check logs for stage failures without copying object keys or
+private operational details into public reports.
+
+**Rollback:** set the Deployment back to zero replicas through Git and confirm its pod
+exits. Preserve catalog rows, media and unresolved deletion fences. No database downgrade
+or storage cleanup is part of disabling this runner. Investigate failures before restarting;
+keep every publisher compatible with the durable deletion fence.
 
 ## Hourly originals and comparison stills
 
@@ -948,13 +1031,17 @@ A key referenced again after the initial scan is kept and gets `gc_kept` (report
 legacy count name `kept_after_audit`), without a false `gc_deleted` row.
 An upload registered after acknowledged deletion sees the key gone and re-uploads,
 so byte-identical content may be published again (the asset revives after readback) and is a
-GC candidate again from its next tombstone; purged bytes never revive. It **refuses** (exit 3)
+GC candidate again from its next tombstone; purged bytes never revive. A write-capable
+invocation **refuses** (exit 3)
 unless
 `WEATHER_RECOVERY_PITR_WINDOW_DAYS` (7, ConfigMap `weather-database-policy`) and
 `WEATHER_RECOVERY_B2_VERSION_RETENTION_DAYS` (storage-infra's custody version retention) are
 set and grace ≥ max(both) + 7 days. Originals need `WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED`.
-With `WEATHER_GC_ENABLED` false (the default) it only counts candidates. The scheduler runs it
-for `weather-media` only once it is enabled and given a key; metrics `weather_gc_candidates`,
+With `WEATHER_GC_ENABLED` false (the default) it only counts candidates but still applies
+the recovery-window guard unless explicit `--dry-run` was requested. Explicit dry runs
+cannot write and may inventory with unknown recovery windows; they do not prove deletion
+safety. The disabled media-maintenance workload schedules explicit dry runs for both buckets;
+metrics `weather_gc_candidates`,
 `weather_gc_deletions_total`, `weather_gc_errors_total{bucket}`, `weather_gc_refusals_total{reason}`.
 
 ### Unresolved object deletion
