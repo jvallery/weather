@@ -295,9 +295,28 @@ and `mask` (`none` only). The schema rejects an empty, reversed or out-of-frame 
 missing camera, or regions chosen for another geometry. A refused file never stops the camera:
 the pipeline logs it, counts `weather_pipeline_keogram_region_errors_total{camera}`, runs
 without keograms, and each finished segment's keogram fails with reason `region_config`.
-The shipped values are fixtures; #49 replaces them from the camera corpus by the procedure in
-[media operations](media.md#keogram-regions). A changed region needs a new `version`; a
-segment whose bins began under another version reports `failed`/`region_changed`.
+The configured regions use version `calibrated-20261227-1`, checked against native-geometry
+daytime and overnight frames by the procedure in [media operations](media.md#keogram-regions).
+Both sky cameras use `x: [1984, 2112]`, `y: [0, 1088]`; `frontyard_1` uses
+`x: [1408, 1536]`, `y: [0, 1856]`. All are vertical with `mask: none`.
+
+Give each change a new `version`. The first block records the complete region even when
+it contributes no bins. On restart or revival after `deadline_missed`, extraction and final
+assembly use that segment's recorded region. Only an unpinned segment adopts the configured
+region. A database read failure defers rendering for retry. Invalid recorded bounds or a
+mismatch at write time fail the keogram with `region_changed` and preserve its bins.
+
+Before release, record the segment IDs and regions of pending and revivable rows, including
+zero-bin rows. After release, check that those pins hold, that no new `region_changed`
+failures appear and that `weather_pipeline_keogram_region_errors_total` does not increase.
+Verify the running file and the first newly pinned segment per camera against the table in
+[media operations](media.md#keogram-regions). Check the public sidecar once published.
+
+**Rollback** requires the compatible reader while any unfinished or revivable row uses the
+new region. Restore just `keogram-regions.json` from the prior release, build and pin the
+resulting image normally, and repeat the checks above. Reverting directly to a binary that
+uses one region for every segment can fail those rows even for a version-only change.
+Leave existing blocks, bins and published media in place.
 
 ## Staging layout and cleanup preconditions (#19)
 

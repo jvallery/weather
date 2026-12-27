@@ -262,6 +262,7 @@ class KeogramStage:
         self, region: Region, sink: Sink, transient: Callable[[BaseException], bool] = _never
     ) -> None:
         self.region, self.sink, self.transient = region, sink, transient
+        self.regions: dict[str, Region] = {}
         self.pending: dict[str, dict[int, Sample]] = {}
         self.failed: dict[str, str] = {}
 
@@ -286,7 +287,7 @@ class KeogramStage:
                 capture_id=candidate.attempt_id,
                 upper=_ceil_micros(candidate.upper),
                 uncertainty_ms=candidate.uncertainty_ms,
-                strip=column(rgb, self.region),
+                strip=column(rgb, self.regions.get(job.key, self.region)),
             )
         except Exception as error:
             # Never log paths or payloads; the type is enough.
@@ -297,7 +298,8 @@ class KeogramStage:
     def commit(self, job: SegmentJob, first: int, last: int) -> None:
         samples = sorted(self.pending.pop(job.key, {}).values(), key=lambda s: s.bin)
         try:
-            self.sink(job, self.region, samples, self.failed.get(job.key))
+            region = self.regions.get(job.key, self.region)
+            self.sink(job, region, samples, self.failed.get(job.key))
         except Exception as error:
             if self.transient(error):
                 raise
@@ -308,6 +310,7 @@ class KeogramStage:
     def forget(self, job: SegmentJob) -> None:
         self.pending.pop(job.key, None)
         self.failed.pop(job.key, None)
+        self.regions.pop(job.key, None)
 
 
 # Assembly ---------------------------------------------------------------------------------------

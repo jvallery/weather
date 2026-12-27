@@ -97,6 +97,20 @@ async def fail(
     )
 
 
+def recorded_region(
+    version: str | None, record: Any, frame_size: tuple[int, int] | None
+) -> Region | None:
+    """Only a pair of SQL NULLs is unpinned. Reject coercions and missing fields."""
+    if version is None and record is None:
+        return None
+    region = Region.model_validate_json(json.dumps(record), strict=True)
+    if region.version != version or region.record() != record:
+        raise ValueError("Inconsistent keogram region")
+    if frame_size is not None:
+        region.check(*frame_size)
+    return region
+
+
 async def write_bins(
     connection: AsyncConnection,
     job: SegmentJob,
@@ -124,16 +138,18 @@ async def write_bins(
     # The first block records the region; every later block must use the same one.
     await connection.execute(
         text(f"""
-        UPDATE weather.keogram SET region_version=:version,region=CAST(:region AS jsonb),
+        UPDATE weather.keogram AS k SET region_version=:version,region=CAST(:region AS jsonb),
           updated_at=clock_timestamp()
-        WHERE segment_id=({SEGMENT}) AND region_version IS NULL AND state='pending'
+        WHERE segment_id=({SEGMENT}) AND region_version IS NULL AND region IS NULL
+          AND state='pending'
+          AND NOT EXISTS (SELECT 1 FROM weather.keogram_bin b WHERE b.segment_id=k.segment_id)
     """),
         {**_segment(job), "version": region.version, "region": json.dumps(region.record())},
     )
     row = (
         await connection.execute(
             text(f"""
-        SELECT k.segment_id,k.state,k.region_version FROM weather.keogram k
+        SELECT k.segment_id,k.state,k.region_version,k.region FROM weather.keogram k
         WHERE k.segment_id=({SEGMENT})
     """),
             _segment(job),
@@ -145,7 +161,7 @@ async def write_bins(
     if failed is not None:
         await fail(connection, segment_id, failed)
         return
-    if row.region_version != region.version:
+    if row.region_version != region.version or row.region != region.record():
         # The region changed mid-segment: never mix two regions in one keogram.
         await fail(connection, segment_id, "region_changed")
         return
@@ -228,7 +244,19 @@ class Due:
     job: SegmentJob
 
 
-async def due(engine: AsyncEngine, camera: str) -> list[Due]:
+def _assembly_region(
+    version: str | None, record: Any, frame_size: tuple[int, int] | None
+) -> Region | None:
+    # A corrupt row must not block status sync or assembly of the rest of the batch.
+    try:
+        return recorded_region(version, record, frame_size)
+    except ValueError:
+        return None
+
+
+async def due(
+    engine: AsyncEngine, camera: str, frame_size: tuple[int, int] | None = None
+) -> list[Due]:
     """This camera's keograms with work left: a pending keogram whose video is finalized or
     was superseded by a newer revision; or a final
     status not yet in its finalized video's sidecar (never before: the video's own publish must
@@ -237,7 +265,8 @@ async def due(engine: AsyncEngine, camera: str) -> list[Due]:
         rows = await connection.execute(
             text("""
             SELECT k.segment_id,k.state,k.reason,k.attempts,k.expected_revision,k.video_synced,
-              k.region,k.public_not_before,s.finalized_at IS NOT NULL AS finalized,s.current,
+              k.region_version,k.region,k.public_not_before,
+              s.finalized_at IS NOT NULL AS finalized,s.current,
               s.cycle_date,s.kind,s.revision,s.starts_at,s.ends_at,s.frames
             FROM weather.keogram k JOIN weather.segment s ON s.id=k.segment_id
             WHERE s.camera_id=:camera
@@ -260,7 +289,7 @@ async def due(engine: AsyncEngine, camera: str) -> list[Due]:
                 video_synced=bool(row.video_synced),
                 finalized=bool(row.finalized),
                 current=bool(row.current),
-                region=Region.model_validate(row.region) if row.region is not None else None,
+                region=_assembly_region(row.region_version, row.region, frame_size),
                 public_not_before=row.public_not_before,
                 job=SegmentJob(
                     camera=camera,
@@ -326,10 +355,12 @@ class Keograms:
         publisher: Publisher,
         region: Region | None,
         loop: asyncio.AbstractEventLoop,
+        frame_size: tuple[int, int] | None = None,
     ) -> None:
         """`region` None means the region configuration was refused: nothing is extracted and
         every finished segment's keogram fails with reason `region_config`."""
         self.engine, self.publisher, self.region = engine, publisher, region
+        self.frame_size = frame_size
         self.stage = (
             KeogramStage(region, BinStore(engine, loop), connectivity)
             if region is not None
@@ -337,8 +368,27 @@ class Keograms:
         )
         self.backoff: dict[UUID, datetime] = {}
 
+    async def prepare(self, row: schedule.SegmentRow) -> None:
+        """Resolve once before opening a renderer. A failed read defers the whole block."""
+        if self.stage is None:
+            return
+        async with self.engine.connect() as connection:
+            pin = (await connection.execute(
+                text("SELECT region_version,region FROM weather.keogram WHERE segment_id=:id"),
+                {"id": row.id},
+            )).one_or_none()
+        if pin is None:
+            return
+        try:
+            region = recorded_region(pin.region_version, pin.region, self.frame_size)
+            if region is not None:
+                self.stage.regions[row.job.key] = region
+        except ValueError:
+            metrics.KEOGRAM_REGION_ERRORS.labels(row.job.camera).inc()
+            self.stage.failed[row.job.key] = "region_changed"
+
     async def sweep(self, camera: str, now: datetime) -> None:
-        for item in await due(self.engine, camera):
+        for item in await due(self.engine, camera, self.frame_size):
             if now < self.backoff.get(item.segment_id, now):
                 continue
             try:
@@ -425,7 +475,7 @@ class Keograms:
             return await self._final(item, "no_observations", "unavailable")
         region = item.region
         if region is None:
-            raise KeogramError("Bins without a recorded region")
+            return await self._final(item, "region_changed")
         assembled = await asyncio.to_thread(assemble, samples, region.height)
         state, reason = assembled.state
         public_not_before = embargo(job, assembled)

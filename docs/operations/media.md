@@ -96,19 +96,41 @@ lets a video's embargo only move later. The API reads only the two views.
 
 ## Keogram regions
 
-Each camera's keogram region is chosen once from the camera corpus (#4) and commissioned at
-#49 in `app/weather/pipeline/keogram-regions.json` ([pipeline](pipeline.md#keogram-regions)):
+`app/weather/pipeline/keogram-regions.json` contains the regions for native 4096×1856 frames
+([pipeline](pipeline.md#keogram-regions)). Version `calibrated-20261227-1` was checked against
+one daytime and one overnight frame per camera. The bounds are half-open pixels; all three
+regions are 128 px wide, vertical, with `mask: none`.
 
-1. Take one full cycle of sealed frames per camera from staging (in a `weather` pod, never on
-   a workstation) and view a daytime and an overnight frame at native geometry.
+| Camera | x | y | Calibration |
+| --- | --- | --- | --- |
+| `skycam_east` | `[1984, 2112]` | `[0, 1088]` | Measured vertical extent |
+| `skycam_west` | `[1984, 2112]` | `[0, 1088]` | Measured vertical extent |
+| `frontyard_1` | `[1408, 1536]` | `[0, 1856]` | Camera-specific placement |
+
+To check or change a region:
+
+1. Read one recent sealed daytime and one overnight frame per camera. If staging cleanup
+   has already removed an hour, its archived hourly original is the sealed member's exact
+   bytes and is suitable. Never fetch from a camera for this check. View each at native
+   geometry with the current and proposed regions drawn over it. Use a temporary private
+   directory (mode 0700) and delete the copies and overlays afterwards. Images never
+   belong in Git, pull requests or CI artifacts. Keep per-camera
+   observations in the private operational tracker; publish only bounds and a neutral reason.
 2. Sky cameras: a vertical band through the zenith-most open sky, horizon to top, 64–256 px
    wide, clear of fixed obstructions (eaves, masts, the housing). Front yard: its own band
    through the area whose light changes matter (sky above the street, then the yard), not an
    assumed sky strip.
 3. Record `x`, `y` (half-open pixels), `orientation` and `mask: none` under a new `version`,
    and check that `RegionConfig` validates (`app/tests/test_keogram.py`).
-4. A later change is a new version; keograms already published keep the region recorded in
-   their sidecar.
+4. Give each change a new version. Follow the [pipeline checks](pipeline.md#keogram-regions)
+   before and after release. The first block pins the region even if it stores no bins.
+   Verify that unfinished segments retain that region and each camera adopts the new one
+   on its next unpinned segment. To roll back, restore only the previous region file and
+   release it with the compatible reader. An older binary can fail segments already started
+   with the new version.
+5. Keograms already published keep the region recorded in their sidecar. Do not rebuild them
+   as part of calibration; record any proposed historical rebuild and its source availability
+   separately in the operational tracker.
 
 ## Gap fill in published renditions (#144)
 

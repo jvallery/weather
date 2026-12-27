@@ -205,6 +205,6 @@ KEOGRAM_LAG = Histogram(
 )
 KEOGRAM_REGION_ERRORS = Counter(
     "weather_pipeline_keogram_region_errors_total",
-    "Keogram region files refused at start-up; the camera runs without keograms",
+    "Keogram region configurations or recorded segment regions refused",
     ["camera"],
 )

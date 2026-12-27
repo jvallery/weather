@@ -417,7 +417,8 @@ class Worker:
         keograms = self.config.region is not None or self.config.region_error
         if keograms and self.keograms is None:
             self.keograms = Keograms(
-                self.engine, self.publisher, self.config.region, asyncio.get_running_loop()
+                self.engine, self.publisher, self.config.region, asyncio.get_running_loop(),
+                frame_size=(self.config.expected.width, self.config.expected.height),
             )
         mark = time.monotonic()
         rows = await schedule.active(self.engine, camera, now)
@@ -450,6 +451,8 @@ class Worker:
                 # they are not late.
                 resumed = row.id not in self.renderers
                 mark = time.monotonic()
+                if resumed and self.keograms is not None:
+                    await self.keograms.prepare(row)
                 renderer = self.renderer(row)
                 mark = self._phase("renderer", mark)
                 if not renderer.complete and not self.render_allowed():

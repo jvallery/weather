@@ -5,6 +5,7 @@ byte identity, assembly from stored bins alone, failure isolation and region val
 The renderer-driven checks decode tiny synthetic JPEGs with FFmpeg, so like the renderer's
 own tests they run in CI (or locally with WEATHER_FFMPEG); the rest are pure."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -13,6 +14,8 @@ from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import numpy as np
 import pytest
@@ -35,10 +38,11 @@ from weather.pipeline.keogram import (
     micros,
     sidecar,
 )
-from weather.pipeline.keogram_publish import embargo
+from weather.pipeline.keogram_publish import Keograms, embargo
 from weather.pipeline.light import to_srgb
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.render import SegmentJob, SegmentRenderer
+from weather.pipeline.schedule import SegmentRow
 from weather.publish.model import ProductFile
 
 W, H = 32, 16
@@ -352,6 +356,40 @@ def test_a_bin_split_across_blocks_keeps_its_best_capture_in_either_order() -> N
             stage.frame(segment, item, solid(10 + block))
             stage.commit(segment, 60 * block, 60 * (block + 1))
         assert store.bins[5].capture_id == "b"
+
+
+def test_region_read_retries_connectivity_and_refuses_invalid_pins() -> None:
+    async def check() -> None:
+        db = MagicMock()
+        execute = AsyncMock(side_effect=ConnectionResetError)
+        db.connect.return_value.__aenter__.return_value.execute = execute
+        row = SegmentRow(uuid4(), "processing", job())
+        keograms = Keograms(db, MagicMock(), REGION, asyncio.get_running_loop(), (W, H))
+        stage = keograms.stage
+        assert stage is not None
+        store = Store()
+        stage.sink = store
+        with pytest.raises(ConnectionResetError):
+            await keograms.prepare(row)
+        assert not stage.failed and not stage.regions and not store.calls
+        execute.side_effect = None
+        result = execute.return_value = MagicMock()
+        pin = result.one_or_none.return_value
+        pin.region_version = REGION.version
+        for record in (
+            None, {}, {**REGION.record(), "version": "wrong"},
+            {**REGION.record(), "x": [0, W + 1]},
+            {**REGION.record(), "x": ["0", 4]},
+            {k: v for k, v in REGION.record().items() if k != "mask"},
+        ):
+            pin.region = record
+            await keograms.prepare(row)
+            stage.frame(row.job, candidate(at(row.job, 3)), solid(5))
+            stage.commit(row.job, 0, 60)
+            assert stage.failed[row.job.key] == "region_changed" and not store.bins
+            stage.forget(row.job)
+
+    asyncio.run(check())
 
 
 def test_only_transient_store_errors_defer_the_block() -> None:
