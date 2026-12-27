@@ -63,13 +63,47 @@ def test_initialized_exposition_for_only_the_consumers_registered_kinds(
         assert {sample.labels["kind"] for sample in samples} == registry.kinds()
         assert samples and all(sample.value == 0 for sample in samples)
         assert all(set(sample.labels) == {"kind", "reason"} for sample in samples)
-        assert all(sample.labels["reason"] == "handler" for sample in samples)
+        assert {sample.labels["reason"] for sample in samples} == {"handler", "attempts_exhausted"}
         exposition = generate_latest(metrics).decode()
         for kind in registry.kinds():
             assert (
                 f'weather_jobs_terminal_failures_total{{kind="{kind}",reason="handler"}} 0.0'
                 in exposition
             )
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("commit_error", [False, True])
+def test_exhausted_claim_metrics_follow_commit_and_bound_kind(
+    monkeypatch: pytest.MonkeyPatch, metrics: CollectorRegistry, commit_error: bool
+) -> None:
+    def count() -> float:
+        return metrics.get_sample_value(
+            "weather_jobs_terminal_failures_total",
+            {"kind": "test.registered", "reason": "attempts_exhausted"},
+        ) or 0
+
+    class Engine:
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[None]:
+            yield None
+            assert count() == 0
+            if commit_error:
+                raise RuntimeError("synthetic commit failure")
+
+    async def claim(*args: Any, **kwargs: Any) -> None:
+        kwargs["exhausted"].extend(["test.registered", "test.registered", "unknown"])
+
+    async def check() -> None:
+        monkeypatch.setattr(jobs, "claim", claim)
+        if commit_error:
+            with pytest.raises(RuntimeError):
+                await runner.claim_job(Engine(), {"test.registered"})  # type: ignore[arg-type]
+        else:
+            assert await runner.claim_job(Engine(), {"test.registered"}) is None  # type: ignore[arg-type]
+        assert count() == (0 if commit_error else 2)
+        assert "unknown" not in generate_latest(metrics).decode()
 
     asyncio.run(check())
 

@@ -257,19 +257,32 @@ MISSING_SQL = """SELECT d.id,d.text_hash FROM weather.search_document d
 WHERE d.kind='video' AND d.visibility='public' AND d.id > :after
   AND NOT EXISTS (SELECT 1 FROM weather.search_embedding e
                   WHERE e.document_id=d.id AND e.profile_id=:profile)
+  AND NOT EXISTS (SELECT 1 FROM weather.job j
+                  WHERE j.idempotency_key=
+                    :kind || ':' || d.id::text || ':' || :profile || ':' || :day)
 ORDER BY d.id LIMIT :limit"""
 
 
 async def enqueue_missing(
     connection: AsyncConnection, profile_id: str, now: datetime, *, limit: int = 500
 ) -> int:
-    """Queue current video documents without a vector for `profile_id` (profile change)."""
+    """Queue a bounded batch missing this profile's vector and today's UTC job.
+
+    Completed or failed jobs count too: retry on the next UTC day. Excluding existing
+    keys before LIMIT lets subsequent ticks reach the remainder even during a Cortex outage.
+    """
     after, queued = UUID(int=0), 0
     while queued < limit:
         page = (
             await connection.execute(
                 text(MISSING_SQL),
-                {"after": after, "profile": profile_id, "limit": min(100, limit - queued)},
+                {
+                    "after": after,
+                    "profile": profile_id,
+                    "limit": min(100, limit - queued),
+                    "kind": EMBED_KIND,
+                    "day": now.astimezone(UTC).date().isoformat(),
+                },
             )
         ).all()
         if not page:
@@ -346,4 +359,3 @@ def embed_handler(embedder: Embedder, slot: Slot | None = None) -> Handler:
 def register(registry: Registry, embedder: Embedder, *, slot: Slot | None = None) -> None:
     """Wired by the worker that holds Cortex egress (#23); the scheduler leaves jobs queued."""
     registry.register(EMBED_KIND, embed_handler(embedder, slot))
-

@@ -31,7 +31,10 @@ full text and typed whole-video measurements (#25). Code: `app/weather/api/searc
   `(document_id, profile_id)`; a foreign key binds it to the document's `text_hash`, and a
   CHECK requires unit norm. The handler is registered by the worker that holds Cortex egress
   (`weather.search.documents.register`, wired with #23); until then the scheduler leaves these
-  jobs queued.
+  jobs queued. The intel minute tick recovers missing vectors in batches of at most 100 for
+  its configured `WEATHER_SEARCH_PROFILE`. It excludes that day's existing job keys before
+  limiting the batch, so queued or failed jobs cannot starve later documents. A failed job
+  is eligible for a new recovery job the next UTC day.
 - **Profiles.** `weather.embedding_profile` lists profiles; `embed-main-2560-v1` is seeded
   (2,560 dimensions, query prefix `Instruct: Given a web search query, retrieve relevant
   passages that answer the query\nQuery:`). The API ranks only `WEATHER_SEARCH_PROFILE`
@@ -95,9 +98,10 @@ serves `numeric` and `lexical` search.
 ## Profile change
 
 1. Seed the new profile row (a new revision), add it to `weather.search.cortex.PROFILES`.
-2. Run `enqueue_missing(connection, "<new-id>", now)` (500 per call) until no current video
-   document lacks a vector for the new profile; a worker configured with that profile embeds
-   them. Count the remainder as `weather_worker`:
+2. Configure the intel worker with the new profile; its minute tick queues missing vectors
+   in batches of 100. `enqueue_missing(connection, "<new-id>", now)` can also queue up to
+   500 per call; a zero return means no more documents lack both a vector and today's job,
+   not that embedding has finished. Count the remainder as `weather_worker`:
    `SELECT count(*) FROM weather.search_document d WHERE kind='video' AND visibility='public'
    AND NOT EXISTS (SELECT 1 FROM weather.search_embedding e WHERE e.document_id=d.id AND
    e.profile_id='<new-id>')`.

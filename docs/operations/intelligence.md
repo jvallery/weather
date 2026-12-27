@@ -23,16 +23,43 @@ States (`weather.analysis.state`, served as `analysis.state` on `/api/v1/timelap
 
 When late telemetry changes a recent revision's measurements (checked every 15 min for 3 days after the video ends), the head is marked `stale` and one `analysis.synthesize` job per video, base revision and local day re-renders the templates from the stored observations and the new packet (refresh `measurements`), keeping the model, prompt and schema hashes that produced the observations. It makes no Cortex call, so it never waits on Cortex or the breaker. A video gets at most 3 such refreshes.
 
+Periodic upkeep runs between jobs with independent deadlines: the minute tick has 30 s and
+the evidence pass has 60 s. Either failure backs off that step for 30 s while the other step
+and job claims continue. The tick also queues at most 100 missing embeddings for the configured
+search profile, skipping documents already queued that UTC day. Evidence checks visit at most
+12 films, oldest checked first, with a 15 s deadline per measurement read. An unavailable or
+timed-out measurement source records the failed check time
+only on the same publication and revision, then tries the next film; three consecutive source
+failures end the pass. This rotates failed intervals behind unchecked films without marking
+their evidence fresh or changing their public description.
+
 ## Budgets and privacy
 
 - **One Cortex call in flight** across every intel process: the session advisory lock `hashtextextended('weather.cortex', 23)`, which also covers `search.embed`. After a client timeout the lock is held 30 s more, because the server may still be working. Unless the unlock is confirmed, the slot's connection is invalidated rather than pooled (cancellation during the try-lock, grace or unlock, or a database error), which drops the session and its lock. A slot still busy after 10 min (`slot_busy`) or a database error taking it (`slot_unavailable`) defers the video; a failed release after a good reply keeps the reply.
 - **Breaker.** Once a run ends in `cortex_unavailable`, `cortex_busy` or `cortex_auth`, the intel process makes no further chat call until the next 02:00 America/Denver, and queued describes defer straight away. Restarting the pod resets it.
 - **Per window**: the first try, two transport retries (5 s, then 20 s, or a `Retry-After` up to 60 s) and one repair, so at most 4 calls. Auth (401/403) and media (400/413/415/422) errors stop at once. **Per queued describe**: 80 calls, metered in `weather.analysis.attempt_calls` so the job's scheduler retries share the budget; when it runs out the run publishes what its accepted windows support (`degraded`, `call_budget`). A stale job of an older publication cannot spend it. The nightly retry refills it only when it actually queues a job, and skips withdrawn videos and heads that still have a live describe job. Temperature 0.1, 120 s timeout, route `llm.primary.longctx` only. The config refuses any base URL other than `https://cortex.vallery.net/v1`.
+- **Queue claims** are capped at five per job in both scheduler and intel. A lost lease
+  consumes a claim, including interruption during a normal rollout or shutdown; long jobs can
+  therefore exhaust attempts without a handler error. A running job with a live lease is never
+  exhausted by the claim sweep. Once its lease expires, an exhausted job becomes terminal with
+  `last_error='attempts_exhausted'`; retry through the owning producer's normal recovery path
+  (nightly analysis or daily missing-embedding recovery), rather than resetting its fencing token.
+  Exhausted rows wait for their owning consumer if it is disabled, even past their deadline;
+  its next claim pass retires up to 100 and attributes the failure to that registered kind.
 - **Raw replies** go to `weather.ai_raw_response` with an outcome code. A CHECK caps `expires_at` at 24 h, and both the intel tick and the scheduler tick delete expired rows every minute, so they are purged even while intel is disabled. Only `weather_worker` can read the table; the API, sidecars and logs never carry a reply body. The provider's model name is recorded and published only when it is identifier-shaped (`[A-Za-z0-9][A-Za-z0-9._:/+-]`, at most 128 characters; a CHECK enforces it); anything else is replaced by the route name. Logs carry exception class names only.
 
 ## Metrics
 
 `/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules belong to monitoring-stack.
+
+`weather_intel_periodic_failures_total{step,reason}` counts failed upkeep passes (`step` is
+`tick` or `evidence`; `reason` is `error` or `timeout`). `weather_ai_evidence_failures_total`
+counts unavailable or timed-out measurement reads, with no per-film labels. If either increases, check
+database and aggregate-read health; successful job claims alone do not prove upkeep is healthy.
+
+Both consumers count `weather_jobs_terminal_failures_total{kind,reason="attempts_exhausted"}`
+only after the terminal transition commits, and only for their registered kinds. Its existing
+`kind` and `reason` labels are retained; a lost lease by itself is not a terminal failure.
 
 ## Model changes
 

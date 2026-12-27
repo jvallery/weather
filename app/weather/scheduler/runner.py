@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import time
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from prometheus_client import Counter, Gauge, start_http_server
@@ -51,6 +52,22 @@ def zero_terminal_failures(registry: Registry) -> None:
     """Expose a baseline for every source-registered kind before claiming work."""
     for kind in registry.kinds():
         TERMINAL_FAILED.labels(kind=kind, reason="handler")
+        TERMINAL_FAILED.labels(kind=kind, reason="attempts_exhausted")
+
+
+async def claim_job(
+    engine: AsyncEngine, kinds: Collection[str], *, expire: bool = False
+) -> jobs.Job | None:
+    """Count exhausted leases only after their failed transition commits."""
+    exhausted: list[str] = []
+    async with engine.begin() as connection:
+        if expire:
+            await jobs.expire(connection)
+        job = await jobs.claim(connection, kinds=kinds, exhausted=exhausted)
+    for kind in exhausted:
+        if kind in kinds:
+            TERMINAL_FAILED.labels(kind=kind, reason="attempts_exhausted").inc()
+    return job
 
 
 def beat() -> None:
@@ -103,7 +120,7 @@ async def _run_job(engine: AsyncEngine, registry: Registry, job: jobs.Job) -> No
         raise
     except Exception as error:
         FAILED.labels("handler").inc()
-        retry = job.attempt < 5
+        retry = job.attempt < jobs.MAX_ATTEMPTS
         delay = min(300, 5 * 2 ** min(job.attempt, 6))
         # Never log exceptions/SQL URLs, payloads, source IDs or private data. A retry is a
         # warning; the last attempt is an error (#147).
@@ -164,9 +181,7 @@ async def serve(engine: AsyncEngine, registry: Registry, stop: asyncio.Event) ->
                     OUTBOX_FAILED.inc()
                     LOG.error("Outbox dispatch failed (%s)", type(error).__name__)
                     next_outbox = time.monotonic() + 30
-            async with engine.begin() as connection:
-                await jobs.expire(connection)
-                job = await jobs.claim(connection, kinds=kinds)
+            job = await claim_job(engine, kinds, expire=True)
             ALIVE.set(1)
             if job is not None:
                 CLAIMED.inc()

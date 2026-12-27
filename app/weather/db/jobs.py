@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 RETENTION = timedelta(days=30)
 PRUNE_BATCH = 1000
+MAX_ATTEMPTS = 5
+EXHAUSTED_BATCH = 100
 
 
 class LeaseLost(RuntimeError):
@@ -143,29 +145,54 @@ async def append_outbox(
 
 
 async def expire(connection: AsyncConnection) -> int:
+    # Exhausted work is retired by its owning consumer's claim, including past its deadline,
+    # so the failed transition is attributed to that consumer's registered kind exactly once.
     result = await connection.execute(
         text("""
         UPDATE weather.job SET status='expired',lease_until=NULL,last_error='deadline'
         WHERE status IN ('queued','running') AND deadline<=clock_timestamp()
-    """)
+          AND attempt<:attempts
+    """),
+        {"attempts": MAX_ATTEMPTS},
     )
     return result.rowcount
 
 
 async def claim(
-    connection: AsyncConnection, *, kinds: Collection[str], lease_seconds: int = 60
+    connection: AsyncConnection, *, kinds: Collection[str], lease_seconds: int = 60,
+    exhausted: list[str] | None = None,
 ) -> Job | None:
-    """Claim the oldest due job of a registered kind; other kinds stay queued."""
+    """Retire exhausted work, then claim the oldest due job of a registered kind.
+
+    `exhausted` receives the kinds transitioned to failed in this transaction. Consumers
+    count them only after committing; on rollback the list must be discarded.
+    """
     if not 1 <= lease_seconds <= 300:
         raise ValueError("Invalid lease duration")
     if not kinds:
         return None
+    failed = await connection.execute(
+        text("""
+        WITH exhausted AS (
+          SELECT id FROM weather.job WHERE kind = ANY(:kinds) AND attempt>=:attempts AND
+            ((status='queued' AND not_before<=clock_timestamp()) OR
+             (status='running' AND lease_until<=clock_timestamp()))
+          ORDER BY not_before,created_at,id FOR UPDATE SKIP LOCKED LIMIT :batch
+        )
+        UPDATE weather.job j SET status='failed',lease_until=NULL,last_error='attempts_exhausted'
+        FROM exhausted WHERE j.id=exhausted.id RETURNING j.kind
+    """),
+        {"kinds": sorted(kinds), "attempts": MAX_ATTEMPTS, "batch": EXHAUSTED_BATCH},
+    )
+    if exhausted is not None:
+        exhausted.extend(str(kind) for kind in failed.scalars())
     row = (
         (
             await connection.execute(
                 text("""
         WITH candidate AS (
-          SELECT id FROM weather.job WHERE kind = ANY(:kinds) AND deadline>clock_timestamp() AND
+          SELECT id FROM weather.job WHERE kind = ANY(:kinds) AND attempt<:attempts
+            AND deadline>clock_timestamp() AND
             ((status='queued' AND not_before<=clock_timestamp()) OR
              (status='running' AND lease_until<=clock_timestamp()))
           ORDER BY not_before,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
@@ -175,7 +202,7 @@ async def claim(
         FROM candidate WHERE j.id=candidate.id
         RETURNING j.id,j.kind,j.payload,j.deadline,j.attempt
     """),
-                {"kinds": sorted(kinds), "seconds": lease_seconds},
+                {"kinds": sorted(kinds), "seconds": lease_seconds, "attempts": MAX_ATTEMPTS},
             )
         )
         .mappings()
