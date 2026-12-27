@@ -456,6 +456,90 @@ def test_concurrent_claims_never_share_work() -> None:
     asyncio.run(check())
 
 
+def test_five_expired_leases_fail_once_and_never_claim_a_sixth() -> None:
+    from weather.scheduler.runner import TERMINAL_FAILED, claim_job
+
+    async def check() -> None:
+        db = engine("weather_worker")
+        kind = "test.exhausted"
+        counter = TERMINAL_FAILED.labels(kind=kind, reason="attempts_exhausted")
+        before = counter._value.get()
+        try:
+            async with db.begin() as connection:
+                await queue(connection, kind, "exhausted")
+            for attempt in range(1, jobs.MAX_ATTEMPTS + 1):
+                job = await claim_job(db, {kind})
+                assert job is not None and job.attempt == attempt
+                # Even the fifth lease remains usable until it expires.
+                assert await claim_job(db, {kind}) is None
+                async with db.begin() as connection:
+                    assert await jobs.heartbeat(connection, job)
+                    await connection.execute(
+                        text("UPDATE weather.job SET lease_until=clock_timestamp()"
+                             "-interval '1 second' WHERE id=:id"),
+                        {"id": job.id},
+                    )
+            # Concurrent claimers must observe exactly one terminal transition.
+            results = await asyncio.gather(claim_job(db, {kind}), claim_job(db, {kind}))
+            assert results == [None, None]
+            assert await claim_job(db, {kind}) is None
+            assert counter._value.get() - before == 1
+            async with db.begin() as connection:
+                row = (
+                    await connection.execute(
+                        text("SELECT status,attempt,last_error,lease_until "
+                             "FROM weather.job WHERE id=:id"),
+                        {"id": job.id},
+                    )
+                ).one()
+                assert tuple(row) == ("failed", jobs.MAX_ATTEMPTS, "attempts_exhausted", None)
+                assert not await jobs.complete(connection, job)
+                assert not await jobs.heartbeat(connection, job)
+        finally:
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_exhausted_claim_is_bounded_and_skips_locked_rows() -> None:
+    async def check() -> None:
+        db = engine("weather_worker")
+        try:
+            async with db.begin() as connection:
+                for number in range(jobs.EXHAUSTED_BATCH + 2):
+                    await queue(connection, "test.exhausted", f"exhausted:{number}")
+                await connection.execute(text(
+                    "UPDATE weather.job SET attempt=:attempts WHERE kind='test.exhausted'"
+                ), {"attempts": jobs.MAX_ATTEMPTS})
+            async with db.begin() as locked:
+                await locked.execute(text(
+                    "SELECT id FROM weather.job WHERE kind='test.exhausted' "
+                    "ORDER BY not_before,created_at,id LIMIT 1 FOR UPDATE"
+                ))
+                exhausted: list[str] = []
+                async with db.begin() as connection:
+                    assert await jobs.claim(
+                        connection, kinds={"test.exhausted"}, exhausted=exhausted
+                    ) is None
+                assert len(exhausted) == jobs.EXHAUSTED_BATCH
+                exhausted.clear()
+                async with db.begin() as connection:
+                    assert await jobs.claim(
+                        connection, kinds={"test.exhausted"}, exhausted=exhausted
+                    ) is None
+                assert len(exhausted) == 1
+            exhausted.clear()
+            async with db.begin() as connection:
+                assert await jobs.claim(
+                    connection, kinds={"test.exhausted"}, exhausted=exhausted
+                ) is None
+            assert len(exhausted) == 1
+        finally:
+            await db.dispose()
+
+    asyncio.run(check())
+
+
 def test_runners_with_disjoint_kinds_and_unregistered_kinds_stay_queued() -> None:
     async def check() -> None:
         db = engine("weather_worker")
