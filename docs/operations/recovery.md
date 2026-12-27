@@ -391,10 +391,13 @@ the restored public station view and confirmed a read-only transaction.
 | Wrong hostname, resolving to the same copy Service | Refused with TLS hostname-verification code 62 |
 | Correct copy hostname with the original Cluster's CA | Refused with TLS chain-verification code 19 |
 | Positive read after both negatives | Passed |
-| Independent isolation check | A private-port canary admitted all ingress. A separate positive-control Job reached it before and after the checks; the reader and restored instance could not. Canary identity was unchanged. The reader had copy-only database egress and no production database-role label or API token. |
+| Unmodified release image | Repeated the full read/negative/read sequence with `weather-app@sha256:4e3f3801722d…`, without a source overlay; passed at 08:18:49Z. The image's connection-module hash matched the reviewed source. |
+| Independent isolation check | A private canary admitted every source on TCP 5432. A separate positive-control Job reached it before and after the checks; the reader and restored instance could not. Canary identity was unchanged. The reader had copy-only database egress and no production database-role label or API token. |
+| Cleanup | Matched the live copy UID, operation and disposable labels, absent writer/backup, claim ownership and Delete reclaim policy; removed only the disposable copy. Its Cluster, pod, claim, PV and storage volume were confirmed absent, as were the proof Jobs, canary and temporary policies. Production retained three healthy instances and active archiving. |
 
-The initial proof used the released-image dependencies with the new connection
-module projected from the reviewed source. Neither a superuser read nor
+The initial proof used the previous image's dependencies with the new connection
+module projected from the reviewed source; the release-image repeat above used
+the packaged module unchanged. Neither a superuser read nor
 `ssl=require` counted as the application proof. The production binding and original
 Cluster, Services and CA were unchanged. This is a connection rehearsal, **not a
 production cut-over** or a rehearsal of all writer roles.
