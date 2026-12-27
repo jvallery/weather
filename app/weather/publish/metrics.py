@@ -24,6 +24,11 @@ RECONCILED = Counter(
     "Reconciler actions: committed intents, restored sidecars, aborted multipart uploads",
     ["action"],
 )
+RECONCILE_ERRORS = Counter(
+    "weather_publish_reconcile_errors_total",
+    "Reconciler failures by fixed stage",
+    ["stage"],
+)
 OLDEST_PENDING = Gauge(
     "weather_publish_oldest_pending_seconds",
     "Age of the oldest uncommitted upload intent (a ready but unpublished product)",

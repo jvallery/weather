@@ -112,7 +112,7 @@ def main(argv: list[str]) -> None:
         from weather.scheduler.lifecycle import GcRefused, PurgeRefused
 
         try:
-            print(json.dumps(asyncio.run(_lifecycle(args)), sort_keys=True))
+            result = asyncio.run(_lifecycle(args))
         except GcRefused as error:
             parser.exit(3, f"GC refused: {error.reason}\n")
         except PurgeRefused as error:
@@ -123,10 +123,11 @@ def main(argv: list[str]) -> None:
             parser.exit(2, f"{error}\n")
         except ValueError:
             parser.exit(2, "Invalid lifecycle configuration\n")
+        _print_result(parser, result)
         return
     try:
         if args.command == "withdraw":
-            result: dict[str, object] = asyncio.run(_withdraw(args.target, args.reason, args.actor))
+            result = asyncio.run(_withdraw(args.target, args.reason, args.actor))
         else:
             result = dict(asyncio.run(_reconcile()))
     except catalog.NotFound:
@@ -137,4 +138,10 @@ def main(argv: list[str]) -> None:
         parser.exit(2, "Invalid reason or actor\n")
     except StoreError as error:
         parser.exit(2, f"{error}\n")
+    _print_result(parser, result)
+
+
+def _print_result(parser: argparse.ArgumentParser, result: dict[str, object]) -> None:
     print(json.dumps(result, sort_keys=True))
+    if result.get("errors"):
+        parser.exit(2, "Media maintenance completed with errors; see result counts\n")

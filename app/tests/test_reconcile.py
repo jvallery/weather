@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT
+"""Maintenance counts describe acknowledged results, including partial store outages."""
+
+import asyncio
+import hashlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx2
+import pytest
+from weather.publish import catalog, metrics
+from weather.publish.objects import ObjectStore, StoreError
+from weather.publish.reconcile import reconcile
+
+
+class Database:
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[Database]:
+        yield self
+
+    begin = connect
+
+
+def empty_catalog(monkeypatch: pytest.MonkeyPatch) -> Database:
+    monkeypatch.setattr(catalog, "pending_intents", AsyncMock(return_value=[]))
+    monkeypatch.setattr(catalog, "current_sidecars", AsyncMock(return_value=[]))
+    monkeypatch.setattr(catalog, "oldest_pending_seconds", AsyncMock(return_value=0))
+    return Database()
+
+
+@pytest.mark.parametrize("failure", [503, "timeout"])
+def test_abort_failures_continue_and_retry_without_counting_success(
+    monkeypatch: pytest.MonkeyPatch, failure: int | str,
+) -> None:
+    db = empty_catalog(monkeypatch)
+    pending = {"failed", "independent", "absent", "young"}
+    calls: list[str] = []
+    broken = True
+    old = (datetime.now(UTC) - timedelta(hours=7)).isoformat()
+    young = datetime.now(UTC).isoformat()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            body = "<R>" + "".join(
+                f"<Upload><Key>video/{key}.mp4</Key><UploadId>{key}</UploadId>"
+                f"<Initiated>{young if key == 'young' else old}</Initiated></Upload>"
+                for key in sorted(pending)
+            ) + "</R>"
+            return httpx2.Response(200, content=body.encode())
+        assert request.method == "DELETE" and "uploadId" in request.url.params
+        upload = request.url.params["uploadId"]
+        calls.append(upload)
+        if broken and upload == "failed":
+            if failure == "timeout":
+                raise httpx2.ReadTimeout("timeout", request=request)
+            return httpx2.Response(failure)
+        pending.discard(upload)
+        return httpx2.Response(404 if upload == "absent" else 204)
+
+    async def check() -> None:
+        nonlocal broken
+        store = ObjectStore(
+            endpoint="https://store.invalid", bucket="weather-media",
+            access_key="test", secret_key="test",
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+        )
+        success = metrics.RECONCILED.labels("multipart_aborted")._value.get()
+        errors = metrics.RECONCILE_ERRORS.labels("multipart_abort")._value.get()
+        try:
+            first = await reconcile(db, {store.bucket: store})  # type: ignore[arg-type]
+            assert first["multipart_aborted"] == 2 and first["errors"] == 1
+            assert metrics.RECONCILED.labels("multipart_aborted")._value.get() == success + 2
+            assert metrics.RECONCILE_ERRORS.labels("multipart_abort")._value.get() == errors + 1
+            assert calls == ["absent", "failed", "independent"]
+            assert pending == {"failed", "young"}
+            broken = False
+            second = await reconcile(db, {store.bucket: store})  # type: ignore[arg-type]
+            assert second["multipart_aborted"] == 1 and second["errors"] == 0
+            assert calls == ["absent", "failed", "independent", "failed"]
+            assert pending == {"young"}
+            assert metrics.RECONCILED.labels("multipart_aborted")._value.get() == success + 3
+        finally:
+            await store.aclose()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("sidecar_failure", ["hash", "store"])
+def test_isolated_reconcile_errors_are_measured_and_other_buckets_continue(
+    monkeypatch: pytest.MonkeyPatch, sidecar_failure: str,
+) -> None:
+    db = empty_catalog(monkeypatch)
+    staged = SimpleNamespace(product=SimpleNamespace(kind="video"))
+    monkeypatch.setattr(catalog, "pending_intents", AsyncMock(return_value=[staged]))
+    monkeypatch.setattr(catalog, "gate", AsyncMock(side_effect=StoreError("read")))
+    sha = "a" * 64 if sidecar_failure == "hash" else hashlib.sha256(b"{}").hexdigest()
+    sidecar = SimpleNamespace(id=1, sha256=sha, bytes=2, sidecar=b"{}")
+    monkeypatch.setattr(catalog, "current_sidecars", AsyncMock(side_effect=[[sidecar], []]))
+    media = SimpleNamespace(
+        list_multipart=AsyncMock(side_effect=StoreError("multipart list")),
+        head=AsyncMock(side_effect=StoreError("head")),
+    )
+    other = SimpleNamespace(list_multipart=AsyncMock(return_value=[]))
+    before = {s: metrics.RECONCILE_ERRORS.labels(s)._value.get()
+              for s in ("intent", "sidecar", "multipart_list")}
+
+    result = asyncio.run(reconcile(
+        db, {"weather-media": media, "weather-originals": other},  # type: ignore[arg-type]
+    ))
+    assert result == {
+        "committed": 0, "orphaned": 0, "sidecars_restored": 0, "multipart_aborted": 0, "errors": 3,
+    }
+    other.list_multipart.assert_awaited_once()
+    for stage, value in before.items():
+        assert metrics.RECONCILE_ERRORS.labels(stage)._value.get() == value + 1
+
+
+def test_reconcile_cancellation_is_not_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = empty_catalog(monkeypatch)
+    store: Any = SimpleNamespace(list_multipart=AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(reconcile(db, {"weather-media": store}))  # type: ignore[arg-type]

@@ -407,7 +407,7 @@ class ObjectStore:
             await asyncio.shield(self.abort_multipart(key, upload_id))
             return False
         except BaseException:
-            # Never leave an incomplete upload behind, even on cancellation.
+            # Best effort, even on cancellation; preserve the original failure.
             await asyncio.shield(self.abort_multipart(key, upload_id))
             raise
         return True
@@ -426,7 +426,13 @@ class ObjectStore:
         """
         await self._send("delete", "DELETE", key, ok={200, 204, 404})
 
-    async def abort_multipart(self, key: str, upload_id: str) -> None:
+    async def abort_multipart(self, key: str, upload_id: str) -> bool:
+        """True only for an acknowledged abort or already absent upload.
+
+        False leaves the outcome unknown, for reconciliation to retry by upload ID.
+        Unlike object DELETE, an abort cannot remove a completed or later upload's object.
+        Callers doing best-effort publisher cleanup may ignore the result.
+        """
         try:
             await self._send(
                 "multipart abort",
@@ -437,7 +443,8 @@ class ObjectStore:
             )
         except StoreError:
             # The reconciler aborts stale uploads that a failed abort leaves behind.
-            pass
+            return False
+        return True
 
     async def list_multipart(self) -> list[MultipartUpload]:
         uploads: list[MultipartUpload] = []
