@@ -33,7 +33,7 @@ from prometheus_client import Counter, Gauge
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from weather.publish.objects import ObjectInfo
+from weather.publish.objects import ObjectInfo, StoreError
 
 BUCKETS = ("weather-media", "weather-originals")
 SAFETY_DAYS = 7
@@ -58,6 +58,9 @@ GC_CANDIDATES = Gauge(
 )
 GC_DELETIONS = Counter(
     "weather_gc_deletions_total", "Objects GC deleted", ["bucket", "reason"]
+)
+GC_ERRORS = Counter(
+    "weather_gc_errors_total", "GC object deletes that failed and will be retried", ["bucket"]
 )
 GC_REFUSALS = Counter("weather_gc_refusals_total", "GC runs refused by the grace guard", ["reason"])
 EXPIRY_CANDIDATES = Gauge(
@@ -418,7 +421,7 @@ WHERE a.bucket = :bucket AND a.state = 'expired'
   AND (CAST(:only AS text) IS NULL OR a.object_key = CAST(:only AS text))
 ORDER BY a.object_key LIMIT :limit
 """
-# Phase two re-check, under the key lock, after the audit row exists.
+# Re-check references under the publisher's key lock.
 STILL_UNREFERENCED = f"""
 SELECT NOT EXISTS (
     SELECT 1 FROM weather.upload_intent r, jsonb_array_elements(r.manifest->'objects') o
@@ -449,12 +452,13 @@ async def gc(
     """Refuses before reading anything if the grace guard fails. Each deletion is fenced by the
     object key lock the publisher also takes when it registers an intent and when it commits:
 
-    1. under the lock, re-check the candidate and commit its `gc_deleted` audit row;
-    2. under the lock again, delete only if no pending intent and no live row references the
-       key, then release. An intent registered meanwhile makes step 2 keep the bytes (the
-       audit row then records a decision whose bytes remain: the safe failure), and one
-       registered after step 2 sees the key gone and re-uploads. A kept key gets a `gc_kept`
-       row that supersedes its `gc_deleted` row (the latest GC event decides)."""
+    Under one lock and transaction, re-check eligibility, delete, then commit `gc_deleted`.
+    A failed delete rolls back and leaves the key eligible for the next run; other keys
+    continue. A crash after deletion but before commit also leaves it eligible: deleting
+    an absent object is harmless, and the retry commits one true audit row. Thus a crash
+    cannot permanently lose the record or leave a false success that suppresses retries.
+    A key referenced again after the initial scan gets `gc_kept`. An intent registered
+    after deletion sees the key gone and re-uploads under the publisher's usual fence."""
     check_grace(settings)
     if store.bucket not in BUCKETS:
         raise ValueError("Unknown bucket")
@@ -473,6 +477,7 @@ async def gc(
     counts = {"orphan_candidates": len(orphans), "tombstone_candidates": len(tombstones)}
     counts["deleted"] = 0
     counts["kept_after_audit"] = 0
+    counts["errors"] = 0
     if dry_run or not settings.gc_enabled:
         return counts
     for reason, rows in (("orphan", orphans), ("tombstone", tombstones)):
@@ -480,41 +485,43 @@ async def gc(
         query = GC_TOMBSTONES if tombstone else GC_ORPHANS
         for row in rows:
             key = str(row.object_key)
-            async with engine.begin() as connection:
-                await lock_object(connection, key)
-                if not (await connection.execute(text(query), {**params, "only": key})).all():
-                    continue
-                await _event(
-                    connection,
-                    "gc_deleted",
-                    store.bucket,
-                    key,
-                    row.id if tombstone else None,
-                    reason,
-                    "gc",
-                )
-            async with engine.begin() as connection:
-                await lock_object(connection, key)
-                free = (
-                    await connection.execute(
-                        text(STILL_UNREFERENCED), {"key": key, "tombstone": tombstone}
-                    )
-                ).scalar_one()
-                if not free:
-                    # Supersedes the gc_deleted row: the bytes stayed, and the key may be
-                    # collected again once nothing references it.
+            try:
+                async with engine.begin() as connection:
+                    await lock_object(connection, key)
+                    free = (
+                        await connection.execute(
+                            text(STILL_UNREFERENCED), {"key": key, "tombstone": tombstone}
+                        )
+                    ).scalar_one()
+                    if not free:
+                        await _event(
+                            connection,
+                            "gc_kept",
+                            store.bucket,
+                            key,
+                            row.id if tombstone else None,
+                            "referenced",
+                            "gc",
+                        )
+                        # Retain the existing CLI count name for consumers.
+                        counts["kept_after_audit"] += 1
+                        continue
+                    if not (await connection.execute(text(query), {**params, "only": key})).all():
+                        continue
+                    await store.delete(key)
                     await _event(
                         connection,
-                        "gc_kept",
+                        "gc_deleted",
                         store.bucket,
                         key,
                         row.id if tombstone else None,
-                        "referenced",
+                        reason,
                         "gc",
                     )
-                    counts["kept_after_audit"] += 1
-                    continue
-                await store.delete(key)
+            except StoreError:
+                counts["errors"] += 1
+                GC_ERRORS.labels(store.bucket).inc()
+                continue
             counts["deleted"] += 1
             GC_DELETIONS.labels(store.bucket, reason).inc()
     return counts

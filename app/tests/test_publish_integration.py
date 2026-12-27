@@ -495,6 +495,90 @@ def test_content_addresses_reject_wrong_bytes_and_never_overwrite(tmp_path: Path
     asyncio.run(check())
 
 
+def test_reconcile_defaults_recover_valid_intents_before_the_caller_deadline(
+    tmp_path: Path,
+) -> None:
+    async def check() -> None:
+        db, admin, buckets = engine("weather_worker"), engine(), stores()
+        publisher = Publisher(db, buckets)
+        try:
+            intents = []
+            # Model the shortest publication deadline (poster: 20 minutes), with one
+            # recoverable upload, one expired upload and one publisher still staging.
+            for day, age in enumerate((15, 30, 5), start=1):
+                created = datetime.now(UTC) - timedelta(minutes=age)
+                staged = await publisher.stage(
+                    video(media(tmp_path), day=date(2026, 9, day)),
+                    expected_revision=0, deadline=created + timedelta(minutes=20),
+                )
+                async with admin.begin() as connection:
+                    await connection.execute(
+                        text("UPDATE weather.upload_intent SET created_at=:created WHERE id=:id"),
+                        {"created": created, "id": staged.intent_id},
+                    )
+                intents.append(staged)
+            result = await reconcile(db, buckets)
+            assert result["committed"] == 1 and result["orphaned"] == 1
+            async with db.connect() as connection:
+                states = {
+                    r.id: (r.state, r.reason)
+                    for r in await connection.execute(
+                        text("SELECT id,state,reason FROM weather.upload_intent")
+                    )
+                }
+            assert [states[i.intent_id] for i in intents] == [
+                ("committed", None), ("orphan", "deadline"), ("pending", None)
+            ]
+            # The young publisher can finish normally, without being resolved by reconcile.
+            assert not (await publisher.commit(intents[2])).duplicate
+            assert (await reconcile(db, buckets))["committed"] == 0
+        finally:
+            for each in buckets.values():
+                await each.aclose()
+            await admin.dispose()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_reconcile_aborts_only_abandoned_multipart_uploads(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check() -> None:
+        db, buckets = engine("weather_worker"), stores()
+        media_store = buckets["weather-media"]
+        real_list = media_store.list_multipart
+        keys = [f"video/{secrets.token_hex(32)}.mp4" for _ in range(2)]
+        try:
+            for key in keys:
+                await media_store._send(
+                    "multipart start", "POST", key, ok={200}, query=[("uploads", "")]
+                )
+            found = {u.key: u for u in await real_list()}
+            assert set(keys) <= found.keys()
+
+            async def aged_uploads() -> Any:
+                # Garage supplies the real listing/IDs; only its clock is aged for the test.
+                return [
+                    dataclasses.replace(u, initiated=datetime.now(UTC) - timedelta(hours=7))
+                    if u.key == keys[0] else u
+                    for u in await real_list()
+                ]
+
+            monkeypatch.setattr(media_store, "list_multipart", aged_uploads)
+            assert (await reconcile(db, buckets))["multipart_aborted"] == 1
+            remaining = {u.key for u in await real_list()}
+            assert keys[0] not in remaining and keys[1] in remaining
+            assert (await reconcile(db, buckets))["multipart_aborted"] == 0
+        finally:
+            for upload in await real_list():
+                if upload.key in keys:
+                    await media_store.abort_multipart(upload.key, upload.upload_id)
+            for each in buckets.values():
+                await each.aclose()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
 def keogram_product(directory: Path, day: date, **changes: Any) -> Product:
     values: dict[str, Any] = {
         "camera_id": "skycam_east",
