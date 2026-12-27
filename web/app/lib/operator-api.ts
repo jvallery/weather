@@ -133,7 +133,16 @@ export function reloadDraft(original: Subject, draft: Draft, latest: Subject): D
   if (draft.posterFrame !== base.posterFrame) next.posterFrame = draft.posterFrame;
   if (draft.label !== base.label) next.label = draft.label;
   if (draft.visibility !== base.visibility) next.visibility = draft.visibility;
-  if (tagKey(draft.tags) !== tagKey(base.tags)) next.tags = draft.tags;
+  // The API replaces the whole tag set. Replay changes by name so an unrelated
+  // addition or visibility change survives even when both editors changed tags.
+  const tags = new Map(next.tags.map(item => [item.tag, item]));
+  for (const { tag } of base.tags) {
+    if (!draft.tags.some(item => item.tag === tag)) tags.delete(tag);
+  }
+  for (const item of draft.tags) {
+    if (base.tags.find(old => old.tag === item.tag)?.visibility !== item.visibility) tags.set(item.tag, item);
+  }
+  next.tags = [...tags.values()];
   return next;
 }
 

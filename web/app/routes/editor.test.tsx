@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import EditorRoute, { Editor } from "./editor";
-import { buildPatch, draftFrom, posterCandidates, type Subject } from "../lib/operator-api";
+import { buildPatch, draftFrom, reloadDraft, posterCandidates, type Subject } from "../lib/operator-api";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const VIDEO = "11111111-2222-4333-8444-555555555555";
@@ -172,3 +172,14 @@ test("the poster picker selects a candidate, previews it and saves only the fram
   expect(await screen.findByText(/frame 1650 .* is being published/)).toBeTruthy();
 });
 
+
+test("reloading keeps other editors' tag changes alongside local additions and removals", () => {
+  const draft = draftFrom(subject);
+  draft.tags = [draft.tags[0], { tag: "fog", visibility: "public" }];
+  const latest: Subject = { ...subject, tags: [
+    { tag: "snow", visibility: "private" }, subject.tags[1], { tag: "rain", visibility: "public" },
+  ] };
+  expect(reloadDraft(subject, draft, latest).tags).toEqual([
+    latest.tags[0], latest.tags[2], draft.tags[1],
+  ]);
+});
