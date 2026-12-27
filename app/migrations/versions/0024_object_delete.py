@@ -21,8 +21,10 @@ def upgrade() -> None:
                 CHECK (action IN ('gc_deleted','purged')),
             asset_id uuid CONSTRAINT fk_object_delete_asset_id_media_asset
                 REFERENCES weather.media_asset(id) ON DELETE RESTRICT,
-            reason varchar(64) NOT NULL CONSTRAINT ck_object_delete_reason CHECK (length(reason) > 0),
-            actor varchar(64) NOT NULL CONSTRAINT ck_object_delete_actor CHECK (length(actor) > 0),
+            reason varchar(64) NOT NULL CONSTRAINT ck_object_delete_reason
+                CHECK (length(reason) > 0),
+            actor varchar(64) NOT NULL CONSTRAINT ck_object_delete_actor
+                CHECK (length(actor) > 0),
             started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             completed_at timestamptz CONSTRAINT ck_object_delete_completed_at
                 CHECK (completed_at >= started_at)
