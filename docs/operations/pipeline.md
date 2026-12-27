@@ -295,9 +295,20 @@ and `mask` (`none` only). The schema rejects an empty, reversed or out-of-frame 
 missing camera, or regions chosen for another geometry. A refused file never stops the camera:
 the pipeline logs it, counts `weather_pipeline_keogram_region_errors_total{camera}`, runs
 without keograms, and each finished segment's keogram fails with reason `region_config`.
-The shipped values are fixtures; #49 replaces them from the camera corpus by the procedure in
-[media operations](media.md#keogram-regions). A changed region needs a new `version`; a
-segment whose bins began under another version reports `failed`/`region_changed`.
+The configured regions use version `calibrated-20261227-1`, checked against native-geometry
+daytime and overnight frames by the procedure in [media operations](media.md#keogram-regions).
+Both sky cameras use `x: [1984, 2112]`, `y: [0, 1088]`; `frontyard_1` uses
+`x: [1408, 1536]`, `y: [0, 1856]`. All are vertical with `mask: none`.
+
+A changed region needs a new `version`, including a version-only rename. The first block
+records the complete region on the segment's keogram row, even when it contributes no bins.
+A later block using another version reports `failed`/`region_changed`; final assembly uses
+the recorded region. Before releasing a region change, inspect pending and revivable
+`deadline_missed` rows, including rows with zero bins. An unfinished segment with a recorded
+old version must finish extracting under that region: the current worker uses one configured
+region for every segment, so a config-only rollout cannot preserve those segments. Resolve
+that transition before deploying; a snapshot of zero pending bins alone is insufficient.
+Published keograms retain their recorded regions and are not rebuilt by a configuration change.
 
 ## Staging layout and cleanup preconditions (#19)
 
