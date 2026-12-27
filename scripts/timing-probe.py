@@ -21,6 +21,9 @@ def counters():
 
 
 os.chdir("web")
+files = [Path("app/components/linked-playback.test.tsx"), Path("app/routes/history-offers.test.tsx")]
+fixed = {path: path.read_bytes() for path in files}
+baseline = {path: subprocess.check_output(["git", "show", f"cca2dfc389116a31a90135aa6712a021bc0d6da1:web/{path}"]) for path in files}
 cpu = min(os.sched_getaffinity(0))
 os.sched_setaffinity(0, {cpu})
 records = []
@@ -42,9 +45,11 @@ try:
             for _ in range(3):
                 children.append(subprocess.Popen(["python3", "-c", "while True: pass"]))
         for round_number in range(5):
-            for variant in (("small", "default") if round_number % 2 == 0 else ("default", "small")):
+            for variant in (("baseline", "fixed") if round_number % 2 == 0 else ("fixed", "baseline")):
+                for path, data in (baseline if variant == "baseline" else fixed).items():
+                    path.write_bytes(data)
                 env = os.environ.copy()
-                env["NODE_OPTIONS"] = "--max-semi-space-size=1" if variant == "small" else ""
+                env["NODE_OPTIONS"] = "--max-semi-space-size=1"
                 with tempfile.TemporaryDirectory() as tmp:
                     report = Path(tmp) / "results.json"
                     before = counters()
@@ -61,12 +66,15 @@ try:
                     for suite in json.loads(report.read_text())["testResults"]:
                         for test in suite["assertionResults"]:
                             record = {"loaded": loaded, "variant": variant, "name": test["fullName"],
-                                      "status": test["status"], "ms": test["duration"]}
+                                      "status": test["status"], "ms": test["duration"],
+                                      "timeout": any("timed out" in message for message in test.get("failureMessages", []))}
                             records.append(record)
                             print(json.dumps(record), flush=True)
         stop()
 finally:
     stop()
+    for path, data in fixed.items():
+        path.write_bytes(data)
 for loaded, variant, name in sorted({(r["loaded"], r["variant"], r["name"]) for r in records}):
     rows = [r for r in records if (r["loaded"], r["variant"], r["name"]) == (loaded, variant, name)]
     print(json.dumps({"loaded": loaded, "variant": variant, "name": name,
