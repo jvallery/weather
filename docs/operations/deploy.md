@@ -65,9 +65,11 @@ Probe the public root and `/api/healthz`, including HSTS. Public `/metrics` must
 the monitoring namespace, API and web port 9000 return Prometheus text and the API Service on port
 80 serves `/readyz` (container port 8000). The web Service also exposes HTTP port 80, targeting
 container port 3000, matching its forward-auth provider's internal address. Check that Pod Security
-admission rejects a root pod, that all Weather pods are tokenless, and that the label-restricted
-network paths deny an unrelated pod access to the API and deny API internet egress. Use disposable,
-bounded probe pods and remove them afterwards.
+admission rejects a root pod and that application pods are tokenless. The CNPG instances
+and database restore-drill runner mount Kubernetes API tokens for their declared duties;
+the media drill is tokenless. Check that the label-restricted network paths deny an
+unrelated pod access to the API and deny API internet egress. Run probes as disposable,
+bounded Jobs and remove them afterwards.
 
 Cloudflare browser-integrity checking rejects the default Python client signature with error 1010,
 while curl and the Blackbox Exporter pass. Compare those paths when diagnosing an edge denial. In an
@@ -102,11 +104,15 @@ a change whose steady pods, one run of each Job and CronJob and the largest roll
 quota. The namespace sets no CPU limit in its quota or defaults: a limit throttles the pipelines
 while the node has idle cores (#434). CPU requests set each pod's share under contention.
 
-Reserve 60 GiB for the three production database volumes, 1 GiB for the
-receiver spool, 20 GiB for the drill database and up to 50 GiB for drill Garage, plus the static NFS
-staging PVC's 300 GiB request: 431 GiB total, leaving 69 GiB. Static NFS claims still count against
-the namespace PVC-request quota; physical NFS usage has its own storage quota. Run one restore drill
-at a time and keep production and shared volumes throughout cleanup.
+The three production database volumes request 60 GiB, the receiver spool 1 GiB,
+and the static NFS staging claim 300 GiB: 361 GiB of PVC requests. The database
+drill adds one 20 GiB claim, for 381 GiB against the 500 GiB quota, leaving 119 GiB.
+The media drill uses pod-local `emptyDir` volumes, not a Garage PVC: its disk-backed
+volume limits total 37 GiB (20 database, 12 Garage, 4 work and 1 temporary), plus
+16 MiB of memory-backed keys. These limits are not node-disk reservations; check
+node ephemeral-storage headroom separately. Static NFS claims still count against
+the namespace PVC-request quota; physical NFS usage has its own storage quota.
+Run one restore drill at a time and keep production and shared volumes throughout cleanup.
 
 ## Rollback and recovery
 

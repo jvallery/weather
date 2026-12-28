@@ -488,7 +488,10 @@ The run id is the Job's name. One run now, which waits and prints the receipt:
 python3 scripts/media_restore_drill.py run <id>   # Job weather-media-restore-drill-<id>
 ```
 
-A drill reserves about 36 GiB of ephemeral storage and takes about 15 minutes.
+A drill's disk-backed `emptyDir` size limits total 37 GiB; these do not reserve
+node ephemeral storage. Check actual free space before running it (see
+[capacity envelope](deploy.md#capacity-envelope)). Historical runs below took
+about 15 minutes; recovery and copy time depend on the selected data and source.
 
 **RTO** (`rto_seconds`) runs from the driver's start (catalog copy ready) to the
 first rendered day page; `rto_with_catalog_seconds` counts from the start of the
@@ -499,6 +502,14 @@ candidates are the newest 40 rows of the restored catalog plus each bucket's new
 of every hour for 21 days. A positive control (HEAD on a key just copied) must succeed.
 
 ## Recorded drills
+
+These are historical results for the named revisions and data windows, not a
+claim about the most recent run. Read the current schedule's success timestamp
+and the receipt of the run being evaluated:
+
+```sh
+kubectl -n weather get cronjob weather-media-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
+```
 
 ### 2026-11-28 (run `weather-media-restore-drill-proof-1`), PASS
 
