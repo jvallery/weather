@@ -235,7 +235,7 @@ async def history_counts(
     dsn: dict[str, object], cutoff: dt.datetime, *, standby: bool
 ) -> dict[str, int]:
     """Read immutable-history counts in one read-only snapshot; refuse a primary source."""
-    import asyncpg  # type: ignore[import-untyped]
+    import asyncpg
 
     conn = await asyncpg.connect(**dsn, timeout=30, command_timeout=120)
     try:
