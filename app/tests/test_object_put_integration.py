@@ -6,6 +6,7 @@ that run must recreate the deleted object, which reproduces the race.
 """
 
 import asyncio
+import secrets
 from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -46,7 +47,10 @@ ENABLED = LifecycleSettings(
 
 
 class LateServer(httpx2.AsyncBaseTransport):
-    """Accepts one creating request, loses its client, and finishes it when told to."""
+    """Accepts one creating request, loses its client, and finishes it when told to.
+
+    An abort of that upload is lost with the client, so a multipart completion can finish too.
+    """
 
     def __init__(self, loss: str) -> None:
         self.loss = loss
@@ -62,6 +66,8 @@ class LateServer(httpx2.AsyncBaseTransport):
             )
             if self.loss == "cancelled":
                 raise asyncio.CancelledError
+            raise httpx2.ReadTimeout("client gave up", request=request)
+        if request.method == "DELETE" and "uploadId" in request.url.params:
             raise httpx2.ReadTimeout("client gave up", request=request)
         return await self.real.handle_async_request(request)
 
@@ -155,7 +161,8 @@ def test_late_sidecar_repair_never_follows_a_deletion(
         client = store(MEDIA_BUCKET, httpx2.AsyncClient(transport=late))
         try:
             published = await Publisher(db, buckets).publish(
-                video(media(tmp_path), day=date(2020, 1, 1)),
+                # Garage is not emptied between tests: these bytes must be this test's own.
+                video(media(tmp_path), day=date(2020, 1, 1), sidecar={"t": secrets.token_hex(8)}),
                 expected_revision=0, deadline=DEADLINE,
             )
             sidecar = published.assets["sidecar"]
@@ -255,14 +262,7 @@ def test_late_publisher_put_never_follows_gc_of_its_orphan(
             async def delete() -> None:
                 assert (await gc(db, garage, ENABLED))["errors"] == 0
 
-            if role == "native":
-                # The aborted multipart upload can no longer complete, but this client cannot
-                # know which of the two requests the store handled first.
-                await delete()
-                deleted = bool(await rows_of_delete(key))
-                assert not deleted, "late PUT recreated a deleted object"
-            else:
-                await late_put_after(key, late, garage, delete)
+            await late_put_after(key, late, garage, delete)
             await settle(db, key)
             assert (await gc(db, garage, ENABLED))["deleted"] == 1
             assert await garage.head(key) is None
@@ -285,7 +285,8 @@ def test_a_deletion_decision_waits_for_a_put_reservation(
         purging: asyncio.Task[dict[str, str]] | None = None
         try:
             published = await Publisher(db, buckets).publish(
-                video(media(tmp_path)), expected_revision=0, deadline=DEADLINE
+                video(media(tmp_path), sidecar={"t": secrets.token_hex(8)}),
+                expected_revision=0, deadline=DEADLINE,
             )
             sidecar = published.assets["sidecar"]
             async with db.begin() as connection:

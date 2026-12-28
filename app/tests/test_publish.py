@@ -271,6 +271,27 @@ def test_only_a_terminal_answer_settles_a_put(
     asyncio.run(check())
 
 
+def test_an_answer_whose_settlement_fails_stays_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = attempts(monkeypatch)
+
+    async def lost(*args: object) -> None:
+        raise ConnectionError("database lost")
+
+    monkeypatch.setattr(catalog, "finish_put", lost)
+
+    async def check() -> None:
+        engine: Any = Database()
+        item = StagedObject("sidecar", "sidecar", "a" * 64, 2, "json", None, None)
+        before = metrics.PUTS_UNCERTAIN.labels("sidecar")._value.get()
+        with pytest.raises(ConnectionError):
+            async with put_fence(engine, item)():
+                pass
+        assert made == {0: None}
+        assert metrics.PUTS_UNCERTAIN.labels("sidecar")._value.get() == before + 1
+
+    asyncio.run(check())
+
+
 def test_a_completion_that_answers_with_an_error_document_stays_uncertain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

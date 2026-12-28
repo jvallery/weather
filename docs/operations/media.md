@@ -1251,7 +1251,8 @@ writer of a catalogued key must pass `publisher.put_fence` to `ObjectStore.put`.
 
 `weather_object_put_unresolved{bucket}` is refreshed from the database by every GC pass, the
 scheduled dry runs included. It counts uploads in flight too, so only a value that stays
-above zero for 30 minutes means a stranded attempt.
+above zero for 30 minutes means a stranded attempt. It stays there until somebody settles the
+attempt, so watch for a further rise as well.
 `weather_publish_put_uncertain_total{class}` counts them in the process that lost the answer.
 Inspect them without touching media:
 
@@ -1262,8 +1263,18 @@ FROM weather.object_put WHERE completed_at IS NULL ORDER BY started_at;
 
 To settle an attempt, prove that its request can no longer finish. All of these must hold:
 
-1. The process that sent it has exited. A pod started after `started_at` proves this for a
-   pipeline; also account for one-off CLI runs.
+1. Every process that could have sent it has exited. The row does not name the sender. This
+   query finds the camera of a publisher's upload; a repair has no intent, so then prove it
+   for every process that ran full reconciliation, one-off CLI runs included.
+
+   ```sql
+   SELECT DISTINCT i.product,i.camera_id,i.created_at FROM weather.upload_intent i,
+     jsonb_array_elements(i.manifest->'objects') o
+   WHERE o->>'sha256' = '<sha256 in object_key>' ORDER BY i.created_at;
+   ```
+
+   The old container must be confirmed stopped. A newer pod is not enough when the old one was
+   force-deleted or its node was unreachable.
 2. Every proxy and object-store process that could still hold the request has restarted, or
    was drained of it, after `started_at` and after the sender exited.
 
@@ -1280,7 +1291,7 @@ Rows are never deleted. If the proof is missing, leave the attempt: it only keep
 Uploads sent by images older than this migration have no attempt. Before deletion is first
 enabled, and again after a rollback to such an image or a database restore to an earlier point,
 meet both conditions above for every sender of that period. Rollback reverts the image pin while
-deletion is disabled; the table stays.
+deletion is disabled; the table stays. Older images ignore it, so run no purge from one.
 
 ### Hard purge
 

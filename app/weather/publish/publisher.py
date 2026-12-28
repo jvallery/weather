@@ -112,17 +112,26 @@ def put_fence(engine: AsyncEngine, item: StagedObject, guard: Guard | None = Non
             attempt = await catalog.start_put(connection, item.bucket, item.key)
             if guard is not None:
                 await guard(connection)
-        try:
-            yield
-        except BaseException as error:
-            if not (isinstance(error, StoreError) and error.settled):
-                metrics.PUTS_UNCERTAIN.labels(item.asset_class).inc()
-                raise
+
+        async def settle(outcome: str) -> None:
+            nonlocal settled
             async with engine.begin() as connection:
-                await catalog.finish_put(connection, attempt, "refused")
-            raise
-        async with engine.begin() as connection:
-            await catalog.finish_put(connection, attempt, "acknowledged")
+                await catalog.finish_put(connection, attempt, outcome)
+            settled = True
+
+        settled = False
+        try:
+            try:
+                yield
+            except StoreError as error:
+                if error.settled:
+                    await settle("refused")
+                raise
+            await settle("acknowledged")
+        finally:
+            # Also when the answer arrived but the settlement did not commit.
+            if not settled:
+                metrics.PUTS_UNCERTAIN.labels(item.asset_class).inc()
 
     return fence
 
