@@ -27,6 +27,7 @@ that should be impossible, so any increment pages. A refusal is never a breach.
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import Counter as Counts
@@ -45,6 +46,8 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram
+
+from weather.logs import event
 
 CHUNK = 64 * 1024
 STREAMS = 48
@@ -66,6 +69,12 @@ SPAN = re.compile(r"[ \t]*([0-9]{0,32})-([0-9]{0,32})[ \t]*")
 # `public_not_before` (#49).
 EMBARGO_FLOOR = timedelta(seconds=600)
 EMBARGO_PRODUCTS = ("preview", "still", "keogram", "video", "poster")
+LOG = logging.getLogger("weather.media")
+FAILURE_LOG_INTERVAL = 30.0
+FAILURE_REASONS = frozenset({
+    "catalog", "connect", "open", "timeout", "status", "headers", "integrity", "stream",
+    "disabled", "other",
+})
 
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -75,9 +84,10 @@ Send = Callable[[Message], Awaitable[None]]
 class Unavailable(Exception):
     """The catalog or the byte store cannot answer now (503); `source` labels metrics."""
 
-    def __init__(self, source: str) -> None:
+    def __init__(self, source: str, *, reason: str = "other") -> None:
         super().__init__(f"Media {source} unavailable")
         self.source = source
+        self.reason = reason if reason in FAILURE_REASONS else "other"
 
 
 class RangeError(Exception):
@@ -297,6 +307,19 @@ class MediaOrigin:
         self._active = 0
         # Open requests per visitor; Cloudflare states the address, in-cluster probes have none.
         self._clients: Counts[str] = Counts()
+        self._failure_logs: dict[tuple[str, str, str, str], float] = {}
+
+    def _failed(self, label: str, error: Unavailable, phase: str) -> None:
+        source = error.source if error.source in {"catalog", "store"} else "other"
+        reason = "catalog" if source == "catalog" else error.reason
+        self._metrics.upstream_errors.labels(label, source, phase).inc()
+        key = (label, source, phase, reason)
+        now = time.monotonic()
+        previous = self._failure_logs.get(key)
+        if previous is None or now - previous >= FAILURE_LOG_INTERVAL:
+            self._failure_logs[key] = now
+            event(LOG, "media_read_failed", level=logging.WARNING,
+                  route=label, source=source, phase=phase, reason=reason)
 
     def route_for(self, scope: Message) -> Route | None:
         """The route whose prefix claims this path, raw or decoded; anything under a prefix
@@ -374,7 +397,7 @@ class MediaOrigin:
         try:
             representation = await route.resolve(identity)
         except Unavailable as error:
-            metrics.upstream_errors.labels(label, error.source, "open").inc()
+            self._failed(label, error, "open")
             return await _unavailable(send)
         if representation is None:
             metrics.denials.labels(label, "ineligible").inc()
@@ -404,7 +427,7 @@ class MediaOrigin:
         status = 200 if span is None else 206
         body = self._body if representation.data is None else MemoryBody()
         if body is None:
-            metrics.upstream_errors.labels(label, "store", "open").inc()
+            self._failed(label, Unavailable("store", reason="disabled"), "open")
             return await _unavailable(send)
         sent = False
         try:
@@ -414,7 +437,7 @@ class MediaOrigin:
                 breach = representation.product if representation.early else None
                 outcome = await self._stream(chunks, receive, send, label, started, breach)
         except Unavailable as error:
-            metrics.upstream_errors.labels(label, error.source, "stream" if sent else "open").inc()
+            self._failed(label, error, "stream" if sent else "open")
             if not sent:
                 return await _unavailable(send)
             # Return without completing: the server closes the connection short of its

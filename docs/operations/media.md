@@ -276,7 +276,43 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 | `weather_media_streams{route}` | Requests in progress; near 32 per pod means saturation (503s) |
 | `weather_media_bytes_total{route}` | Body bytes written |
 | `weather_media_denials_total{route,reason}` | `ineligible` (unknown, embargoed, withdrawn, original), `path`, `method`, `range` (400), `unsatisfiable` (416), `overload` (503) |
-| `weather_media_upstream_errors_total{route,source,phase}` | `catalog` or `store` failures before (`open`, a 503) or after (`stream`, a cut connection) the headers. Check `weather-pg`, then Garage and `api-garage-egress` |
+| `weather_media_upstream_errors_total{route,source,phase}` | `catalog` or `store` failures before (`open`, a 503) or after (`stream`, a cut connection) the headers. Counts failed requests, not individual attempts. Check `weather-pg`, then Garage and `api-garage-egress` |
+
+### Transient media reads and failure logs
+
+The media reader retries a GET open once, before sending response headers, for a
+connection/open transport failure, timeout, or upstream status 408, 429, 500, 502,
+503 or 504. Both attempts use the same object and byte range. A 50–150 ms jittered
+delay follows the failed response's close. One **five-second total open deadline**
+includes both attempts and the delay, bounding even the first attempt despite the
+client's longer streaming read timeout. A first attempt that exhausts the deadline
+leaves no time for a retry. This fits within the ten-second poster probe's budget
+but does not bridge a 30-second store restart.
+
+403, 404, unexpected statuses, invalid length/range/encoding and integrity failures
+are never retried. HEAD still uses only the catalog. Once headers have been sent,
+a body failure cuts the connection short; no retry or error document is appended.
+The retry policy applies only to media GET opens, never writes or deletes.
+
+A failed request produces the structured event `media_read_failed`, with `route`,
+`source`, `phase` and `reason`. Logging is limited to one line per combination per
+30 seconds per origin process; the upstream-error counter still counts every failed
+request. A recovered first attempt does not count as a failed request.
+
+| Reason | Meaning |
+| --- | --- |
+| `catalog` | Catalog lookup failed, before opening bytes |
+| `connect`, `open`, `timeout` | Connection, open transport failure, or open deadline/timeout |
+| `status`, `headers` | Upstream HTTP status rejected, or length/range/encoding check failed |
+| `integrity`, `stream` | Body byte count mismatch, or body transport failure |
+| `disabled`, `other` | No configured body reader, or an unclassified failure |
+
+`phase=open` precedes response headers; `phase=stream` follows them. Log fields
+contain only fixed classifications and configured route labels, never object
+locators, URLs, exception text or response content. Diagnose using the event and
+counter together. Tests exercise faults with disposable upstreams; do not interrupt
+the production store to validate logging. Roll back a release by reverting its
+generated image-pin commit.
 | `weather_media_cancels_total{route,reason}` | `disconnect` or `stalled` clients |
 | `weather_media_ttfb_seconds{route}` | Request start to first body byte |
 | `weather_embargo_served_before_total{product}` | Bytes served less than 600 s after capture, from previews and `/media/latest/` (not `/media/{asset_id}`); always 0. Any increment is a privacy breach: withdraw the product, then find which check let it through |

@@ -16,7 +16,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx2
@@ -34,6 +34,7 @@ DEFAULT_ENDPOINT = "https://s3.vallery.net"
 REFUSED = frozenset({400, 401, 403, 404, 411, 412, 413})
 # Entered around the one request that can create an object: see publisher.put_fence.
 Fence = Callable[[], AbstractAsyncContextManager[None]]
+ReadReason = Literal["other", "connect", "open", "timeout", "status", "headers", "integrity", "stream"]
 
 
 class StoreError(RuntimeError):
@@ -44,12 +45,14 @@ class StoreError(RuntimeError):
     """
 
     def __init__(
-        self, operation: str, status: int | None = None, *, settled: bool = False
+        self, operation: str, status: int | None = None, *, settled: bool = False,
+        reason: ReadReason = "other",
     ) -> None:
         super().__init__(f"Object store {operation} failed" + (f" ({status})" if status else ""))
         self.operation = operation
         self.status = status
         self.settled = settled
+        self.reason = reason
 
 
 class _Exists(Exception):
@@ -81,12 +84,12 @@ class ObjectSpan:
             async for chunk in self._response.aiter_raw(size):
                 remaining -= len(chunk)
                 if remaining < 0:
-                    raise StoreError("span length")
+                    raise StoreError("span length", reason="integrity")
                 yield chunk
         except httpx2.HTTPError:
-            raise StoreError("span read") from None
+            raise StoreError("span read", reason="stream") from None
         if remaining:
-            raise StoreError("span length")
+            raise StoreError("span length", reason="integrity")
 
     async def aclose(self) -> None:
         await self._response.aclose()
@@ -318,18 +321,28 @@ class ObjectStore:
             response = await self._client.send(
                 self._client.build_request("GET", url, headers=headers), stream=True
             )
-        except httpx2.HTTPError:
-            raise StoreError("span") from None
+        except httpx2.HTTPError as error:
+            reason: ReadReason = "other"
+            if isinstance(error, httpx2.TimeoutException):
+                reason = "timeout"
+            elif isinstance(error, httpx2.ConnectError):
+                reason = "connect"
+            elif isinstance(error, httpx2.NetworkError | httpx2.RemoteProtocolError):
+                reason = "open"
+            raise StoreError("span", reason=reason) from None
         expected = {
             "content-length": str(last - first + 1),
             "content-range": None if whole else f"bytes {first}-{last}/{size}",
             "content-encoding": None,
         }
-        if response.status_code != (200 if whole else 206) or any(
-            response.headers.get(name) != value for name, value in expected.items()
-        ):
-            await response.aclose()
-            raise StoreError("span", response.status_code)
+        try:
+            if response.status_code != (200 if whole else 206):
+                raise StoreError("span", response.status_code, reason="status")
+            if any(response.headers.get(name) != value for name, value in expected.items()):
+                raise StoreError("span", response.status_code, reason="headers")
+        except BaseException:
+            await asyncio.shield(response.aclose())
+            raise
         return ObjectSpan(response, last - first + 1)
 
     async def put(

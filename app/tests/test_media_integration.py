@@ -7,6 +7,7 @@ Run only through scripts/ci_integration.sh in the CI validation image.
 
 import asyncio
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -148,10 +149,12 @@ def serving(
         media = store(endpoint=running.extra.get("endpoint", endpoint))
         running.body = Recording(GarageBody(media))
         resolver = CatalogResolver(api, timeout_ms=timeout_ms)
+        registry = CollectorRegistry()
+        running.extra["registry"] = registry
         origin = MediaOrigin(
             media_routes(resolver.asset, resolver.download),
             running.body,
-            MediaMetrics(CollectorRegistry()),
+            MediaMetrics(registry),
         )
         app = build_app(media=origin)
         app.state.timelapses = Catalog(DatabaseSource(api), TimelapseCursor(KEY))
@@ -166,6 +169,9 @@ def serving(
         try:
             await task
         finally:
+            if proxy := running.extra.get("proxy"):
+                proxy.close()
+                await proxy.wait_closed()
             await media.aclose()
             await api.dispose()
 
@@ -253,6 +259,25 @@ def assert_unavailable(reply: Reply) -> None:
     assert reply.header("retry-after") == "5" and reply.header("content-length") == "0"
     for name in ("etag", "content-range", "content-type", "accept-ranges"):
         assert reply.header(name) is None
+
+
+def media_failures(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    records = [
+        record for record in caplog.records
+        if record.name == "weather.media" and record.getMessage() == "media_read_failed"
+    ]
+    assert all(record.exc_info is None for record in records)
+    return [getattr(record, "fields", {}) for record in records]
+
+
+def upstream_errors(running: Running) -> list[tuple[dict[str, str], float]]:
+    registry: CollectorRegistry = running.extra["registry"]
+    return [
+        (sample.labels, sample.value)
+        for metric in registry.collect()
+        for sample in metric.samples
+        if sample.name == "weather_media_upstream_errors_total"
+    ]
 
 
 # ---- catalog fixtures -----------------------------------------------------------------------
@@ -677,36 +702,44 @@ def test_one_gib_slow_client_memory_and_disconnect(tmp_path: Path) -> None:
         assert running.body.closed[-1] - closed_at < 1.0
 
 
-def test_mid_stream_store_failure_aborts_without_appending(tmp_path: Path) -> None:
-    data = secrets.token_bytes(4 * MIB)
+def test_mid_stream_store_failure_aborts_without_appending(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="weather.media")
+    data = bytes(range(256)) * (4 * MIB // 256)
     asset = asyncio.run(put_asset(data, asset_class="video", extension="mp4",
                                   content_type="video/mp4"))
 
     async def cutting_proxy(running: Running) -> None:
-        """Forwards to Garage but drops the connection after 1 MiB of response."""
+        """Forward the headers and exactly 1 MiB of body, then close with a FIN."""
+        running.extra["connections"] = 0
+        running.extra["gets"] = 0
 
         async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            running.extra["connections"] += 1
             up_reader, up_writer = await asyncio.open_connection(
                 "127.0.0.1", int(GARAGE.rsplit(":", 1)[1])
             )
-
-            async def forward() -> None:
-                with suppress(Exception):
-                    while chunk := await reader.read(65536):
-                        up_writer.write(chunk)
-                        await up_writer.drain()
-
-            task = asyncio.create_task(forward())
-            sent = 0
-            with suppress(Exception):
-                while sent < MIB and (chunk := await up_reader.read(65536)):
-                    writer.write(chunk)
+            try:
+                request = await reader.readuntil(b"\r\n\r\n")
+                assert request.startswith(b"GET ")
+                running.extra["gets"] += 1
+                up_writer.write(request)
+                await up_writer.drain()
+                headers = await up_reader.readuntil(b"\r\n\r\n")
+                assert b"transfer-encoding:" not in headers.lower()
+                writer.write(headers)
+                await writer.drain()
+                # Whole origin chunks make the exact delivered prefix independent of
+                # socket packet boundaries and httpx's chunk buffering.
+                for _ in range(MIB // 65536):
+                    writer.write(await up_reader.readexactly(65536))
                     await writer.drain()
-                    sent += len(chunk)
-            task.cancel()
-            # A FIN to the origin, so it reads what was sent and then a short body.
-            up_writer.transport.abort()
-            writer.close()
+            finally:
+                up_writer.transport.abort()
+                writer.close()
+                with suppress(ConnectionError):
+                    await writer.wait_closed()
 
         server = await asyncio.start_server(handle, "127.0.0.1", 0)
         running.extra["proxy"] = server
@@ -715,11 +748,22 @@ def test_mid_stream_store_failure_aborts_without_appending(tmp_path: Path) -> No
     with serving(setup=cutting_proxy) as running:
         reply = http(running.port, f"/media/{asset}")
         assert reply.status == 200 and reply.header("content-length") == str(len(data))
-        assert 0 < len(reply.body) < len(data)
-        assert data.startswith(reply.body)
+        assert reply.body == data[:MIB]
+        assert len(reply.body) < int(reply.header("content-length") or "0")
+        assert running.extra["connections"] == running.extra["gets"] == 1
+        assert media_failures(caplog) == [{
+            "event": "media_read_failed", "route": "media", "source": "store",
+            "phase": "stream", "reason": "stream",
+        }]
+        assert upstream_errors(running) == [
+            ({"route": "media", "source": "store", "phase": "stream"}, 1),
+        ]
 
 
-def test_store_outage_is_503_while_the_catalog_answers(tmp_path: Path) -> None:
+def test_store_outage_is_503_while_the_catalog_answers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="weather.media")
     seeded = asyncio.run(seed(tmp_path))
     closed = socket.socket()
     closed.bind(("127.0.0.1", 0))
@@ -733,9 +777,22 @@ def test_store_outage_is_503_while_the_catalog_answers(tmp_path: Path) -> None:
         assert http(running.port, target, "HEAD").status == 200
         listing = http(running.port, "/api/v1/timelapses")
         assert listing.status == 200 and str(seeded.video_id).encode() in listing.body
+        # Whole and ranged reads share a rate-limit key; another route logs separately.
+        assert media_failures(caplog) == [
+            {"event": "media_read_failed", "route": route, "source": "store",
+             "phase": "open", "reason": "connect"}
+            for route in ("media", "download")
+        ]
+        assert upstream_errors(running) == [
+            ({"route": "media", "source": "store", "phase": "open"}, 2),
+            ({"route": "download", "source": "store", "phase": "open"}, 1),
+        ]
 
 
-def test_catalog_outage_or_timeout_is_503(tmp_path: Path) -> None:
+def test_catalog_outage_or_timeout_is_503(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="weather.media")
     seeded = asyncio.run(seed(tmp_path))
     target = f"/media/{seeded.video['native']}"
     cases: list[tuple[str, dict[str, str]]] = [
@@ -744,8 +801,18 @@ def test_catalog_outage_or_timeout_is_503(tmp_path: Path) -> None:
     with serving(database_host=str(tmp_path / "no-database")) as running:
         for method, headers in cases:
             assert_unavailable(http(running.port, target, method, **headers))
+        assert media_failures(caplog) == [{
+            "event": "media_read_failed", "route": "media", "source": "catalog",
+            "phase": "open", "reason": "catalog",
+        }]
+        assert upstream_errors(running) == [
+            ({"route": "media", "source": "catalog", "phase": "open"}, 3),
+        ]
+    caplog.clear()
     with serving(timeout_ms=500) as running:
         assert http(running.port, target).status == 200
+        assert media_failures(caplog) == []
+        assert upstream_errors(running) == []
 
         async def locked() -> list[tuple[Reply, float]]:
             db = engine()
@@ -769,6 +836,13 @@ def test_catalog_outage_or_timeout_is_503(tmp_path: Path) -> None:
             assert_unavailable(reply)
             assert seconds < 3
         assert http(running.port, target).status == 200
+        assert media_failures(caplog) == [{
+            "event": "media_read_failed", "route": "media", "source": "catalog",
+            "phase": "open", "reason": "catalog",
+        }]
+        assert upstream_errors(running) == [
+            ({"route": "media", "source": "catalog", "phase": "open"}, 3),
+        ]
 
 
 def test_a_withdrawn_keogram_takes_its_thumbnail_and_sidecar_off_the_origin(
