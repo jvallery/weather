@@ -122,7 +122,7 @@ spec:
       # The read-only weather-media key; never the writer or the originals bucket.
       - name: garage-media
         secret:
-          secretName: weather-media-s3-reader
+          secretName: weather-media-s3-reader-v2
           defaultMode: 288
           items:
           - key: AWS_ACCESS_KEY_ID

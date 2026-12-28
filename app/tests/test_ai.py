@@ -584,7 +584,7 @@ def test_intel_ships_enabled_with_reader_key_bounded_egress_and_one_call_smoke()
     }
     assert secrets - {None} == {
         "weather-cortex",
-        "weather-media-s3-reader",
+        "weather-media-s3-reader-v2",
         "weather-pg-worker",
         "weather-pg-ca",
     }
