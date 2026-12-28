@@ -31,9 +31,14 @@ image = f"{repository}@{digest}"
 print(f"Smoke testing {image}")
 recipe = [f"FROM {image}", "COPY smoke-service.sh /smoke-service.sh"]
 if service == "app":
-    (context / "fixture").write_bytes(b"x" * 32)
-    # Copy to the real directory. Kaniko cannot snapshot the /var/run symlink.
-    recipe.append("COPY fixture /run/weather-api-cursor/CURSOR_HMAC_KEY")
+    # Kaniko excludes /var/run from snapshots. Create the synthetic mount in
+    # place, then switch back to the deployed user before starting the service.
+    recipe.extend([
+        "USER 0",
+        "RUN mkdir -p /var/run/weather-api-cursor && "
+        "printf '%032d' 0 > /var/run/weather-api-cursor/CURSOR_HMAC_KEY",
+        "USER 10001:10001",
+    ])
     command = ["weather", "api"]
 else:
     command = ["docker-entrypoint.sh", "node", "server.mjs"]
