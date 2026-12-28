@@ -14,20 +14,20 @@ The vallery.net homepage embeds a small current-weather card. Service tier is 2:
 
 ## Components
 
-All application workloads run in namespace `weather` and are rendered from `deploy/k8s` by Argo Application `weather`. Secrets come from the bundle `secrets/weather` in jvallery/estate-platform.
+All application workloads run in namespace `weather` and are rendered from `deploy/k8s` by Argo Application `weather`. Secrets come from an encrypted bundle that the maintainer keeps outside this repository.
 
 | Workload | Kind | Responsibility | State | Network egress |
 |---|---|---|---|---|
 | `collector-<camera>` ×3 | StatefulSet, replicas 1 | Timer-driven native snapshots → sealed TAR chunks | NFS `weather-staging` (own camera dir) | Its camera IP:port only. No DNS, API, DB or internet; no SA token |
-| `tempest-receiver` | Deployment, Recreate | UDP 50222 on the VLAN-10 network attachment `weather-tempest-vlan10` (jvallery/network-infra) → SQLite spool → CNPG | 1 GiB `longhorn-v1-rwo` spool | CNPG only; never transmits on the NAD |
+| `tempest-receiver` | Deployment, Recreate | UDP 50222 on a dedicated network attachment → SQLite spool → CNPG | 1 GiB replicated block-storage spool | CNPG only; never transmits on the NAD |
 | `pipeline-<camera>` ×3 | Deployment, replicas 1 | Streaming exposure accumulation → mezzanine, keogram columns, hourly candidates, preview; segment finalize/encode/validate/publish | NFS staging + previews | CNPG, Garage |
 | `scheduler` | Deployment, Recreate, replicas 1 | Periodic calendar/solar/event ticks, application jobs, terminal-job and dispatched-outbox pruning, expired private AI reply purges and outbox dispatch | No staging or object-store access | CNPG |
 | `media-maintenance` | Deployment, Recreate, replicas 1 | Pending-intent recovery, retention and both-bucket GC candidate inventories; persistent process metrics | – | CNPG, Garage |
-| `intel` | Deployment, replicas 1 | Structured frame classification (Cortex), template-rendered descriptions, embeddings, search documents | – | CNPG, Garage `weather-media` (read-only), Cortex (`cortex.vallery.net/v1`) |
-| `api` | Deployment ×2 | FastAPI public API, media origin (GET/HEAD/range), operator API; mounts no NFS | – | CNPG, Garage `weather-media` (read-only), Cortex embed (query) |
+| `intel` | Deployment, replicas 1 | Structured frame classification (Cortex), template-rendered descriptions, embeddings, search documents | – | CNPG, Garage media bucket (read-only), Cortex (`cortex.vallery.net/v1`) |
+| `api` | Deployment ×2 | FastAPI public API, media origin (GET/HEAD/range), operator API; mounts no NFS | – | CNPG, Garage media bucket (read-only), Cortex embed (query) |
 | `weather-preview` | Deployment, replicas 2 | Serves eligible delayed previews only (same image, shared origin code); the only public-path workload that mounts staging | NFS `previews/` (read-only) | CNPG |
 | `web` | Deployment ×2 | React Router SSR + client navigation | – | `api` only |
-| `weather-pg` | CNPG Cluster, 3 instances | Canonical store; Barman Cloud plugin → NAS-backed object store `weather-pg-archive` | `longhorn-v1-rwo` | in-cluster object storage |
+| `weather-pg` | CNPG Cluster, 3 instances | Canonical store; Barman Cloud plugin → NAS-backed object store | replicated block storage | in-cluster object storage |
 | `migrate` | Argo Sync hook Job, wave 1 (DB clients at wave ≥2) | Alembic migrations (migrator role) | – | CNPG |
 
 There are two images, each built in-cluster by Kaniko, published to `registry.vallery.net/jvallery/weather-*` and pinned by digest:
@@ -39,11 +39,11 @@ There are two images, each built in-cluster by Kaniko, published to `registry.va
 
 ```mermaid
 flowchart LR
-  CAM[3 cameras] --> COL[collector x3] --> NFS[(Obsidian NFS staging)]
-  NFS --> PIPE[pipeline x3] --> GM[(Garage weather-media)]
-  PIPE --> GO[(Garage weather-originals)]
+  CAM[3 cameras] --> COL[collector x3] --> NFS[(NFS staging)]
+  NFS --> PIPE[pipeline x3] --> GM[(Garage media bucket)]
+  PIPE --> GO[(Garage originals bucket)]
   PIPE --> DB[(CNPG weather-pg)]
-  HUB[Tempest hub VLAN 10] --> RX[tempest-receiver] --> DB
+  HUB[Tempest hub] --> RX[tempest-receiver] --> DB
   DB --> INT[intel] --> DB
   DB --> API[api] --> WEB[web] --> CF[Cloudflare Tunnel *.vallery.net] --> U[Browsers / vallery.net card]
   GM --> API
@@ -56,9 +56,9 @@ flowchart LR
 
 | Store | Contents | Writers | Readers | Recovery |
 |---|---|---|---|---|
-| `weather-pg` | Telemetry raw + normalized, catalog, jobs/outbox, events, editorial revisions, search documents/vectors | migrator, ingest, worker roles; api operator functions | api role (public views), worker roles | WAL (`archive_timeout` 300 s) and a daily base backup to the NAS-backed store `weather-pg-archive` (7 days); jvallery/storage-infra mirrors that bucket to B2. See the [database runbook](operations/database.md#backups-and-wal) |
-| Garage `weather-media` (garage-hdd) | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline | api (read-only key); media-maintenance | custody `mirror` → B2 |
-| Garage `weather-originals` (garage-hdd) | One native JPEG per camera per local hour (5 years) | pipeline | media-maintenance; custody | custody `mirror` → B2 |
+| `weather-pg` | Telemetry raw + normalized, catalog, jobs/outbox, events, editorial revisions, search documents/vectors | migrator, ingest, worker roles; api operator functions | api role (public views), worker roles | WAL (`archive_timeout` 300 s) and a daily base backup to a NAS-backed store (7 days); the storage owner mirrors it to B2. See the [database runbook](operations/database.md#backups-and-wal) |
+| Garage media bucket | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline | api (read-only key); media-maintenance | custody `mirror` → B2 |
+| Garage originals bucket | One native JPEG per camera per local hour (5 years) | pipeline | media-maintenance; custody | custody `mirror` → B2 |
 | NFS `weather-staging` | Sealed chunks, per-segment mezzanine, `previews/` (about 1 h of generations; pointer rows in `camera_preview` expire at capture + 3,600 s) | collectors (own dir), pipelines | pipelines; `weather-preview` (previews, read-only) | Disposable; never backed up |
 | Spool PVC | Undrained UDP datagrams | receiver | receiver | Drains to CNPG |
 
@@ -125,19 +125,19 @@ These rules hold across the code base. A change that breaks one is a design chan
 
 **Telemetry.**
 
-- One receiver (`Recreate`) binds only UDP 50222 on the VLAN-10 attachment and never transmits there. It runs non-root with no capabilities and a read-only root filesystem. A gap of a minute or two while it reschedules is accepted and shows in coverage.
+- One receiver (`Recreate`) binds only UDP 50222 on its network attachment and never transmits there. It runs non-root with no capabilities and a read-only root filesystem. A gap of a minute or two while it reschedules is accepted and shows in coverage.
 - The spool is SQLite in WAL mode with `synchronous=FULL`. The receiver inserts the raw bytes, drains to PostgreSQL in batches and deletes on commit. Rows deduplicate on `(device, message_type, source_ts, row)` with `ON CONFLICT`. The store is the raw receipt plus the typed family tables; there is no conflict, provenance or transport layer on top.
 - A replaced station is a new `device` row with validity dates; records and the almanac continue across devices at the same site.
 
 **Database.**
 
-- `weather-pg` has three instances on `longhorn-v1-rwo` with one synchronous standby (`postgresql.synchronous`: `method: any`, `number: 1`, `dataDurability: required`; `synchronous_commit=on`) and required anti-affinity across Proxmox hosts. Writes wait when no standby is available. Tables are not partitioned; time columns use BRIN. Revisit above about 200 million telemetry rows.
+- `weather-pg` has three instances on replicated block storage with one synchronous standby (`postgresql.synchronous`: `method: any`, `number: 1`, `dataDurability: required`; `synchronous_commit=on`) and required anti-affinity across Proxmox hosts. Writes wait when no standby is available. Tables are not partitioned; time columns use BRIN. Revisit above about 200 million telemetry rows.
 - Migrations are Alembic, run by the sync-hook Job `weather-migrate` at wave 1 under a dedicated migrator role; database clients start at wave 2 or later. Migrations have run in production, so every change is expand and contract.
 - Aggregates are computed on read with SQL `date_bin` plus coverage and carry an evidence count and hash, not ID lists. Nothing is stored, so a corrected or late row changes the next read.
 
 **Objects and recovery.**
 
-- `weather-media` holds videos, posters, keograms, sanitized stills and sidecars; the media origin holds only its read-only key. `weather-originals` holds the private hourly JPEGs. The pipelines and media-maintenance workload project the per-bucket writer keys; no public reader gets the originals key. Keys are content-addressed and immutable (`<class>/<sha256>.<ext>`); a writer never overwrites a different hash.
+- The media bucket holds videos, posters, keograms, sanitized stills and sidecars; the media origin holds only its read-only key. The originals bucket holds the private hourly JPEGs. The pipelines and media-maintenance workload project the per-bucket writer keys; no public reader gets the originals key. Keys are content-addressed and immutable (`<class>/<sha256>.<ext>`); a writer never overwrites a different hash.
 - Previews are not stored in object storage or backed up. The pipeline writes them to the staging share's `previews/` directory with a database pointer, and only `weather-preview` mounts that directory. The `api` never mounts NFS, so a NAS outage cannot block its start-up or current conditions.
 - No object referenced by any restorable catalog state is deleted: GC grace (90 days) exceeds the PITR window and the B2 version retention. After a restore, the reconcile job checks every referenced object and marks missing ones `unavailable`, a state the UI already shows. Keograms follow the stills lifecycle, not video expiry.
 - Retention: videos 365 days, hourly originals 5 years. A hard purge for third-party privacy overrides GC grace only on Jason's explicit instruction and leaves an audit row ([media runbook](operations/media.md)).
@@ -163,7 +163,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 3. Public page and media probe availability is at least 99.5 %. A 24-hour check means that ratio over the trailing 24 hours; one failure counts against the ratio and does not reset it.
 4. Database offsite age is at most 26 h.
 
-Everything else is a signal, not an objective. Weather exposes `/metrics`; the scrape jobs, rules, probes and dashboards are in jvallery/monitoring-stack.
+Everything else is a signal, not an objective. Weather exposes `/metrics`; the scrape jobs, rules, probes and dashboards are kept outside this repository.
 
 ## Required outcomes
 
@@ -187,7 +187,7 @@ What the service must do. The sections above say how; where they and this table 
 | R14 | Persist all received allowed-source Tempest payloads and normalized observations in CNPG; expose bounded historical queries and meaningful aggregates. |
 | R15 | Current conditions API/UI refreshed approximately every 15 seconds, with per-measurement freshness, cached last-known values and explicit missing/stale states; all received telemetry remains retained independently. |
 | R16 | HA database and application service following qualified fleet patterns; documented failure domains, failover, storage, and capacity. |
-| R17 | Two object-storage buckets of its own with a key for each: `weather-media` (videos, posters, keograms, public stills, sidecars) and `weather-originals` (private hourly originals). Both are mirrored off-site. |
+| R17 | Two object-storage buckets of its own with a key for each: one for media (videos, posters, keograms, public stills, sidecars) and one for the private hourly originals. Both are mirrored off-site. |
 | R18 | No browser reads object storage directly: no anonymous bucket and no arbitrary object proxy. No web or media identity can read a database backup or a private original. |
 | R19 | Crash-safe automatic publication and metadata updates, durable jobs/outbox, immutable artifacts, safe cleanup, and per-camera fault isolation. |
 | R20 | Per-video metadata includes exact window/time map, weather evidence and coverage, processing provenance, preview/media identities, and analysis state. |
@@ -231,5 +231,5 @@ Pins start from [backend](research/backend-pin-evidence.json) and [frontend](res
 ## Estate alignment
 
 - **Ownership.** This repository owns namespace `weather` and what `deploy/k8s` renders into it. The neighbouring owners (Argo CD Applications and Secrets, network attachment and tunnel, buckets and NFS, monitoring, cameras, inference) are listed in [AGENTS.md](../AGENTS.md#neighbours).
-- **Standards.** The estate [STANDARDS.md](https://github.com/jvallery/estate-platform/blob/main/docs/estate/STANDARDS.md) controls are met through the usual patterns: restricted Pod Security, default-deny NetworkPolicies, SOPS-encrypted Secrets, digest-pinned in-cluster builds, a public read-only route with the editor behind Authentik forward-auth, a 7-day PITR archive with an offsite mirror and restore drills, and custody mirrors with their own backup-age alerts.
+- **Standards.** The maintainer's platform standards are met through the usual patterns: restricted Pod Security, default-deny NetworkPolicies, SOPS-encrypted Secrets, digest-pinned in-cluster builds, a public read-only route with the editor behind Authentik forward-auth, a 7-day PITR archive with an offsite mirror and restore drills, and custody mirrors with their own backup-age alerts.
 - **Execution placement.** Builds, test suites, render pilots and media processing run in the cluster through GitHub Actions on the estate-ci runners or as `weather` workloads, not on a workstation. Pilots run in disposable namespaces.

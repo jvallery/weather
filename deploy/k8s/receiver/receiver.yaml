@@ -1,7 +1,8 @@
-# Tempest receiver (#5). Receives hub UDP 50222 broadcasts on net1 (agents NAD
-# weather/weather-tempest-vlan10, VLAN 10 /32, no routes) and drains to weather-pg.
-# Scheduling contract (agents multus README): node6/node7 only, one pod cluster-wide,
-# Recreate. Runbook: docs/operations/tempest-ingest.md.
+# Tempest receiver (#5). Receives hub UDP 50222 broadcasts on net1 (the network attachment
+# in the pod annotation: one address, no routes) and drains to weather-pg.
+# Scheduling contract: only nodes labelled weather.vallery.net/receiver-ready, which the
+# maintainer sets where the attachment works; one pod cluster-wide, Recreate.
+# Runbook: docs/operations/tempest-ingest.md.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -79,9 +80,9 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
             - matchExpressions:
-              - key: kubernetes.io/hostname
+              - key: weather.vallery.net/receiver-ready
                 operator: In
-                values: [vm-k3s-node6, vm-k3s-node7]
+                values: ['true']
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

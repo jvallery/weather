@@ -104,4 +104,4 @@ A non-200 result prints only its class (`unavailable`, `busy`, `auth`, `media`).
 - **Why was a reply rejected?** For 24 h, `SELECT stage,window_start,call,outcome,finish_reason FROM weather.ai_raw_response WHERE video_id='<id>' ORDER BY created_at` (as the worker or migrator role). Read `body` only when debugging, and never copy it into issues or logs.
 - **Re-analysing on purpose** (new prompt or model) is a decision, not a routine: a new prompt revision applies to new publications only. Backfills are bounded runs.
 - **Withdrawal.** `weather media withdraw` withdraws the video. The `media.withdrawn` hook then withdraws its search documents and visual events, and the public view hides the analysis.
-- **Key.** The scoped `weather-cortex` key has no expiry date. The maintainer issues and replaces it through the `secrets/weather` bundle; rerun the live smoke after a replacement.
+- **Key.** The scoped `weather-cortex` key has no expiry date. The maintainer issues and replaces it through the encrypted Secret bundle; rerun the live smoke after a replacement.

@@ -51,7 +51,7 @@ scheduler still starts, but every `schedule:` job fails visibly:
 `weather_schedule_failures_total{reason="site"}` grows, the log says
 "Private site configuration unavailable" and the job ends `failed`. No cycle
 is invented. Dawn and dusk offsets beyond ±3600 s are rejected. Create or
-rotate the Secret in the bundle `secrets/weather` (jvallery/estate-platform), then restart `deploy/scheduler`; the
+rotate the Secret in the encrypted Secret bundle (kept outside this repository), then restart `deploy/scheduler`; the
 next tick freezes the missing days.
 
 ## Rendering

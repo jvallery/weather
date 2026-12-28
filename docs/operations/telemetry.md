@@ -1,6 +1,6 @@
 # Telemetry alerts
 
-The slice-1 alert rules in jvallery/monitoring-stack link here. Each section names the signal and points to the runbook that owns the fix.
+The slice-1 alert rules, kept outside this repository, link here. Each section names the signal and points to the runbook that owns the fix. Names in angle brackets stand for values kept outside this repository; see [private names](../runbooks/README.md#private-names).
 
 ## Public probe
 
@@ -12,15 +12,15 @@ The slice-1 alert rules in jvallery/monitoring-stack link here. Each section nam
 
 ## Packet freshness
 
-`WeatherTempestPacketsStale`: `weather_telemetry_last_packet_age_seconds{family="obs_st"}` is over 300 s, or absent. The receiver isn't getting station broadcasts. See [health checks](tempest-ingest.md#health-checks) and [receiver reschedule](tempest-ingest.md#receiver-reschedule). The hub itself belongs to jvallery/homeassistant.
+`WeatherTempestPacketsStale`: `weather_telemetry_last_packet_age_seconds{family="obs_st"}` is over 300 s, or absent. The receiver isn't getting station broadcasts. See [health checks](tempest-ingest.md#health-checks) and [receiver reschedule](tempest-ingest.md#receiver-reschedule). The hub itself is maintained outside this repository (`<private-hub-repository>`).
 
 ## Clock offset
 
-`WeatherNodeClockOffset`: a GPU worker's clock is more than 0.5 s off, or unsynchronized. Node time sync belongs to jvallery/proxmox-infrastructure. Its effect on Weather is described in [clock offset](tempest-ingest.md#clock-offset).
+`WeatherNodeClockOffset`: a GPU worker's clock is more than 0.5 s off, or unsynchronized. Node time sync belongs to the node owner (`<private-node-repository>`). Its effect on Weather is described in [clock offset](tempest-ingest.md#clock-offset).
 
 ## Imported history
 
-Station history before the live receiver (first report 2026-10-24 20:39Z) is imported from the verdify-platform greenhouse controller's TimescaleDB (#167). It is `verdify-db-0` in `verdify-prod`, table `public.climate`, and holds this Tempest's outdoor readings from 2025-10-23 in US units. Imported rows live in `weather.obs_import`, one batch per month in `weather.import_batch`. Aggregate reads use `public_api.obs_st_history`, which shows them only before the first live report, so live data always wins. They carry `provenance = 'verdify-platform'` and no receipt. The live views `public_api.obs_st` and `rapid_wind`, current conditions and the raw export are unchanged.
+Station history before the live receiver (first report 2026-10-24 20:39Z) is imported from the verdify-platform greenhouse controller's TimescaleDB (#167). It is pod `<history-source-pod>` in namespace `<history-source-namespace>`, table `<history-source-table>`, and holds this Tempest's outdoor readings from 2025-10-23 in US units. Imported rows live in `weather.obs_import`, one batch per month in `weather.import_batch`. Aggregate reads use `public_api.obs_st_history`, which shows them only before the first live report, so live data always wins. They carry `provenance = 'verdify-platform'` and no receipt. The live views `public_api.obs_st` and `rapid_wind`, current conditions and the raw export are unchanged.
 
 - **What is imported.** Mapping and rules: `app/weather/importer/verdify.py`, tests in `app/tests/test_verdify_import.py`.
   - Temperature, humidity, station pressure, illuminance, solar radiation and UV come from every outdoor row that carries them. Before April 2026, light, solar and UV also came on their own two-minute rows.
@@ -29,13 +29,13 @@ Station history before the live receiver (first report 2026-10-24 20:39Z) is imp
   - Rain and lightning come only from Tempest rows that also carry `precip_intensity_in_h`. Home Assistant poll rows put a rate in `precip_in`.
   - Out-of-range values are dropped, never clamped.
 - **Other source tables.**
-  - `public.weather_station` (2026-03-23 to 05-22) holds 891 more Tempest reports at timestamps not in `climate`. Import it with `IMPORT_TABLE=weather_station scripts/import_verdify_history.sh 2026-03 2026-05`.
+  - `public.weather_station` (2026-03-23 to 05-22) holds 891 more Tempest reports at timestamps not in `climate`. Import it by adding `IMPORT_TABLE=weather_station` to the command below, for `2026-03 2026-05`.
   - `climate` keeps 365 days (TimescaleDB `drop_after`), so raw readings before 2025-10-23 are gone at the source. `daily_summary` has outdoor min/max back to 2025-08-05; those are derived daily extremes, not observations, and are not imported.
   - Not weather observations: `observations` (plant health), `image_observations` (greenhouse images) and `weather_forecast` (forecasts).
   - 4 `climate` rows are left out: 3 poll-row wind averages and 1 rain rate. None is a report value.
 - **Coverage.** The source reported every 1 to 5 minutes, so each imported reading is held up to `cap_seconds` (600 s). Live readings keep the registry's two-interval cap. Rain exists only for minutes the station reported, so imported rain coverage is low by design: an unreported minute is a gap, never zero.
-- **Run or re-run.** `scripts/import_verdify_history.sh 2025-10 2026-10` handles one month per batch:
-  1. A read-only `COPY` out of verdify-db, using the owner role in a read-only transaction. Run it with no new credentials or network policy.
+- **Run or re-run.** `IMPORT_SOURCE_NAMESPACE=<history-source-namespace> IMPORT_SOURCE_POD=<history-source-pod> scripts/import_verdify_history.sh 2025-10 2026-10` handles one month per batch:
+  1. A read-only `COPY` out of `<history-source-database>`, using the owner role in a read-only transaction. Run it with no new credentials or network policy.
   2. The transform in the weather app pod.
   3. One transaction into weather-pg.
 

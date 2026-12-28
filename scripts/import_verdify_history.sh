@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 # Import Tempest history from the verdify-platform database into weather-pg (#167).
 #
-#   scripts/import_verdify_history.sh FIRST_MONTH LAST_MONTH   (YYYY-MM, inclusive)
+#   IMPORT_SOURCE_NAMESPACE=... IMPORT_SOURCE_POD=... \
+#     scripts/import_verdify_history.sh FIRST_MONTH LAST_MONTH   (YYYY-MM, inclusive)
 #
-# One batch per month, streamed in-cluster: a read-only COPY out of verdify-db (owner role, read-only
+# One batch per month, streamed in-cluster: a read-only COPY out of its database (owner role, read-only
 # transaction), the tested transform in the weather app pod (weather.importer.verdify), and one
 # transaction into weather-pg that inserts only rows before the first live report. Reruns insert
 # nothing (on conflict over source, family and source time, a row only gains keys it lacks). Rows are station reports
@@ -13,11 +14,13 @@
 set -euo pipefail
 CONTEXT=${KUBE_CONTEXT:-vallery}
 PAUSE=${IMPORT_PAUSE_SECONDS:-20}
+SOURCE_NAMESPACE=${IMPORT_SOURCE_NAMESPACE:?namespace of the source database}
+SOURCE_POD=${IMPORT_SOURCE_POD:?pod of the source database}
 first=${1:?first month YYYY-MM}
 last=${2:?last month YYYY-MM}
 [[ $first =~ ^[0-9]{4}-[0-9]{2}$ && $last =~ ^[0-9]{4}-[0-9]{2}$ ]] || { echo "months are YYYY-MM" >&2; exit 2; }
 
-src() { kubectl --context "$CONTEXT" -n verdify-prod "$@"; }
+src() { kubectl --context "$CONTEXT" -n "$SOURCE_NAMESPACE" "$@"; }
 dst() { kubectl --context "$CONTEXT" -n weather "$@"; }
 app=$(dst get pods -l app.kubernetes.io/name=api -o name | head -1)
 [ -n "$app" ] || app=$(dst get pods -o name | grep '^pod/api-' | head -1)
@@ -58,7 +61,7 @@ while [[ $month < $(next_month "$last") ]]; do
     RETURNING i.source_start,i.source_rows,i.inserted_rows,
       (SELECT count(*) FROM up WHERE NOT inserted) AS merged_rows,i.overlap_rows,i.duplicate_rows"
   echo "== $month"
-  src exec verdify-db-0 -c postgres -- sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d verdify -X -q -v ON_ERROR_STOP=1 -c "SET default_transaction_read_only = on" -c "$1"' sh "$export_sql" \
+  src exec "$SOURCE_POD" -c postgres -- sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d verdify -X -q -v ON_ERROR_STOP=1 -c "SET default_transaction_read_only = on" -c "$1"' sh "$export_sql" \
     | dst exec -i "$app" -- python -m weather.importer.verdify transform \
     | dst exec -i "$primary" -c postgres -- psql -d weather -X -q -v ON_ERROR_STOP=1 -1 \
         -c "CREATE TEMP TABLE staging (family varchar(16) NOT NULL, source_ts timestamptz NOT NULL, \"values\" jsonb NOT NULL, cap_seconds integer NOT NULL)" \
