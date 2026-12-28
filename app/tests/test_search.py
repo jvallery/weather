@@ -5,6 +5,7 @@ Vectors are the recorded embed.main outputs in fixtures/search-recorded.json; CI
 Cortex. The same fixture runs against PostgreSQL in test_search_integration.py.
 """
 
+import ast
 import asyncio
 import base64
 import importlib.util
@@ -442,23 +443,47 @@ def test_withdrawal_during_a_request_drops_on_rehydration() -> None:
 # Embedding boundary ----------------------------------------------------------------------
 
 
+class BudgetedEmbedder(FakeEmbedder):
+    """Model latency in budget units, independent of the runner's scheduling speed."""
+
+    def __init__(self, reader: FakeReader, elapsed: float) -> None:
+        super().__init__(reader)
+        self.elapsed = elapsed
+        self.budgets: list[float] = []
+
+    async def query(self, text: str, *, timeout: float) -> list[float]:
+        self.budgets.append(timeout)
+        if self.elapsed >= timeout:
+            self.calls.append(text)
+            assert self.reader is not None
+            self.open_during_call.append(self.reader.open)
+            raise EmbeddingUnavailable("timeout")
+        return await super().query(text, timeout=timeout)
+
+
 def test_slow_embedding_holds_no_connection_and_degrades_at_its_deadline() -> None:
     reader = FakeReader()
-    embedder = FakeEmbedder(reader, delay=1.6)
-    started = time.monotonic()
-    result = run(make(reader, embedder).search(request(query="clear sunny sky")))
-    elapsed = time.monotonic() - started
+    embedder = BudgetedEmbedder(reader, elapsed=1.5)
+    service = make(reader, embedder)
+    result = run(service.search(request(query="clear sky")))
+    assert embedder.budgets == [1.5]
+    assert embedder.calls == ["clear sky"]
     assert embedder.open_during_call == [0]
     assert result.mode == "lexical" and result.degraded_reason == "embedding_unavailable"
-    assert 1.4 < elapsed < 3
+    assert names(result) == ["clear", "night"]
+    assert reader.sessions == 1 and reader.open == 0
+    assert service.metrics.embedding_failures.labels("timeout")._value.get() == 1
 
 
 def test_embedding_within_its_deadline_still_precedes_any_connection() -> None:
     reader = FakeReader()
-    embedder = FakeEmbedder(reader, delay=1.4)
+    embedder = BudgetedEmbedder(reader, elapsed=1.5 - 1e-6)
     result = run(make(reader, embedder).search(request(query="clear sunny sky")))
+    assert embedder.budgets == [1.5]
     assert embedder.open_during_call == [0] and reader.sessions == 1
-    assert result.mode == "hybrid_exact"
+    assert reader.open == 0
+    assert result.mode == "hybrid_exact" and result.degraded_reason is None
+    assert names(result)[0] == "clear"
 
 
 class Held:
@@ -918,10 +943,18 @@ def test_search_integrity_vectors_map_to_tests() -> None:
     cases = json.loads((ROOT / "docs/contracts/search-integrity-vectors.json").read_text())
     obsolete = {c["id"] for c in cases["cases"] if "obsolete" in c}
     assert obsolete == {"SI-15", "SI-16", "SI-23"}
-    assert set(COVERED) <= {c["id"] for c in cases["cases"]} - obsolete
-    sources = "".join(
-        (Path(__file__).parent / name).read_text()
+    ids = [c["id"] for c in cases["cases"]]
+    assert len(ids) == len(set(ids))
+    # These contract requirements have no qualifying test yet. Keep the gaps explicit;
+    # a new vector must acquire coverage rather than silently passing a subset check.
+    uncovered = {"SI-21", "SI-24"}
+    assert set(COVERED).isdisjoint(obsolete | uncovered)
+    assert set(COVERED) | uncovered == set(ids) - obsolete
+    definitions = {
+        node.name
         for name in ("test_search.py", "test_search_integration.py")
-    )
+        for node in ast.parse((Path(__file__).parent / name).read_text()).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
     for case, name in COVERED.items():
-        assert f"def {name}(" in sources, case
+        assert name in definitions, case

@@ -17,6 +17,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -456,7 +457,7 @@ def test_render_directory_is_removed_only_after_its_renditions_publish(tmp_path:
 
 
 def test_reconcile_marks_a_deleted_object_unavailable_and_the_api_reports_it(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def check() -> None:
         worker, api, buckets = engine("weather_worker"), engine("weather_api"), stores()
@@ -479,18 +480,29 @@ def test_reconcile_marks_a_deleted_object_unavailable_and_the_api_reports_it(
             assert aborted.value.reason == "too_many_missing"
             assert aborted.value.counts["missing"] == 1
             assert not await rows(worker, "SELECT id FROM weather.object_event")
-            # A bucket that does not exist is refused before any HEAD.
-            gone = ObjectStore(
-                endpoint=os.environ["WEATHER_CI_S3_ENDPOINT"],
-                bucket="weather-ci-no-such-bucket",
-                access_key=os.environ["WEATHER_CI_S3_ACCESS_KEY"],
-                secret_key=os.environ["WEATHER_CI_S3_SECRET_KEY"],
-            )
-            try:
-                assert not await gone.bucket_exists()
-            except StoreError:
-                pass  # a refused HEAD (403) also stops reconcile before any marking
-            await gone.aclose()
+            # Exercise reconciliation itself, not just the store's bucket probe. Both
+            # a missing bucket and an inaccessible one must stop before object HEADs
+            # and leave the catalog and audit unchanged.
+            before = await rows(worker, "SELECT id,state FROM weather.media_asset ORDER BY id")
+            for failure in (None, StoreError("synthetic bucket refusal")):
+                probe = AsyncMock(return_value=False, side_effect=failure)
+                head = AsyncMock(side_effect=AssertionError("object HEAD before bucket guard"))
+                with monkeypatch.context() as patch:
+                    patch.setattr(buckets[MEDIA_BUCKET], "bucket_exists", probe)
+                    patch.setattr(buckets[MEDIA_BUCKET], "head", head)
+                    expected = ReconcileAborted if failure is None else StoreError
+                    with pytest.raises(expected) as refused:
+                        await reconcile_objects(worker, buckets[MEDIA_BUCKET], rate_per_second=200)
+                probe.assert_awaited_once_with()
+                head.assert_not_awaited()
+                if failure is None:
+                    assert refused.value.reason == "bucket_missing"
+                    assert refused.value.counts == {}
+                else:
+                    assert refused.value is failure
+                after = await rows(worker, "SELECT id,state FROM weather.media_asset ORDER BY id")
+                assert after == before
+                assert not await rows(worker, "SELECT id FROM weather.object_event")
             counts = await reconcile_objects(
                 worker, buckets[MEDIA_BUCKET], rate_per_second=200, max_missing_ratio=0.5
             )

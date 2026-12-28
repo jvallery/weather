@@ -196,6 +196,41 @@ def test_a_non_allowlisted_identity_cannot_write_even_with_the_right_origin() ->
 # Input bounds ---------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("size", [64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1])
+def test_editor_body_limit_is_64_kib_including_json_whitespace(size: int) -> None:
+    api, service = operator()
+    payload = body(favorite=True)
+    payload += " " * (size - len(payload.encode()))
+    response = patch(api, payload)
+    assert response.headers["cache-control"] == "no-store, private"
+    if size <= 64 * 1024:
+        assert response.status_code == 200
+        assert len(service.patches) == 1
+        assert service.patches[0][1].changes.favorite is True
+    else:
+        assert response.status_code == 413
+        assert response.json()["code"] == "body_too_large"
+        assert service.allowed_calls == 0
+        assert service.patches == []
+
+
+@pytest.mark.parametrize("length", [None, "", "invalid", "-1", "65537"])
+def test_invalid_content_length_is_rejected_before_editor_access(length: str | None) -> None:
+    api, service = operator()
+    request = api.build_request(
+        "PATCH", f"/api/v1/operator/subjects/{SUBJECT}", content=body(favorite=True), headers=WRITE
+    )
+    del request.headers["content-length"]
+    if length is not None:
+        request.headers["content-length"] = length
+    response = api.send(request)
+    assert response.status_code == 413
+    assert response.json()["code"] == "body_too_large"
+    assert response.headers["cache-control"] == "no-store, private"
+    assert service.allowed_calls == 0
+    assert service.patches == []
+
+
 def test_unknown_actor_and_measured_fields_are_422() -> None:
     api, service = operator()
     payloads = [
@@ -349,7 +384,8 @@ def test_receipt_pages_neither_repeat_nor_skip_and_bytes_hash_to_the_stored_dige
     assert {r.family for r in rapid.items} == {"rapid_wind"} and len(rapid.items) == 8
 
 
-def test_receipt_windows_cursors_and_digests_are_checked() -> None:
+def test_receipt_windows_cursors_and_digests_are_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(receipts.time, "time", lambda: T0.timestamp())
     store = ReceiptStore([receipt(T0, b'{"type":"obs_st"}')], T0 + timedelta(days=1))
     with pytest.raises(PublicError) as wide:
         run_page(store, ReceiptQuery(start=T0, end=T0 + timedelta(hours=24, seconds=1)))
@@ -360,11 +396,17 @@ def test_receipt_windows_cursors_and_digests_are_checked() -> None:
     store.rows.append(receipt(T0 + timedelta(seconds=1), b'{"type":"obs_st"}'))
     token = run_page(store, first).next_cursor
     assert token is not None
+    encoded, signature = token.split(".")
+    signature_bytes = bytearray(base64.urlsafe_b64decode(signature + "="))
+    signature_bytes[0] ^= 1
+    forged = encoded + "." + base64.urlsafe_b64encode(signature_bytes).decode().rstrip("=")
+    assert forged != token
+    assert len(run_page(store, first.model_copy(update={"cursor": token})).items) == 1
     # A cursor is bound to its filters and cannot be forged.
     for altered in (
         first.model_copy(update={"cursor": token, "limit": 2}),
         first.model_copy(update={"cursor": token, "family": "obs_st"}),
-        first.model_copy(update={"cursor": token[:-2] + "xx"}),
+        first.model_copy(update={"cursor": forged}),
     ):
         with pytest.raises(PublicError) as bad:
             run_page(store, altered)

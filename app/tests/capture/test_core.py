@@ -283,13 +283,20 @@ def test_out_of_range_status_is_a_protocol_failure(status: str) -> None:
 def test_camera_protocol_failure_is_recorded_and_the_loop_keeps_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    wall, mono = slot().scheduled_utc_ns, 10_000_000_000
+    monkeypatch.setattr(time, "time_ns", lambda: wall)
+    monkeypatch.setattr(time, "monotonic_ns", lambda: mono)
     collector = Collector(config(tmp_path))
+    monkeypatch.setattr(collector, "_occupancy", lambda: 0.5)
+    calls = 0
 
     async def bad_status() -> None:
+        nonlocal calls
+        calls += 1
         parse_head(b"HTTP/1.1 600 Odd\r\n\r\n")
 
     monkeypatch.setattr(collector.client, "fetch", bad_status)
-    schedule = Schedule(time.time_ns(), time.monotonic_ns(), 1000, 0)
+    schedule = Schedule(wall, mono, 1000, 0)
 
     async def two_slots() -> None:
         for _ in range(2):
@@ -304,6 +311,9 @@ def test_camera_protocol_failure_is_recorded_and_the_loop_keeps_running(
     )
     assert [row["failure_class"] for row in attempts] == ["protocol", "backoff"]
     assert attempts[0]["http_status"] is None
+    assert calls == 1
+    assert collector.next_request_ns == mono + 1_000_000_000
+    assert [row["status"] for row in attempts] == ["request_failed", "skipped"]
 
 
 def test_cli_catches_only_configuration_loading(
@@ -522,31 +532,37 @@ def test_collector_persists_failed_slots_in_next_successful_manifest(
 def test_storage_failure_backs_off_and_unlinks_own_tmp_chunk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mono = 10_000_000_000
+    monkeypatch.setattr(time, "monotonic_ns", lambda: mono)
+    monkeypatch.setattr(time, "time_ns", lambda: slot().scheduled_utc_ns)
+
     def full(self: ChunkWriter, record: dict[str, object], body: bytes | None = None) -> None:
         raise OSError(errno.ENOSPC, "synthetic quota")
 
     collector = Collector(config(tmp_path))
+    original_append = ChunkWriter.append
     monkeypatch.setattr(ChunkWriter, "append", full)
     assert not collector._persist(slot(), attempt(), b"first")
     assert not list((tmp_path / "tmp").rglob("*.tar"))
-    assert collector.storage_retry_ns > time.monotonic_ns() + 900_000_000
+    assert collector.storage_retry_ns == mono + 1_000_000_000
 
     def no_nfs(*args: object) -> None:
         pytest.fail("no NFS call during storage backoff")
 
-    monkeypatch.setattr(collector, "_open_writer", no_nfs)
-    monkeypatch.setattr(collector, "_occupancy", no_nfs)
-    monkeypatch.setattr(collector.client, "fetch", no_nfs)
-    assert not collector._persist(slot(1), attempt(1), b"second")
-    schedule = Schedule(time.time_ns(), time.monotonic_ns(), 1000, 0)
-    asyncio.run(collector._attempt(schedule.take(), schedule))
-    monkeypatch.undo()
-    collector.storage_retry_ns = 0
-    monkeypatch.setattr(ChunkWriter, "append", full)
+    with monkeypatch.context() as backoff:
+        backoff.setattr(collector, "_open_writer", no_nfs)
+        backoff.setattr(collector, "_occupancy", no_nfs)
+        backoff.setattr(collector.client, "fetch", no_nfs)
+        # One nanosecond before the deadline still forbids storage and camera I/O.
+        mono = collector.storage_retry_ns - 1
+        assert not collector._persist(slot(1), attempt(1), b"second")
+        schedule = Schedule(time.time_ns(), mono, 1000, 0)
+        asyncio.run(collector._attempt(schedule.take(), schedule))
+    mono += 1
     assert not collector._persist(slot(2), attempt(2), b"third")
-    assert collector.storage_retry_ns > time.monotonic_ns() + 1_900_000_000  # 1 s, then 2 s.
-    monkeypatch.undo()
-    collector.storage_retry_ns = 0
+    assert collector.storage_retry_ns == mono + 2_000_000_000
+    mono = collector.storage_retry_ns
+    monkeypatch.setattr(ChunkWriter, "append", original_append)
     assert collector._persist(slot(3), attempt(3), b"fourth")
     collector._seal()
     assert collector.storage_backoff.failures == 0
