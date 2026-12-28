@@ -20,7 +20,7 @@ resources:
 - media-maintenance
 - intel
 - restore-drill
-# Search (#25): uncomment in the deploy commit that pins an app digest carrying weather.search.
+# Search routing and API configuration are included as a component.
 components:
 - search
 images:

@@ -6,7 +6,7 @@
     {
       "component": "weather-app",
       "kind": "service",
-      "notes": "First-party API, scheduler, pipeline, capture, receiver and intel image; runtime support follows the python row.",
+      "notes": "First-party API, scheduler, pipeline, capture, receiver and intel image; runtime support follows the python row. The installed digest is a historical observation at read_at, not the current deployment pin; deploy/k8s/kustomization.yaml on main is authoritative.",
       "installed": {
         "digest": "sha256:5d3c026ab09ec3094f92e7dc3e9ad6c9a5bd762db4d23138ae4aa35e776c649a",
         "image": "registry.vallery.net/jvallery/weather-app",
@@ -26,7 +26,7 @@
     {
       "component": "weather-web",
       "kind": "service",
-      "notes": "First-party web front end; runtime support follows the nodejs row.",
+      "notes": "First-party web front end; runtime support follows the nodejs row. The installed digest is a historical observation at read_at, not the current deployment pin; deploy/k8s/kustomization.yaml on main is authoritative.",
       "installed": {
         "digest": "sha256:3e374a670e5a3513ebf3fd0dcd0d64eca1a05f3770bb4028bb1cc704b9cb14aa",
         "image": "registry.vallery.net/jvallery/weather-web",
@@ -46,7 +46,7 @@
     {
       "component": "weather-ci",
       "kind": "tool",
-      "notes": "CI job image built here; the digest pin lives in estate-ci runners.yaml.",
+      "notes": "CI job image built here. The installed digest is a historical observation at read_at; the authoritative CI job-image pin lives in estate-ci runners.yaml.",
       "installed": {
         "digest": "sha256:6c10ebd4ddb8326727fb0f7d2bf6bcfea9bf1dec4a356f82a74dd8a7537a3baa",
         "image": "registry.vallery.net/jvallery/weather-ci",

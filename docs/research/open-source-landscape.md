@@ -1,7 +1,7 @@
 # Weather — open-source landscape and product decisions
 
 **Research date:** 2026-10-23  
-**Status:** research complete; all Q01–Q16 answered and incorporated into requirements v4.0  
+**Status:** historical research completed 2026-10-23; answers Q01–Q16 were incorporated into requirements v4.0\
 **Baseline reviewed:** [Weather requirements v3.0](https://github.com/jvallery/weather/blob/0126db40f394e0a5d802e34369a12552912e5faf/docs/requirements.md)  
 **Current authority:** [architecture.md](../architecture.md#required-outcomes) and [accepted owner decisions](../decisions/2026-10-23-product-scope.md)  
 **Audience:** project owner and Codex performing the implementation research pass
