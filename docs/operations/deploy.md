@@ -26,6 +26,32 @@ Allow 60 seconds for its initial connection attempt. Both services must return t
 the packaged programs. Container scheduling and readiness against live dependencies still need
 the rollout checks below.
 
+### Shutdown and probe budgets
+
+The API pauses for 10 seconds in `preStop`, continuing to serve while ingress withdraws
+the terminating endpoint. Its 120-second termination grace includes that pause, leaving
+110 seconds after SIGTERM for both listeners to drain media and clean up. A synthetic
+stream took 26 seconds to drain after SIGTERM, exceeding the 20 seconds that the old
+30-second grace would leave with this pause. Media permits a 60-second blocked client
+write and a 30-second upstream operation; the new budget leaves room for those waits
+and cleanup. It is not a whole-transfer deadline: a progressing download can last longer,
+and Kubernetes can still terminate it at the end of grace. Byte-range requests can resume
+an interrupted transfer. Re-measure when changing stream timeouts or shutdown handling.
+
+Preview and receiver readiness probes explicitly allow 3 seconds per attempt, and their
+liveness probes allow 5 seconds, rather than the 1-second default that can mistake CPU
+contention for failure. Their probe periods remain 10 and 20 seconds respectively.
+The public preview readers use the same production priority as the API and web.
+
+Check public root, API health, media and preview responses at a low steady rate through
+the rollout, including complete response bodies. Compare ingress 502 counters per ingress
+instance before and after, allowing a scrape after the last replacement; include newly
+created series and counter resets. A quiet alert alone does not prove an error-free rollout.
+When adding a shutdown hook, the first rollout terminates pods with the old template;
+exercise a subsequent API rolling update to verify the hook itself. The receiver is a
+single writer with `Recreate`: combine its changes into one release because broadcasts
+during its restart gap cannot be recovered.
+
 ## After a rollout
 
 The Argo CD Application `weather` must report the release's merge commit as its sync revision,
@@ -81,6 +107,9 @@ the namespace PVC-request quota; physical NFS usage has its own storage quota. R
 at a time and keep production and shared volumes throughout cleanup.
 
 ## Rollback and recovery
+
+For a manifest-only release, revert its change commit and repeat the rollout checks after
+Argo CD applies it. A rollback of receiver probe settings also restarts that receiver.
 
 Note the previous pin commit and both digests before a release. To roll back, revert only the pin
 commit, let Argo CD apply it, then repeat the revision, image-ID and public probes. Do not delete the
