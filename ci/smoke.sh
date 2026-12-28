@@ -32,10 +32,11 @@ print(f"Smoke testing {image}")
 recipe = [f"FROM {image}", "COPY smoke-service.sh /smoke-service.sh"]
 if service == "app":
     (context / "fixture").write_bytes(b"x" * 32)
-    recipe.append("COPY fixture /var/run/weather-api-cursor/CURSOR_HMAC_KEY")
+    # Copy to the real directory. Kaniko cannot snapshot the /var/run symlink.
+    recipe.append("COPY fixture /run/weather-api-cursor/CURSOR_HMAC_KEY")
     command = ["weather", "api"]
 else:
-    command = ["/bin/false"]
+    command = ["docker-entrypoint.sh", "node", "server.mjs"]
 recipe.append("RUN " + json.dumps(["/bin/sh", "/smoke-service.sh", service, *command]))
 (context / "Dockerfile").write_text("\n".join(recipe) + "\n")
 PY
