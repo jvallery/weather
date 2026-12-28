@@ -67,6 +67,20 @@ def test_sidecar_repair_lifecycle(
                                 "clock_timestamp()-interval '100 days' WHERE state='expired'"
                             ))
                         assert (await gc(db, store, settings))["deleted"] > 0
+                        async with db.connect() as connection:
+                            assert (await connection.execute(text(
+                                "SELECT count(*) FROM weather.object_delete "
+                                "WHERE object_key=:key AND action='gc_deleted' "
+                                "AND completed_at IS NOT NULL"
+                            ), {"key": key})).scalar_one() == 1
+                            assert (await connection.execute(text(
+                                "SELECT count(*) FROM weather.object_event "
+                                "WHERE object_key=:key AND action='gc_deleted'"
+                            ), {"key": key})).scalar_one() == 1
+                            assert (await connection.execute(text(
+                                "SELECT count(*) FROM weather.object_delete "
+                                "WHERE object_key=:key AND completed_at IS NULL"
+                            ), {"key": key})).scalar_one() == 0
                     if transition == "fenced":
                         async with db.begin() as connection:
                             await connection.execute(text(
