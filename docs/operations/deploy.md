@@ -34,7 +34,9 @@ the terminating endpoint. Its 120-second termination grace includes that pause, 
 stream took 26 seconds to drain after SIGTERM, exceeding the 20 seconds that the old
 30-second grace would leave with this pause. Media permits a 60-second blocked client
 write and a 30-second upstream operation; the new budget leaves room for those waits
-and cleanup. It is not a whole-transfer deadline: a progressing download can last longer,
+and cleanup. These per-operation timeouts do not bound server shutdown: in a synthetic
+stalled-client check the media write timed out, but the server was still running 75 seconds
+after SIGTERM. It is not a whole-transfer deadline: a progressing download can last longer,
 and Kubernetes can still terminate it at the end of grace. Byte-range requests can resume
 an interrupted transfer. Re-measure when changing stream timeouts or shutdown handling.
 

@@ -18,13 +18,14 @@ def deployment(path: str, name: str) -> dict[str, Any]:
     )
 
 
-def test_api_withdraws_endpoints_before_signalling_and_keeps_a_media_drain_budget() -> None:
+def test_api_pauses_before_signalling_and_keeps_a_media_drain_budget() -> None:
     pod = deployment("application.yaml", "api")["spec"]["template"]["spec"]
     api = next(container for container in pod["containers"] if container["name"] == "api")
     pause = api["lifecycle"]["preStop"]["sleep"]["seconds"]
     assert pause == 10
     # The pause consumes grace too. Preserve 110 s for streams and listener cleanup:
-    # a 30 s upstream operation followed by a 60 s blocked write must fit with margin.
+    # an illustrative 30 s upstream wait plus a 60 s blocked write fits with margin.
+    # Per-operation timeouts do not bound a whole transfer or server shutdown.
     assert pod["terminationGracePeriodSeconds"] - pause >= 110
 
 
