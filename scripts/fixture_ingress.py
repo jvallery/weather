@@ -75,7 +75,9 @@ def main() -> None:
     if "--write" in sys.argv[1:]:
         TARGET.write_text(text)
     elif TARGET.read_text() != text:
-        raise SystemExit("web/e2e/fixture-ingress.json differs from ingress-contract.yaml; run --write")
+        raise SystemExit(
+            "web/e2e/fixture-ingress.json differs from ingress-contract.yaml; run --write"
+        )
 
 
 if __name__ == "__main__":
