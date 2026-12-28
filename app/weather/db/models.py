@@ -1145,6 +1145,30 @@ Index(
     unique=True, postgresql_where=text("completed_at IS NULL"),
 )
 
+# 0025_object_put: an unanswered PUT blocks deletion of its key, across client and session loss.
+object_put = Table(
+    "object_put",
+    metadata,
+    _identity(),
+    Column("bucket", String(32), nullable=False),
+    Column("object_key", String(96), nullable=False),
+    Column(
+        "started_at", DateTime(timezone=True), nullable=False,
+        server_default=text("clock_timestamp()"),
+    ),
+    _instant("completed_at", True),
+    Column("outcome", String(16)),
+    CheckConstraint("bucket IN ('weather-media','weather-originals')", name="bucket"),
+    CheckConstraint("object_key ~ '^[a-z]+/[0-9a-f]{64}[.][a-z0-9]{1,8}$'", name="object_key"),
+    CheckConstraint("completed_at >= started_at", name="completed_at"),
+    CheckConstraint("outcome IN ('acknowledged','refused','reviewed')", name="outcome"),
+    CheckConstraint("(completed_at IS NULL) = (outcome IS NULL)", name="settled"),
+)
+Index(
+    "ix_object_put_unresolved", object_put.c.object_key,
+    postgresql_where=text("completed_at IS NULL"),
+)
+
 # 0012_analysis (#23): analysis heads, immutable revisions and 24 h private raw responses.
 analysis = Table(
     "analysis",

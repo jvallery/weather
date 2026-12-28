@@ -11,13 +11,14 @@ import dataclasses
 import hashlib
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from . import catalog, metrics
 from .model import StagedObject
 from .objects import ObjectStore, StoreError
-from .publisher import ReadbackFailed, verify
+from .publisher import ReadbackFailed, put_fence, verify
 
 # Leave young publishers alone, but allow recovery before the shortest caller deadline:
 # pipeline.poster.DEADLINE is 20 minutes; finalize, hourly and keogram_publish use one
@@ -36,6 +37,10 @@ async def _orphan(engine: AsyncEngine, intent_id: object, reason: str) -> bool:
     if marked:
         metrics.ORPHANS.labels(reason).inc()
     return marked
+
+
+class _Ineligible(Exception):
+    """The asset stopped being a live sidecar after the inventory read."""
 
 
 async def reconcile(
@@ -119,20 +124,29 @@ async def reconcile(
             if hashlib.sha256(data).hexdigest() != item.sha256:
                 failed("sidecar")
                 continue
+
+            async def eligible(
+                connection: AsyncConnection, asset_id: UUID = row.id, key: str = item.key
+            ) -> None:
+                if not await catalog.lock_sidecar_repair(connection, asset_id, key):
+                    raise _Ineligible  # rolls the reservation back; nothing was sent
+
             try:
                 if await media.head(item.key) is not None:
                     continue
-                async with engine.begin() as connection:
-                    if not await catalog.lock_sidecar_repair(connection, row.id, item.key):
-                        continue
-                    await media.put(
-                        item.key,
-                        sha256=item.sha256,
-                        size=item.size,
-                        content_type=item.content_type,
-                        data=data,
-                    )
-                    await verify(media, item)
+                # No lock is held during the PUT: the durable attempt orders it against
+                # deletion, also when this client or its database session is lost.
+                await media.put(
+                    item.key,
+                    sha256=item.sha256,
+                    size=item.size,
+                    content_type=item.content_type,
+                    data=data,
+                    fence=put_fence(engine, item, eligible),
+                )
+                await verify(media, item)
+            except _Ineligible:
+                continue
             except catalog.DeleteBlocked:
                 # A busy key or unresolved/permanent delete is ineligible for repair.
                 # lock_objects records the refusal; never clear its durable fence here.

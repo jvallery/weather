@@ -16,6 +16,7 @@
   It refuses to run unless the PITR window (#6) and the B2 version retention (storage-infra)
   are configured and grace >= max(both) + 7 days. Originals need the hourly-archive flag.
   `WEATHER_GC_ENABLED` defaults to false (a dry run that lists candidates).
+  A key with an unanswered PUT (`object_put`) is never deleted: the store may still finish it.
 - **Hard purge** removes one withdrawn asset's bytes now, overriding grace, only on Jason's
   explicit instruction; it leaves a `purged` audit row with the reason and actor.
 """
@@ -65,6 +66,9 @@ GC_ERRORS = Counter(
 DELETE_UNRESOLVED = Gauge(
     "weather_object_delete_unresolved", "Durable object deletes without acknowledged completion",
     ["bucket"],
+)
+PUT_UNRESOLVED = Gauge(
+    "weather_object_put_unresolved", "Durable object PUTs without a terminal answer", ["bucket"]
 )
 GC_REFUSALS = Counter("weather_gc_refusals_total", "GC runs refused by the grace guard", ["reason"])
 EXPIRY_CANDIDATES = Gauge(
@@ -403,6 +407,8 @@ WHERE (CASE WHEN k.class = 'original' THEN 'weather-originals' ELSE 'weather-med
                    WHERE e.object_key = k.object_key AND e.action = 'purged')
   AND NOT EXISTS (SELECT 1 FROM weather.object_delete d WHERE d.object_key = k.object_key
                    AND (d.completed_at IS NULL OR d.action = 'purged'))
+  AND NOT EXISTS (SELECT 1 FROM weather.object_put p WHERE p.object_key = k.object_key
+                   AND p.completed_at IS NULL)
   AND (SELECT e.action FROM weather.object_event e
        WHERE e.object_key = k.object_key AND e.action IN ('gc_deleted','gc_kept')
          AND e.created_at >= k.orphaned_at
@@ -422,6 +428,8 @@ WHERE a.bucket = :bucket AND a.state = 'expired'
                    WHERE e.object_key = a.object_key AND e.action = 'purged')
   AND NOT EXISTS (SELECT 1 FROM weather.object_delete d WHERE d.object_key = a.object_key
                    AND (d.completed_at IS NULL OR d.action = 'purged'))
+  AND NOT EXISTS (SELECT 1 FROM weather.object_put p WHERE p.object_key = a.object_key
+                   AND p.completed_at IS NULL)
   AND (SELECT e.action FROM weather.object_event e
        WHERE e.object_key = a.object_key AND e.action IN ('gc_deleted','gc_kept')
          AND e.created_at >= a.state_changed_at
@@ -486,14 +494,15 @@ async def _finish_delete(engine: AsyncEngine, attempt: UUID) -> None:
         )
 
 
-async def _delete_gauge(engine: AsyncEngine, bucket: str) -> None:
+async def _unresolved_gauges(engine: AsyncEngine, bucket: str) -> None:
     async with engine.connect() as connection:
-        count = (await connection.execute(
-            text("SELECT count(*) FROM weather.object_delete "
-                 "WHERE bucket=:bucket AND completed_at IS NULL"),
-            {"bucket": bucket},
-        )).scalar_one()
-    DELETE_UNRESOLVED.labels(bucket).set(count)
+        for table, gauge in (("object_delete", DELETE_UNRESOLVED), ("object_put", PUT_UNRESOLVED)):
+            count = (await connection.execute(
+                text(f"SELECT count(*) FROM weather.{table} "
+                     "WHERE bucket=:bucket AND completed_at IS NULL"),
+                {"bucket": bucket},
+            )).scalar_one()
+            gauge.labels(bucket).set(count)
 
 
 async def gc(
@@ -517,7 +526,7 @@ async def gc(
         check_grace(settings)
     if store.bucket not in BUCKETS:
         raise ValueError("Unknown bucket")
-    await _delete_gauge(engine, store.bucket)
+    await _unresolved_gauges(engine, store.bucket)
     params = {
         "bucket": store.bucket,
         "grace": settings.grace_days,
@@ -622,6 +631,13 @@ async def purge(
         """), {"key": row.object_key},
         )).scalar_one():
             raise PurgeRefused("pending_upload")
+        # An intent can be resolved while its PUT is still unanswered; only the attempt knows.
+        if (await connection.execute(
+            text("SELECT EXISTS (SELECT 1 FROM weather.object_put "
+                 "WHERE object_key=:key AND completed_at IS NULL)"),
+            {"key": row.object_key},
+        )).scalar_one():
+            raise PurgeRefused("put_unresolved")
         previous = (await connection.execute(
             text("SELECT completed_at FROM weather.object_delete WHERE object_key=:key "
                  "AND (completed_at IS NULL OR action='purged') "
@@ -645,5 +661,5 @@ async def purge(
     DELETE_UNRESOLVED.labels(store.bucket).inc()
     await store.delete(str(row.object_key))
     await _finish_delete(engine, attempt)
-    await _delete_gauge(engine, store.bucket)
+    await _unresolved_gauges(engine, store.bucket)
     return {"purged": str(asset_id), "bucket": str(row.bucket)}

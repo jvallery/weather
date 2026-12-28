@@ -11,7 +11,8 @@ import hmac
 import os
 import re
 import xml.etree.ElementTree as ElementTree
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,15 +29,27 @@ DEFAULT_THRESHOLD = 64 * 1024 * 1024
 MIN_PART = 5 * 1024 * 1024
 CREDENTIAL_ROOT = Path("/var/run/weather-garage")
 DEFAULT_ENDPOINT = "https://s3.vallery.net"
+# Terminal refusals of the request itself. Every other status (408, 5xx, a proxy's own code)
+# may describe a request that the store is still working on.
+REFUSED = frozenset({400, 401, 403, 404, 411, 412, 413})
+# Entered around the one request that can create an object: see publisher.put_fence.
+Fence = Callable[[], AbstractAsyncContextManager[None]]
 
 
 class StoreError(RuntimeError):
-    """Transport or HTTP failure; safe to log."""
+    """Transport or HTTP failure; safe to log.
 
-    def __init__(self, operation: str, status: int | None = None) -> None:
+    `settled` is True only when this request provably cannot take effect later: it was never
+    sent, or the store refused it. False means unknown; elapsed time never changes that.
+    """
+
+    def __init__(
+        self, operation: str, status: int | None = None, *, settled: bool = False
+    ) -> None:
         super().__init__(f"Object store {operation} failed" + (f" ({status})" if status else ""))
         self.operation = operation
         self.status = status
+        self.settled = settled
 
 
 class _Exists(Exception):
@@ -129,6 +142,11 @@ def sign(
         f"SignedHeaders={';'.join(names)}, Signature={signature}"
     )
     return signed
+
+
+def _unsent(error: httpx2.HTTPError) -> bool:
+    """No connection was obtained, so no byte of the request left this process."""
+    return isinstance(error, httpx2.ConnectError | httpx2.ConnectTimeout | httpx2.PoolTimeout)
 
 
 def _xml(body: bytes) -> ElementTree.Element:
@@ -247,10 +265,12 @@ class ObjectStore:
         url, headers = self._request(method, key, **kwargs)
         try:
             response = await self._client.request(method, url, headers=headers, content=content)
-        except httpx2.HTTPError:
-            raise StoreError(operation) from None
+        except httpx2.HTTPError as error:
+            raise StoreError(operation, settled=_unsent(error)) from None
         if response.status_code not in ok:
-            raise StoreError(operation, response.status_code)
+            raise StoreError(
+                operation, response.status_code, settled=response.status_code in REFUSED
+            )
         return response
 
     async def head(self, key: str) -> ObjectInfo | None:
@@ -321,33 +341,44 @@ class ObjectStore:
         content_type: str,
         path: Path | None = None,
         data: bytes | None = None,
+        fence: Fence = nullcontext,
     ) -> bool:
-        """Create the object unless it exists. Returns False when a concurrent writer won."""
+        """Create the object unless it exists. Returns False when a concurrent writer won.
+
+        `fence` surrounds only the request that makes the object exist (the single PUT, or
+        the multipart completion). Every catalogued key needs publisher.put_fence: a client
+        timeout or cancellation does not stop work the server has already accepted.
+        """
         headers = {
             "content-type": content_type,
             "x-amz-meta-sha256": sha256,
         }
         if path is not None and size > self._threshold:
-            return await self._multipart(key, path=path, size=size, sha256=sha256, headers=headers)
+            return await self._multipart(key, path=path, size=size, sha256=sha256, headers=headers,
+                                         fence=fence)
         if (path is None) == (data is None):
             raise ValueError("put takes a path or data")
         body: Any = data if data is not None else _file_chunks(path)  # type: ignore[arg-type]
-        # The signed payload hash binds the bytes: the store rejects anything else.
-        url, signed = self._request(
-            "PUT", key, headers={**headers, "if-none-match": "*"}, payload_sha256=sha256
-        )
-        # Explicit length, so a streamed file is not sent chunked.
-        signed["content-length"] = str(size)
-        try:
-            response = await self._client.request("PUT", url, headers=signed, content=body)
-        except httpx2.HTTPError:
-            raise StoreError("put") from None
-        if response.status_code not in {200, 412}:
-            raise StoreError("put", response.status_code)
+        async with fence():
+            # The signed payload hash binds the bytes: the store rejects anything else.
+            url, signed = self._request(
+                "PUT", key, headers={**headers, "if-none-match": "*"}, payload_sha256=sha256
+            )
+            # Explicit length, so a streamed file is not sent chunked.
+            signed["content-length"] = str(size)
+            try:
+                response = await self._client.request("PUT", url, headers=signed, content=body)
+            except httpx2.HTTPError as error:
+                raise StoreError("put", settled=_unsent(error)) from None
+            if response.status_code not in {200, 412}:
+                raise StoreError(
+                    "put", response.status_code, settled=response.status_code in REFUSED
+                )
         return response.status_code == 200
 
     async def _multipart(
-        self, key: str, *, path: Path, size: int, sha256: str, headers: dict[str, str]
+        self, key: str, *, path: Path, size: int, sha256: str, headers: dict[str, str],
+        fence: Fence = nullcontext,
     ) -> bool:
         response = await self._send(
             "multipart start", "POST", key, ok={200}, query=[("uploads", "")], headers=headers
@@ -389,20 +420,22 @@ class ObjectStore:
                 + "</CompleteMultipartUpload>"
             ).encode()
             # Conditional completion, like the single PUT: never replace an existing object.
-            done = await self._send(
-                "multipart complete",
-                "POST",
-                key,
-                ok={200, 412},
-                content=body,
-                query=[("uploadId", upload_id)],
-                headers={"if-none-match": "*"},
-                payload_sha256=hashlib.sha256(body).hexdigest(),
-            )
+            async with fence():
+                done = await self._send(
+                    "multipart complete",
+                    "POST",
+                    key,
+                    ok={200, 412},
+                    content=body,
+                    query=[("uploadId", upload_id)],
+                    headers={"if-none-match": "*"},
+                    payload_sha256=hashlib.sha256(body).hexdigest(),
+                )
+                # A 200 that carries an error document does not say what the store did.
+                if done.status_code == 200 and _xml(done.content).tag == "Error":
+                    raise StoreError("multipart complete")
             if done.status_code == 412:
                 raise _Exists()
-            if _xml(done.content).tag == "Error":
-                raise StoreError("multipart complete")
         except _Exists:
             await asyncio.shield(self.abort_multipart(key, upload_id))
             return False

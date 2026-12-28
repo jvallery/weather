@@ -94,6 +94,8 @@ def test_gc_uncertain_delete_quarantines_reuse_after_restart(
             unresolved = [row for row in self.attempts.values() if row.completed_at is None]
             if "SELECT count(*) FROM weather.object_delete" in sql:
                 return SimpleNamespace(scalar_one=lambda: len(unresolved))
+            if "SELECT count(*) FROM weather.object_put" in sql:
+                return SimpleNamespace(scalar_one=lambda: 0)
             if "SELECT EXISTS (SELECT 1 FROM weather.object_delete" in sql:
                 return SimpleNamespace(scalar_one=lambda: any(
                     row.object_key == params["key"] for row in unresolved

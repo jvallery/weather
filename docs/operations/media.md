@@ -40,6 +40,9 @@ log a key, request header or signed URL.
    with the same bytes: the signed hash must equal the key's hash. Files over 64 MiB use 16 MiB multipart parts, hashed as
    they stream; the upload completes with `If-None-Match: *` only if the whole
    matches the key. Any failure, cancellation, mismatch or lost race aborts it.
+   A `weather.object_put` attempt commits before the one request that can create the
+   object (the PUT, or the multipart completion), and only that request's terminal answer
+   settles it. See [unresolved object uploads](#unresolved-object-uploads).
 4. **Readback.** HEAD (size and stored hash), then GET and hash every byte.
 5. **Commit**, in one transaction under a per-product advisory lock:
    - the intent must be pending, the newest fence for the product and before
@@ -505,9 +508,10 @@ It is idempotent and prints counts:
   missing from `weather-media` is re-uploaded from its inline catalog copy and
   read back, only while its asset is `available` and not withdrawn. Candidates are
   read in keyset pages. Immediately before PUT, repair takes the publisher's object-key
-  lock, checks durable delete fences, and rechecks eligibility under an asset row lock;
-  both locks stay held through PUT and readback. Expiry therefore either wins first
-  (repair skips the asset) or follows the completed repair. Expired, collected,
+  lock, checks durable delete fences, rechecks eligibility under an asset row lock, and
+  commits a durable `object_put` attempt in that same transaction. No lock is held during
+  the PUT. An expiry or withdrawal that lands meanwhile only marks the row; GC and purge
+  refuse the key until the PUT is answered. Expired, collected,
   unavailable and withdrawn assets are not revived from stale inline copies. Busy
   keys, unresolved deletes and permanent purge fences skip repair and increment
   `weather_publish_delete_blocked_total`; repair never clears a delete fence.
@@ -628,8 +632,8 @@ alone is insufficient.
 
 Stages are `reconcile`, `expire`, `gc_media`, `gc_originals` and `pending`, plus `cycle` for
 the enclosing deadline and overall result. The process also
-exposes the existing publication and lifecycle metrics, including candidate inventories and
-unresolved deletion fences. A failed pending-age observation removes the age sample rather
+exposes the existing publication and lifecycle metrics, including candidate inventories,
+unresolved deletion fences and unresolved uploads. A failed pending-age observation removes the age sample rather
 than presenting a stale value as current. Check logs for stage failures without copying object keys or
 private operational details into public reports.
 
@@ -1158,7 +1162,7 @@ weather media gc --bucket weather-media [--dry-run]
 GC deletes only bytes no restorable catalog state references: keys of `orphan` upload intents
 resolved more than `WEATHER_GC_GRACE_DAYS` (90) ago, and `expired` assets tombstoned more than
 grace ago. It keeps a key any `media_asset` row, pending or committed intent, or orphan still
-inside grace names. Under a per-object-key transaction lock, GC re-checks eligibility and
+inside grace names, and any key with an [unresolved upload](#unresolved-object-uploads). Under a per-object-key transaction lock, GC re-checks eligibility and
 commits an unresolved `weather.object_delete` attempt **before** sending one DELETE. The
 publisher checks this durable fence at intent registration and at the commit gate, including
 kept roles and duplicate retries. A busy key or an unresolved delete raises
@@ -1225,6 +1229,71 @@ the expand-only migration remains. If any unresolved attempts exist, do not roll
 back to an unfenced version. After restoring an earlier database, also establish that no
 pre-restore destructive requests remain in flight before starting publishers.
 
+### Unresolved object uploads
+
+A client that times out, is cancelled or loses its database session does not stop a PUT that
+the store has already accepted. If a DELETE finished first, the late PUT would put the object
+back. Migration `0025_object_put` therefore records every publisher and repair PUT. Every
+writer of a catalogued key must pass `publisher.put_fence` to `ObjectStore.put`.
+
+- The attempt commits under the object-key lock before the request. A deletion decision takes
+  the same lock, so one of them always sees the other: an unresolved delete refuses the PUT
+  (`DeleteBlocked`), and an unresolved PUT makes GC skip the key and purge refuse with
+  `put_unresolved` (exit 3).
+- `acknowledged`: the store answered 200 or 412. `refused`: no connection was made, or the
+  store answered 400, 401, 403, 404, 411 or 413. Both release the key at once.
+- Anything else leaves `completed_at` NULL: a read or write timeout, 408, 5xx, a proxy's own
+  status, cancellation, or loss of the process or database before the settlement commits.
+  No timeout, restart, HEAD, later successful PUT or reconciliation pass ever settles it.
+- An unresolved upload blocks only deletion of that key. Publishing, retries and serving
+  continue, so it is not urgent. Failed multipart parts are not recorded: only the completion
+  can create the object.
+
+`weather_object_put_unresolved{bucket}` is refreshed from the database by every GC pass, the
+scheduled dry runs included. It counts uploads in flight too, so only a value that stays
+above zero for 30 minutes means a stranded attempt. It stays there until somebody settles the
+attempt, so watch for a further rise as well.
+`weather_publish_put_uncertain_total{class}` counts them in the process that lost the answer.
+Inspect them without touching media:
+
+```sql
+SELECT id,bucket,object_key,started_at
+FROM weather.object_put WHERE completed_at IS NULL ORDER BY started_at;
+```
+
+To settle an attempt, prove that its request can no longer finish. All of these must hold:
+
+1. Every process that could have sent it has exited. The row does not name the sender. This
+   query finds the cameras that published these bytes. A repair writes no intent, so for a
+   `sidecar/` key also prove it for every process that ran full reconciliation, one-off CLI
+   runs included, whatever the query returns.
+
+   ```sql
+   SELECT DISTINCT i.product,i.camera_id,i.created_at FROM weather.upload_intent i,
+     jsonb_array_elements(i.manifest->'objects') o
+   WHERE o->>'sha256' = '<sha256 in object_key>' ORDER BY i.created_at;
+   ```
+
+   The old container must be confirmed stopped. A newer pod is not enough when the old one was
+   force-deleted or its node was unreachable.
+2. Every proxy and object-store process that could still hold the request has restarted, or
+   was drained of it, after `started_at` and after the sender exited.
+
+The object's presence or absence proves neither. Then settle exactly the reviewed IDs with the
+worker role, and record the evidence and the IDs with the maintenance record:
+
+```sql
+UPDATE weather.object_put SET completed_at=clock_timestamp(),outcome='reviewed'
+WHERE id='<reviewed id>' AND completed_at IS NULL;
+```
+
+Rows are never deleted. If the proof is missing, leave the attempt: it only keeps bytes longer.
+
+Uploads sent by images older than this migration have no attempt. Before deletion is first
+enabled, and again after a rollback to such an image or a database restore to an earlier point,
+meet both conditions above for every sender of that period. Rollback reverts the image pin while
+deletion is disabled; the table stays. Older images ignore it, so run no purge from one.
+
 ### Hard purge
 
 Third-party privacy can override grace, **only on Jason's explicit instruction**:
@@ -1232,7 +1301,8 @@ Third-party privacy can override grace, **only on Jason's explicit instruction**
 1. Withdraw the video or asset first (above), so it already answers 404.
 2. Drain publishers and their outstanding uploads for these bytes first. A pending intent
    makes purge refuse with `pending_upload`; orphaning an intent is not proof its uploader
-   stopped. Without a drain, an old PUT can recreate bytes even though publication is blocked.
+   stopped. An upload without a terminal answer makes it refuse with `put_unresolved`; settle
+   it as [above](#unresolved-object-uploads) before purging.
    From a pod holding the bucket's key:
 
    ```sh
@@ -1276,6 +1346,8 @@ cameras keep publishing.
 | `weather_publish_objects_total{class}`, `weather_publish_bytes_total{class}` | Objects and bytes uploaded and read back |
 | `weather_publish_orphans_total{reason}` | Intents the reconciler marked orphan |
 | `weather_publish_reconciled_total{action}` | Reconciler commits, restored sidecars, aborted multipart uploads |
+| `weather_publish_put_uncertain_total{class}` | PUTs that ended without a terminal answer. See [unresolved object uploads](#unresolved-object-uploads) |
+| `weather_object_put_unresolved{bucket}` | Durable uploads without a terminal answer; deletion of those keys is refused. Above zero for 30 minutes: follow the same section |
 | `weather_publish_oldest_pending_seconds` | Oldest uncommitted intent, a ready but unpublished product; set by each reconcile run |
 
 Alert rules and the scrape belong to monitoring-stack at #49.

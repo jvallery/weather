@@ -4,11 +4,15 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
+from weather.publish import catalog, metrics
 from weather.publish.model import (
     Product,
     ProductError,
@@ -20,7 +24,14 @@ from weather.publish.model import (
     role_class,
 )
 from weather.publish.objects import ObjectInfo, ObjectStore, StoreError, sign
-from weather.publish.publisher import ObjectConflict, ReadbackFailed, describe, upload, verify
+from weather.publish.publisher import (
+    ObjectConflict,
+    ReadbackFailed,
+    describe,
+    put_fence,
+    upload,
+    verify,
+)
 
 END = datetime(2026, 10, 24, 0, 30, tzinfo=UTC)
 START = END - timedelta(hours=11)
@@ -169,7 +180,159 @@ class FakeStore:
         return True
 
 
-def test_keys_come_from_local_hashes_and_conflicts_are_never_overwritten() -> None:
+class Database:
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[Database]:
+        yield self
+
+
+def attempts(monkeypatch: pytest.MonkeyPatch) -> dict[int, str | None]:
+    """The durable attempts by number; None is one that nobody has answered."""
+    made: dict[int, str | None] = {}
+
+    async def start(connection: object, bucket: str, key: str) -> int:
+        made[len(made)] = None
+        return len(made) - 1
+
+    async def finish(connection: object, attempt: int, outcome: str) -> None:
+        made[attempt] = outcome
+
+    monkeypatch.setattr(catalog, "start_put", start)
+    monkeypatch.setattr(catalog, "finish_put", finish)
+    return made
+
+
+@pytest.mark.parametrize("multipart", [False, True], ids=["single", "multipart"])
+@pytest.mark.parametrize(("answer", "outcome"), [
+    (200, "acknowledged"), (412, "acknowledged"), (403, "refused"),
+    ("connect", "refused"), ("connect_timeout", "refused"), ("pool", "refused"),
+    (408, None), (499, None), (500, None), (502, None), (503, None),
+    ("read_timeout", None), ("write", None), ("cancel", None),
+])
+def test_only_a_terminal_answer_settles_a_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multipart: bool, answer: int | str,
+    outcome: str | None,
+) -> None:
+    made = attempts(monkeypatch)
+    data = b"p" * (11 * 1024 * 1024 if multipart else 64)
+    path = tmp_path / "file.mp4"
+    path.write_bytes(data)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        query = request.url.query.decode()
+        if query == "uploads=":
+            return httpx2.Response(200, content=b"<R><UploadId>u4</UploadId></R>")
+        if query.startswith("partNumber="):
+            assert not made, "a part cannot create the object, so it needs no attempt"
+            return httpx2.Response(200, headers={"etag": '"e"'})
+        if request.method == "DELETE":
+            return httpx2.Response(204)
+        assert list(made.values()) == [None], "the attempt is committed before the request"
+        if isinstance(answer, int):
+            return httpx2.Response(answer, content=b"<R/>")
+        if answer == "cancel":
+            raise asyncio.CancelledError
+        errors: dict[str, type[httpx2.TransportError]] = {
+            "connect": httpx2.ConnectError, "connect_timeout": httpx2.ConnectTimeout,
+            "pool": httpx2.PoolTimeout, "read_timeout": httpx2.ReadTimeout,
+            "write": httpx2.WriteError,
+        }
+        raise errors[str(answer)]("lost", request=request)
+
+    async def check() -> None:
+        sha = hashlib.sha256(data).hexdigest()
+        item = StagedObject("native", "video", sha, len(data), "mp4", None, None)
+        store = ObjectStore(
+            endpoint="http://store.invalid", bucket="weather-media",
+            access_key="test", secret_key="test",
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+            part_size=5 * 1024 * 1024, multipart_threshold=6 * 1024 * 1024,
+        )
+        engine: Any = Database()
+        uncertain = metrics.PUTS_UNCERTAIN.labels("video")._value.get()
+
+        async def put() -> bool:
+            return await store.put(
+                item.key, sha256=sha, size=len(data), content_type="video/mp4", path=path,
+                fence=put_fence(engine, item),
+            )
+
+        if outcome == "acknowledged":
+            assert await put() is (answer == 200)
+        else:
+            with pytest.raises(asyncio.CancelledError if answer == "cancel" else StoreError):
+                await put()
+        assert made == {0: outcome}
+        assert metrics.PUTS_UNCERTAIN.labels("video")._value.get() == (
+            uncertain + (outcome is None)
+        )
+        await store.aclose()
+
+    asyncio.run(check())
+
+
+def test_an_answer_whose_settlement_fails_stays_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = attempts(monkeypatch)
+
+    async def lost(*args: object) -> None:
+        raise ConnectionError("database lost")
+
+    monkeypatch.setattr(catalog, "finish_put", lost)
+
+    async def check() -> None:
+        engine: Any = Database()
+        item = StagedObject("sidecar", "sidecar", "a" * 64, 2, "json", None, None)
+        before = metrics.PUTS_UNCERTAIN.labels("sidecar")._value.get()
+        with pytest.raises(ConnectionError):
+            async with put_fence(engine, item)():
+                pass
+        assert made == {0: None}
+        assert metrics.PUTS_UNCERTAIN.labels("sidecar")._value.get() == before + 1
+
+    asyncio.run(check())
+
+
+def test_a_completion_that_answers_with_an_error_document_stays_uncertain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    made = attempts(monkeypatch)
+    data = b"q" * (11 * 1024 * 1024)
+    path = tmp_path / "file.mp4"
+    path.write_bytes(data)
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.query == b"uploads=":
+            return httpx2.Response(200, content=b"<R><UploadId>u5</UploadId></R>")
+        if request.method == "POST":
+            return httpx2.Response(200, content=b"<Error><Code>InternalError</Code></Error>")
+        return httpx2.Response(200, headers={"etag": '"e"'})
+
+    async def check() -> None:
+        sha = hashlib.sha256(data).hexdigest()
+        item = StagedObject("native", "video", sha, len(data), "mp4", None, None)
+        store = ObjectStore(
+            endpoint="http://store.invalid", bucket="weather-media",
+            access_key="test", secret_key="test",
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+            part_size=5 * 1024 * 1024, multipart_threshold=6 * 1024 * 1024,
+        )
+        engine: Any = Database()
+        with pytest.raises(StoreError):
+            await store.put(
+                item.key, sha256=sha, size=len(data), content_type="video/mp4", path=path,
+                fence=put_fence(engine, item),
+            )
+        assert made == {0: None}
+        await store.aclose()
+
+    asyncio.run(check())
+
+
+def test_keys_come_from_local_hashes_and_conflicts_are_never_overwritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts(monkeypatch)
+
     async def check() -> None:
         store = FakeStore()
         product = Product.keogram(
@@ -185,15 +348,15 @@ def test_keys_come_from_local_hashes_and_conflicts_are_never_overwritten() -> No
         item = await describe(product, file)
         assert file.data is not None
         assert item.key == f"sidecar/{hashlib.sha256(file.data).hexdigest()}.json"
-        await upload(store, item, file)  # type: ignore[arg-type]
+        await upload(Database(), store, item, file)  # type: ignore[arg-type]
         assert await verify(store, item, keep=True) == file.data  # type: ignore[arg-type]
         # The same bytes again: no second PUT.
-        await upload(store, item, file)  # type: ignore[arg-type]
+        await upload(Database(), store, item, file)  # type: ignore[arg-type]
         assert store.puts == [item.key]
         # Different bytes under the key: fail loudly and leave the stored object alone.
         store.objects[item.key] = b"tampered"
         with pytest.raises(ObjectConflict):
-            await upload(store, item, file)  # type: ignore[arg-type]
+            await upload(Database(), store, item, file)  # type: ignore[arg-type]
         assert store.objects[item.key] == b"tampered" and store.puts == [item.key]
         with pytest.raises(ReadbackFailed):
             await verify(store, item)  # type: ignore[arg-type]

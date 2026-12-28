@@ -123,7 +123,7 @@ def test_explicit_gc_preview_needs_no_recovery_configuration_and_cannot_write() 
     result = asyncio.run(lifecycle.gc(engine, store, settings, dry_run=True))
     assert result == {"orphan_candidates": 1, "tombstone_candidates": 1,
                       "deleted": 0, "kept_after_audit": 0, "errors": 0}
-    assert len(engine.queries) == 3
+    assert len(engine.queries) == 4
     store.delete.assert_not_awaited()
     with pytest.raises(lifecycle.GcRefused, match="pitr_window_missing"):
         asyncio.run(lifecycle.gc(engine, store, settings))
