@@ -83,6 +83,8 @@ jobs:
     with:
       name: lint-typecheck-supply-chain
       in-job-image: true
+      # Scan every commit of the pull request, including changes later removed.
+      fetch-depth: 0
       run: WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh supply-chain lint typecheck
       timeout-minutes: 15
 
