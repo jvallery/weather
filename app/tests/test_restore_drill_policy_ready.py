@@ -116,7 +116,8 @@ if {resolve_error!r}:
     patch('socket.getaddrinfo', side_effect=socket.gaierror('synthetic DNS failure')).start()
 if {public!r}:
     patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('1.1.1.1', 443))]).start()
-    routes = 'Iface Destination Gateway Flags RefCnt Use Metric Mask\\neth0 00000000 010200C0 0003 0 0 0 00000000\\n'
+    routes = ('Iface Destination Gateway Flags RefCnt Use Metric Mask\\n'
+              'eth0 00000000 010200C0 0003 0 0 0 00000000\\n')
     patch('builtins.open', mock_open(read_data=routes)).start()
 """
         return run(setup + self.script, "one.one.one.one" if public else "kubernetes", 443, "0.65")
