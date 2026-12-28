@@ -122,14 +122,21 @@ async def reconcile(
             try:
                 if await media.head(item.key) is not None:
                     continue
-                await media.put(
-                    item.key,
-                    sha256=item.sha256,
-                    size=item.size,
-                    content_type=item.content_type,
-                    data=data,
-                )
-                await verify(media, item)
+                async with engine.begin() as connection:
+                    if not await catalog.lock_sidecar_repair(connection, row.id, item.key):
+                        continue
+                    await media.put(
+                        item.key,
+                        sha256=item.sha256,
+                        size=item.size,
+                        content_type=item.content_type,
+                        data=data,
+                    )
+                    await verify(media, item)
+            except catalog.DeleteBlocked:
+                # A busy key or unresolved/permanent delete is ineligible for repair.
+                # lock_objects records the refusal; never clear its durable fence here.
+                continue
             except StoreError, ReadbackFailed:
                 failed("sidecar")
                 continue

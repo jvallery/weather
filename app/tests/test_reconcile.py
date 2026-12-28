@@ -141,3 +141,52 @@ def test_intent_only_pass_never_scans_or_mutates_bucket_maintenance(
     assert all(value == 0 for value in result.values())
     sidecars.assert_not_awaited()
     store.list_multipart.assert_not_awaited()
+
+
+@pytest.mark.parametrize("eligibility", [True, False, catalog.DeleteBlocked("fenced")])
+def test_sidecar_repair_rechecks_after_head_inside_transaction(
+    monkeypatch: pytest.MonkeyPatch, eligibility: bool | Exception,
+) -> None:
+    db = empty_catalog(monkeypatch)
+    data = b"{}"
+    sha = hashlib.sha256(data).hexdigest()
+    row = SimpleNamespace(id=1, sha256=sha, bytes=len(data), sidecar=data)
+    monkeypatch.setattr(catalog, "current_sidecars", AsyncMock(side_effect=[[row], []]))
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Database]:
+        events.append("begin")
+        try:
+            yield db
+        finally:
+            events.append("end")
+
+    monkeypatch.setattr(db, "begin", transaction)
+
+    async def head(key: str) -> None:
+        events.append("head")
+
+    async def eligible(*args: Any) -> bool:
+        events.append("recheck")
+        assert events == ["head", "begin", "recheck"]
+        if isinstance(eligibility, Exception):
+            raise eligibility
+        return eligibility
+
+    async def put(*args: Any, **kwargs: Any) -> None:
+        events.append("put")
+
+    async def verify(*args: Any, **kwargs: Any) -> None:
+        events.append("verify")
+
+    monkeypatch.setattr(catalog, "lock_sidecar_repair", eligible)
+    monkeypatch.setattr("weather.publish.reconcile.verify", verify)
+    store: Any = SimpleNamespace(
+        head=head, put=put, list_multipart=AsyncMock(return_value=[]),
+    )
+    result = asyncio.run(reconcile(db, {"weather-media": store}))  # type: ignore[arg-type]
+    restored = eligibility is True
+    assert result["sidecars_restored"] == int(restored)
+    assert result["errors"] == 0
+    assert events == ["head", "begin", "recheck", *(["put", "verify"] if restored else []), "end"]
