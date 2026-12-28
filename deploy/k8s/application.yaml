@@ -215,7 +215,7 @@ spec:
           defaultMode: 288
       - name: garage-media
         secret:
-          secretName: weather-media-s3-reader
+          secretName: weather-media-s3-reader-v2
           optional: true
           defaultMode: 288
           items:
