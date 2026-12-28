@@ -3,9 +3,10 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from weather.db import jobs
@@ -135,7 +136,7 @@ def test_periodic_failure_rolls_back_and_keeps_dispatching_and_running_jobs(
         stop = asyncio.Event()
         routes = Registry()
         routes.register("test.job", AsyncMock())
-        job = jobs.Job(uuid4(), "test.job", {}, now + timedelta(hours=1), 1)
+        job = jobs.Job(UUID(int=1), "test.job", {}, now + timedelta(hours=1), 1)
         engine = Engine()
 
         async def run(e: object, r: Registry, claimed: jobs.Job) -> None:
@@ -148,9 +149,38 @@ def test_periodic_failure_rolls_back_and_keeps_dispatching_and_running_jobs(
         claim = AsyncMock(return_value=job)
         execute = AsyncMock(side_effect=run)
         tick_failed, outbox_failed, alive = Mock(), Mock(), Mock()
+        heartbeats = 0
+
+        def beat() -> None:
+            nonlocal heartbeats
+            heartbeats += 1
+            if heartbeats > len(moments):
+                stop.set()
+
+        async def unexpected_wait(awaitable: Any, *, timeout: float) -> None:
+            # A regression may skip execution or be caught by serve's error isolation.
+            # End deterministically rather than relying on a real timeout to rescue it.
+            awaitable.close()
+            stop.set()
+            raise TimeoutError
+
+        wait = AsyncMock(side_effect=unexpected_wait)
         monkeypatch.setattr(runner, "datetime", Clock)
-        monkeypatch.setattr(runner.time, "monotonic", lambda: moments[min(lap, len(moments) - 1)])
-        monkeypatch.setattr(runner, "beat", Mock())
+        monkeypatch.setattr(
+            runner,
+            "time",
+            SimpleNamespace(monotonic=lambda: moments[min(lap, len(moments) - 1)]),
+        )
+        monkeypatch.setattr(runner, "beat", beat)
+        monkeypatch.setattr(
+            runner,
+            "asyncio",
+            SimpleNamespace(
+                CancelledError=asyncio.CancelledError,
+                current_task=asyncio.current_task,
+                wait_for=wait,
+            ),
+        )
         monkeypatch.setattr(runner, "tick", tick)
         monkeypatch.setattr(runner, "dispatch", dispatch)
         monkeypatch.setattr(runner, "claim_job", claim)
@@ -159,6 +189,8 @@ def test_periodic_failure_rolls_back_and_keeps_dispatching_and_running_jobs(
         monkeypatch.setattr(runner, "OUTBOX_FAILED", outbox_failed)
         monkeypatch.setattr(runner, "ALIVE", alive)
         await runner.serve(engine, routes, stop)  # type: ignore[arg-type]
+        wait.assert_not_awaited()
+        assert heartbeats == len(moments)
         assert lap == len(moments)
         assert claim.await_count == execute.await_count == len(moments)
         assert all(

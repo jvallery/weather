@@ -509,16 +509,27 @@ def test_withdrawal_hides_the_analysis_and_withdraws_search_and_events() -> None
         await make(worker, Script(by_task(visual="rain_visible"))).describe(
             await claim(worker, store.DESCRIBE_KIND, admin)
         )
-        public_documents = "SELECT count(*) FROM weather.search_document WHERE visibility='public'"
+        other, other_publication = await seed(admin, web="other-web", segment="overnight")
+        await publish(worker, other_publication)
+        await make(worker, Script(by_task(visual="rain_visible"))).describe(
+            await claim(worker, store.DESCRIBE_KIND, admin)
+        )
+        public_documents = """SELECT count(*) FROM weather.search_document
+            WHERE visibility='public' AND video_id=:video"""
         public_events = """SELECT count(*) FROM weather.weather_event e
             JOIN weather.weather_event_revision r ON r.event_id=e.id AND r.revision=e.revision
-            WHERE r.visibility='public'"""
+            WHERE r.visibility='public' AND e.logical_key LIKE :prefix"""
         assert await DatabaseSource(api).analyses([video])
-        assert await count(admin, public_documents) > 0
-        assert await count(admin, public_events) > 0
+        assert await count(admin, public_documents, video=video) > 0
+        assert await count(admin, public_events, prefix=f"visual:{video}:%") > 0
+        other_documents = await count(admin, public_documents, video=other)
+        other_events = await count(admin, public_events, prefix=f"visual:{other}:%")
+        assert other_documents > 0 and other_events > 0
         async with admin.begin() as c:
             result = await catalog.withdraw(c, video, reason="test withdrawal", actor="test")
             assert result["withdrawn"]
+        # Public reads hide it immediately, before asynchronous search/event cleanup.
+        assert await DatabaseSource(api).analyses([video]) == {}
         registry = runner.installed_registry()
         async with worker.begin() as c:
             await outbox.dispatch(c, registry)
@@ -527,8 +538,11 @@ def test_withdrawal_hides_the_analysis_and_withdraws_search_and_events() -> None
         await registry.handler(context.job.kind)(context)
         assert context.committed
         assert await DatabaseSource(api).analyses([video]) == {}
-        assert await count(admin, public_documents) == 0
-        assert await count(admin, public_events) == 0
+        assert await count(admin, public_documents, video=video) == 0
+        assert await count(admin, public_events, prefix=f"visual:{video}:%") == 0
+        assert await count(admin, public_documents, video=other) == other_documents
+        assert await count(admin, public_events, prefix=f"visual:{other}:%") == other_events
+        assert await DatabaseSource(api).analyses([other])
         assert (
             await count(
                 admin,
