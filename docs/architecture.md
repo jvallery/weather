@@ -220,7 +220,7 @@ app/weather/      Python package: timemodel, capture, telemetry, pipeline, produ
 app/migrations/   Alembic
 app/tests/        pytest (unit + integration against ephemeral Postgres/pgvector and Garage)
 web/              React Router (TypeScript), Vitest, Playwright + axe
-deploy/k8s/       Kustomize rendered by Argo: namespace, quotas, netpols, CNPG, workloads, IngressRoutes
+deploy/k8s/       Kustomize rendered by Argo: namespace, quotas, netpols, CNPG, workloads
 docs/             architecture, contracts, operations (runbooks), design records
 scripts/ci.sh     single check entrypoint, called by .github/workflows/ci.yml on the estate-ci runners
 Dockerfile.app, Dockerfile.web

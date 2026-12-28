@@ -275,9 +275,8 @@ it (`pnpm exec vitest run -u app/routes/history-offers.test.tsx`) and the API te
 
 The externally maintained live edge must retain a site rate limit of `average: 30, burst: 60`
 per visitor (`Cf-Connecting-Ip`), and search allows 30/min, burst 10. Traefik keeps these buckets
-per proxy pod. With five serving proxy pods, a visitor's effective limit therefore
-depends on how many of cloudflared's pooled origin connections reach different pods: 1× when
-they concentrate on one pod, up to about 5× when they spread.
+per proxy pod. A visitor's effective limit depends on how many pooled origin connections
+reach different pods: one bucket when they concentrate on one pod, multiple buckets when they spread.
 
 Measured on 2026-10-26 with one client hitting `/api/healthz`: at 20:5xZ, bursts of 150–400
 requests at 5–200 parallel got 67–81 × 200, which is one bucket (60 + 30/s × t). That morning
