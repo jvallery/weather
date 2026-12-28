@@ -4,6 +4,7 @@
 import contextlib
 import fcntl
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -204,11 +205,27 @@ class Spool:
         self._fsync_dir(self.root)
         self.unreadable_generations += 1
 
-    def _quarantine_row(self, sequence: int, raw: Any) -> None:
+    def _quarantine_row(self, sequence: int, raw: Any, raw_type: str) -> None:
+        # TEXT arrives as a BLOB cast so invalid UTF-8 and embedded NUL survive.
+        # Numeric encodings round-trip without decimal floating-point rounding.
+        if raw_type == "blob":
+            content = raw
+            suffix = "bin"
+        else:
+            value = (
+                raw.hex()
+                if raw_type in ("text", "real")
+                else str(raw)
+                if raw_type == "integer"
+                else None
+            )
+            content = json.dumps(
+                {"version": 1, "sqlite_type": raw_type, "value": value}, sort_keys=True
+            ).encode("ascii")
+            suffix = "sqlite-value.json"
         destination = self.root / "quarantine"
         destination.mkdir(mode=0o700, exist_ok=True)
-        path = destination / f"row-{self.incarnation}-{sequence}.bin"
-        content = raw if isinstance(raw, bytes) else b""
+        path = destination / f"row-{self.incarnation}-{sequence}.{suffix}"
         attempt = 0
         while True:
             try:
@@ -221,7 +238,7 @@ class Spool:
                         os.fsync(existing.fileno())
                         break
                 attempt += 1
-                path = destination / f"row-{self.incarnation}-{sequence}-{attempt}.bin"
+                path = destination / f"row-{self.incarnation}-{sequence}-{attempt}.{suffix}"
                 continue
             with stream:
                 stream.write(content)
@@ -322,18 +339,19 @@ class Spool:
                 self._conn_required()
                 .execute(
                     "SELECT sequence,receipt_id,incarnation,received_ns,quarantine_reason,"
-                    "sha256,raw,charge FROM receipt ORDER BY sequence LIMIT ?",
+                    "sha256,CASE WHEN typeof(raw)='text' THEN CAST(raw AS BLOB) ELSE raw END,"
+                    "charge,typeof(raw) FROM receipt ORDER BY sequence LIMIT ?",
                     (max_rows,),
                 )
                 .fetchall()
             )
             result: list[PendingReceipt] = []
             charged = 0
-            for seq, rid, incarnation, received, reason, sha, raw, charge in rows:
+            for seq, rid, incarnation, received, reason, sha, raw, charge, raw_type in rows:
                 if result and charged + charge > max_bytes:
                     break
                 try:
-                    if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != sha:
+                    if raw_type != "blob" or hashlib.sha256(raw).hexdigest() != sha:
                         raise ValueError("Stored checksum differs")
                     if (
                         not isinstance(incarnation, str)
@@ -343,7 +361,7 @@ class Spool:
                         raise TypeError("Stored metadata differs")
                     value = Receipt(uuid.UUID(rid), incarnation, received, raw, sha, reason)
                 except ValueError, TypeError, AttributeError:
-                    self._quarantine_row(seq, raw)
+                    self._quarantine_row(seq, raw, raw_type)
                     continue
                 result.append(PendingReceipt(seq, value))
                 charged += charge

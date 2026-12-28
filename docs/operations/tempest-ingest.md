@@ -150,14 +150,14 @@ The receiver runs at priority `estate-production`. Its readings cannot be collec
 
 Each datagram is one SQLite WAL/`synchronous=FULL` commit. `/ready` fails at 85% of usable capacity (warning at 70%), and at the limit new datagrams are dropped and counted as `weather_telemetry_capacity_loss_total`; pending rows are never overwritten. A full spool means the drain is not committing: fix the database path (next section). Do not delete, vacuum or force-open the spool.
 
-A row that cannot be decoded (checksum or type mismatch) is moved alone to `quarantine/row-*.bin` and counted in `weather_telemetry_spool_quarantined_rows_total` (one lost receipt each); draining continues. At startup, only proven corruption in an existing generation moves the whole `active/` directory intact to `quarantine/<id>/`, starts a new generation, and increments `weather_telemetry_spool_unreadable_generations_total`. Evidence is a SQLite error whose primary code is `SQLITE_CORRUPT` or `SQLITE_NOTADB`, or a non-`ok` `quick_check` confirmed on a fresh connection after reading the database and any WAL file to the end. A check result that reports a storage error code fails startup instead: SQLite can return I/O failures as diagnostic rows. A failure opening the replacement generation ends startup rather than repeatedly quarantining new generations. Quarantined files do not count against capacity; keep them for offline recovery through the storage owner.
+A row that cannot be decoded (checksum or type mismatch) is moved alone to a `quarantine/row-*` file and counted in `weather_telemetry_spool_quarantined_rows_total` (one receipt removed from active draining, with its payload evidence retained); draining continues. At startup, only proven corruption in an existing generation moves the whole `active/` directory intact to `quarantine/<id>/`, starts a new generation, and increments `weather_telemetry_spool_unreadable_generations_total`. Evidence is a SQLite error whose primary code is `SQLITE_CORRUPT` or `SQLITE_NOTADB`, or a non-`ok` `quick_check` confirmed on a fresh connection after reading the database and any WAL file to the end. A check result that reports a storage error code fails startup instead: SQLite can return I/O failures as diagnostic rows. A failure opening the replacement generation ends startup rather than repeatedly quarantining new generations. Quarantined files do not count against capacity; keep them for offline recovery through the storage owner.
 
 Other startup storage errors, including I/O, cannot-open, read-only, full, busy or locked storage, and unavailable WAL mode, fail startup with `SpoolError` and leave `active/` in place. The connection and owner lock close so a later start can retry, including after an incomplete first initialization. A persistent fault intentionally leaves the receiver restarting instead of starting with an empty spool. Check volume attachment, mount writability, free space and competing access with the storage owner; restore access without deleting, moving or replacing the spool. Once the fault clears, the original receipt IDs and bytes drain. Confirm advancing received, spooled and committed counters, depth 0, and no new unreadable generations. `WeatherTempestPacketsStale`, `WeatherTelemetryDrainBehind` and `KubeContainerRestartLoop` expose a prolonged failure.
 
 ## Drain errors
 
 Row quarantine is retryable in the same receiver process. Before removing an
-undecodable SQLite row, the drain flushes its bytes to a quarantine file. If a
+undecodable SQLite row, the drain flushes its evidence to a quarantine file. If a
 previous attempt left an identical file, the retry verifies and syncs that copy;
 a different or partly written file is preserved and a numbered sibling holds
 the complete bytes. Depth, pending bytes and the quarantined-row counter change
@@ -165,6 +165,48 @@ only after the SQLite delete commits, once per row. A failed file write, sync
 or delete leaves the row pending and increments the existing drain-error counter;
 the next batch retries without requiring a restart. Preserve all quarantine
 files for recovery, including partial copies.
+
+### Recovering a type-corrupted spool payload
+
+BLOB payloads still use `row-*.bin`, byte for byte, with no header. Other SQLite
+storage classes use `row-*.sqlite-value.json`: an ASCII JSON object with
+`version: 1`, `sqlite_type`, and `value`. The storage class comes from SQLite's
+`typeof(raw)`, not a guessed Python type. The encodings of `value` are:
+
+| `sqlite_type` | Encoding | Recover from a parsed JSON object `e` in Python |
+| --- | --- | --- |
+| `text` | Hexadecimal bytes from SQLite `CAST(raw AS BLOB)` | `bytes.fromhex(e["value"])` |
+| `integer` | Signed decimal string | `int(e["value"])` |
+| `real` | Python hexadecimal float string (including infinity) | `float.fromhex(e["value"])` |
+| `null` | JSON null | `None` |
+
+TEXT bytes are preserved without UTF-8 decoding, including invalid UTF-8 and
+embedded NULs. They reflect the database's text encoding (`PRAGMA encoding`;
+new spools use UTF-8). Numeric values retain their SQLite value, not a guessed
+original datagram spelling. A non-BLOB value is evidence of a damaged receipt,
+not necessarily a recoverable weather packet.
+
+Work on a verified copy with the storage owner; keep the original files. Check
+the JSON version and type before decoding. To reconstruct TEXT in a separate
+SQLite recovery database with the same text encoding, bind the recovered bytes
+to `CAST(? AS TEXT)`; bind the recovered integer, float or `None` normally. Do
+not insert recovered values into the active spool or publish them automatically.
+The file name identifies the quarantining process and sequence, not the original
+receipt UUID. A restart after a failed delete can leave another complete copy;
+keep both until recovery has reconciled them.
+
+The file is flushed and fsynced, then both quarantine and spool directories are
+fsynced, before the SQLite delete commits. A failed preservation or delete raises
+`weather_telemetry_drain_errors_total` and retains the pending row; storage recovery
+allows the retry and later receipts to drain. This counter counts failed attempts,
+not lost values. `weather_telemetry_spool_quarantined_rows_total` increments only
+after a successful delete; it counts rows, not files or retries. Both counters
+reset with the process. No new metric labels contain payloads or SQLite values.
+
+Roll back by reverting the image-pin commit, retaining every spool and quarantine
+file. The old image can run alongside the new quarantine files: it does not read
+or rewrite them. It still has the old non-BLOB quarantine defect, so do not use a
+rollback as a recovery procedure for pending type-corrupted rows.
 
 The drain sends up to 128 receipts per transaction and acknowledges (deletes) spool rows only after the CNPG commit returns. Each receipt runs in its own SAVEPOINT: a receipt that fails deterministically (parser or data error) is stored raw-only as `parse_state='quarantined'`, `parse_reason='drain_failed'` (or its admission reason, such as `missing_hub_identity`), counted in `weather_telemetry_drain_quarantined_total`, and the batch continues. Connection loss, deadlock or serialization failure, resource exhaustion, statement or lock timeout, and missing privileges (SQLSTATE classes 08, 40, 53, 57, codes 42501 and 55P03) are not the receipt's fault: they fail the whole batch, nothing is acknowledged, and the spool retries it. Counters advance only after the commit.
 
