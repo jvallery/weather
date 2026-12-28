@@ -44,19 +44,42 @@ def admitted(raw: bytes, tmp_path: Path) -> bool:
 def parsed(vector: dict[str, Any], tmp_path: Path) -> None:
     raw, expect = raw_input(vector["input"]), vector["expect"]
     packet = parse_packet(raw, NOW)
-    if "parse_state" in expect:
-        assert packet.state == expect["parse_state"]
-        assert packet.reason == expect.get("reason")
+    assert set(expect) <= {
+        "parse_state", "reason", "rows", "valid_rows", "quarantined_rows", "admitted",
+        "rain_mm", "rain_support_epochs", "wind_avg_support_epochs",
+    }
+    assert packet.state == expect.get("parse_state", "parsed")
+    assert packet.reason == expect.get("reason")
+    if "packet" in vector["input"]:
+        assert packet.envelope == json.loads(raw, parse_float=Decimal, parse_int=Decimal)
+    else:
+        assert packet.envelope is None and packet.rows == ()
     if "rows" in expect:
         assert len(packet.rows) == expect["rows"]
     if "valid_rows" in expect:
         assert sum(row.quality["valid"] for row in packet.rows) == expect["valid_rows"]
         quarantined = sum(row.quarantine_reason is not None for row in packet.rows)
         assert quarantined == expect["quarantined_rows"]
+        # Counts alone cannot detect a lost sibling replaced by a duplicate, or attach
+        # the invalid row's evidence to the wrong source observation.
+        assert packet.family == "obs_st"
+        assert [row.ordinal for row in packet.rows] == [0, 1, 2]
+        assert [row.source_ts for row in packet.rows] == [
+            Decimal(1700000000), None, Decimal(1700000060)
+        ]
+        assert [row.values["air_temperature"] for row in packet.rows] == [20, None, 21]
+        assert [row.quarantine_reason for row in packet.rows] == [
+            None, "invalid_source_time", None
+        ]
+        assert [row.quality["valid"] for row in packet.rows] == [True, False, True]
+        assert all(field.state == "absent" for field in packet.rows[1].fields.values())
     if "admitted" in expect:
         assert admitted(raw, tmp_path) is expect["admitted"]
     if "rain_mm" in expect:
-        row = packet.rows[0]
+        (row,) = packet.rows
+        assert row.family == "obs_st" and row.ordinal == 0
+        assert row.source_ts == Decimal(1700000000)
+        assert row.quality == {"valid": True, "reason": "valid", "invalid": []}
         assert row.values["precip_accumulated"] == expect["rain_mm"]
         assert row.support("precip_accumulated") == tuple(expect["rain_support_epochs"])
         assert row.support("wind_avg") == tuple(expect["wind_avg_support_epochs"])

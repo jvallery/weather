@@ -434,11 +434,17 @@ async def withdraw(target: UUID) -> None:
 def test_eligibility_matrix(tmp_path: Path) -> None:
     seeded = asyncio.run(seed(tmp_path))
     unpublished = asyncio.run(
-        put_asset(secrets.token_bytes(500), published="clock_timestamp() + interval '1 day'")
+        put_asset(b"synthetic unpublished", published="'infinity'::timestamptz")
     )
-    unavailable = asyncio.run(put_asset(secrets.token_bytes(500), state="unavailable"))
-    soon = asyncio.run(put_asset(secrets.token_bytes(500), embargo="clock_timestamp() + "
-                                 "interval '15 seconds'"))
+    unavailable = asyncio.run(put_asset(b"synthetic unavailable", state="unavailable"))
+    held = asyncio.run(put_asset(b"synthetic held embargo", embargo="'infinity'::timestamptz"))
+    embargo = datetime(2026, 7, 1, 12, tzinfo=UTC)
+    embargoed = asyncio.run(put_asset(
+        b"synthetic embargo boundary",
+        embargo="TIMESTAMPTZ '2026-07-01 12:00:00+00'",
+        published="TIMESTAMPTZ '2026-07-01 11:00:00+00'",
+    ))
+    asyncio.run(assert_embargo_boundary(embargoed, embargo))
     catalog_rows = asyncio.run(rows())
     public = [*seeded.video.values(), seeded.keogram["keogram"]]
     original = seeded.still["original"]
@@ -448,9 +454,8 @@ def test_eligibility_matrix(tmp_path: Path) -> None:
         reference = http(port, f"/media/{uuid4()}")
         assert reference.status == 404 and reference.header("etag") is None
         assert reference.header("content-length") == str(len(reference.body))
-        # Still embargoed by the database clock: the same 404 as an unknown ID.
         for method in ("GET", "HEAD"):
-            assert http(port, f"/media/{soon}", method).stable()[:2] == reference.stable()[:2]
+            assert http(port, f"/media/{held}", method).stable()[:2] == reference.stable()[:2]
         for asset_id in public:
             row = catalog_rows[asset_id]
             reply = http(port, f"/media/{asset_id}")
@@ -468,7 +473,7 @@ def test_eligibility_matrix(tmp_path: Path) -> None:
             f"/media/{seeded.still['still']}",
             f"/media/{unpublished}",
             f"/media/{unavailable}",
-            f"/media/{soon}",
+            f"/media/{held}",
             f"/media/{seeded.video_id}",
             f"/media/{str(seeded.video['poster']).upper()}",
             f"/media/{native['object_key']}",
@@ -494,24 +499,6 @@ def test_eligibility_matrix(tmp_path: Path) -> None:
                 reply = http(port, target, method, **headers)
                 assert reply.stable()[:2] == reference.stable()[:2], (target, method)
                 assert reply.body == (b"" if method == "HEAD" else reference.body), target
-        # The embargo is checked with the database clock at request time; equality serves.
-        async def embargo_passed() -> bool:
-            db = engine()
-            try:
-                async with db.connect() as connection:
-                    return bool((await connection.execute(text(
-                        "SELECT public_not_before <= clock_timestamp() FROM weather.media_asset "
-                        "WHERE id=:id"), {"id": soon})).scalar_one())
-            finally:
-                await db.dispose()
-
-        deadline = time.monotonic() + 30
-        while not asyncio.run(embargo_passed()):
-            assert time.monotonic() < deadline
-            time.sleep(0.2)
-        reply = http(port, f"/media/{soon}")
-        assert reply.status == 200
-        assert asyncio.run(view_uses_inclusive_embargo())
         # Withdrawal after a 200 gives the same 404 on the next request.
         poster = seeded.video["poster"]
         assert http(port, f"/media/{poster}").status == 200
@@ -520,16 +507,31 @@ def test_eligibility_matrix(tmp_path: Path) -> None:
         assert http(port, f"/media/{poster}").body == reference.body
 
 
-async def view_uses_inclusive_embargo() -> bool:
+async def assert_embargo_boundary(asset_id: UUID, embargo: datetime) -> None:
+    # Evaluate the installed view's actual predicates with a bound database clock.
+    # Its owner reads the underlying tables; the API role reads the security-barrier
+    # wrapper. No view or immutable asset row is changed to advance this test's clock.
     db = engine()
     try:
         async with db.connect() as connection:
+            await connection.execute(text("SET LOCAL search_path = pg_catalog"))
             definition = (await connection.execute(
                 text("SELECT pg_get_viewdef('weather.visible_asset'::regclass)"))).scalar_one()
+            fixed, replacements = re.subn(
+                r"(?:pg_catalog\.)?(?:clock_timestamp|now)\(\)",
+                "CAST(:as_of AS timestamptz)", str(definition).rstrip("; \n"),
+            )
+            assert replacements > 0
+            query = text(f"SELECT id FROM ({fixed}) AS eligible WHERE id=:id")
+            for instant, expected in (
+                (embargo - timedelta(microseconds=1), []),
+                (embargo, [asset_id]),
+                (embargo + timedelta(microseconds=1), [asset_id]),
+            ):
+                result = await connection.execute(query, {"id": asset_id, "as_of": instant})
+                assert list(result.scalars()) == expected, instant
     finally:
         await db.dispose()
-    flat = " ".join(str(definition).split())
-    return re.search(r"(\w+\.)?public_not_before <= clock_timestamp\(\)", flat) is not None
 
 
 def test_ranges_downloads_and_safari_sequence(tmp_path: Path) -> None:
