@@ -78,7 +78,7 @@ test("rapid changes abort earlier requests and only the last response renders", 
   }
   await textField(page).fill("fast rain"); await submit(page);
   await expect(page.getByText(/^Results for “fast rain”/)).toBeVisible();
-  // Deliver the real fixture responses late. Only the application may abort them;
+  // Attempt delivery of the real fixture responses late. Only the application may abort them;
   // routing must never manufacture the requestfailed events we assert below.
   await Promise.all([...held.values()].map(async (route) => route.fulfill({ response: await route.fetch() })));
   for (const route of held.values()) {

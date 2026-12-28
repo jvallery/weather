@@ -147,6 +147,7 @@ jobs:
     with:
       name: browser-${{ matrix.engine }}
       in-job-image: true
+      fetch-depth: 0
       run: |
         WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash ci/search-browser-probe.sh browser ${{ matrix.engine }}
       timeout-minutes: 30
