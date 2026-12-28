@@ -939,8 +939,8 @@ def test_pipeline_deployments_run_with_only_their_inputs() -> None:
         assert secrets == {
             "weather-pg-worker",
             "weather-pg-ca",
-            "weather-media-s3-writer",
-            "weather-originals-s3-writer",
+            "weather-media-s3-writer-v2",
+            "weather-originals-s3-writer-v2",
         }
         claims = {
             v["persistentVolumeClaim"]["claimName"]
