@@ -119,6 +119,8 @@ spec:
                   fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
             - name: DATABASE_CREDENTIAL_DIRECTORY
               value: /var/run/weather-db
+            - name: EDITORIAL_CREDENTIAL_DIRECTORY
+              value: /var/run/weather-editorial
             # 26 h: recovery.db_offsite_age_target_hours in weather-database-policy.
             - name: MAX_RPO_SECONDS
               value: '93600'
@@ -148,6 +150,9 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: editorial
+              mountPath: /var/run/weather-editorial
+              readOnly: true
           volumes:
           - name: drill
             configMap:
@@ -171,3 +176,14 @@ spec:
           - name: tmp
             emptyDir:
               sizeLimit: 64Mi
+          - name: editorial
+            projected:
+              defaultMode: 288
+              sources:
+              - secret:
+                  name: weather-pg-editor
+                  items:
+                  - key: username
+                    path: username
+                  - key: password
+                    path: password

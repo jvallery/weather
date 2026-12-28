@@ -13,9 +13,9 @@ it):
    dies before its cleanup is collected with the Job.
 3. Waits for the Cluster to be healthy (RTO: creation to healthy) and reads the time of the last
    replayed transaction from the recovery log (achieved RPO: drill start minus that time).
-4. Reads, as weather_api, the same row counts on the copy and on a production standby: the
-   station view, and the obs_st and rapid_wind rows inserted in the day before the restored
-   point (less a margin, so no transaction still open at that point is counted).
+4. Compares station and recent telemetry counts, plus all editorial revisions, event
+   revisions and films through the same cutoff, on the copy and a production standby.
+   A margin excludes transactions still open at the restored point.
 5. Deletes the copy and waits until its claims are gone; a failed run keeps it for inspection
    until the Job's TTL collects it.
 
@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         vector_default: str | None
         newest_rapid_wind: dt.datetime | None
 
+
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "copy.yaml"
 STORE = HERE / "drill.yaml"
@@ -76,6 +77,14 @@ LAST_XACT = re.compile(
 # inserted_at lies in (cutoff - 1 day, cutoff]; cutoff is the restored point less MARGIN.
 WINDOWED = ("public_api.obs_st", "public_api.rapid_wind")
 WHOLE = ("public_api.station",)
+# History is sparse: compare every row up to the cutoff, including private/withdrawn rows.
+# Revision timestamps are immutable; video created_at survives replacement/withdrawal and
+# application roles cannot update it or delete videos. Current public views are unsuitable.
+HISTORY = {
+    "weather.editorial_revision": "recorded_at",
+    "weather.weather_event_revision": "recorded_at",
+    "weather.video": "created_at",
+}
 MARGIN = dt.timedelta(minutes=10)
 WINDOW = dt.timedelta(days=1)
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
@@ -135,7 +144,7 @@ def last_transaction(log_text: str) -> dt.datetime | None:
 
 def compare(copy: dict[str, int], source: dict[str, int]) -> list[str]:
     problems = []
-    for name in (*WHOLE, *WINDOWED):
+    for name in (*WHOLE, *WINDOWED, *HISTORY):
         if copy.get(name) is None or source.get(name) is None:
             problems.append(f"{name}: missing")
         elif copy[name] != source[name]:
@@ -222,6 +231,27 @@ async def counts(dsn: dict[str, object], cutoff: dt.datetime) -> Counts:
         await conn.close()
 
 
+async def history_counts(
+    dsn: dict[str, object], cutoff: dt.datetime, *, standby: bool
+) -> dict[str, int]:
+    """Read immutable-history counts in one read-only snapshot; refuse a primary source."""
+    import asyncpg  # type: ignore[import-untyped]
+
+    conn = await asyncpg.connect(**dsn, timeout=30, command_timeout=120)
+    try:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            if standby and not await conn.fetchval("SELECT pg_is_in_recovery()"):
+                raise RuntimeError("history comparison source is not a standby")
+            return {
+                name: await conn.fetchval(
+                    f"SELECT count(*) FROM {name} WHERE {column} <= $1", cutoff
+                )
+                for name, column in HISTORY.items()
+            }
+    finally:
+        await conn.close()
+
+
 class Drill:
     def __init__(self) -> None:
         # Keep the default path compatible with an application-image rollback. An explicit
@@ -245,6 +275,12 @@ class Drill:
             "password": (user / "password").read_text().strip(),
             "database": "weather",
             "port": 5432,
+        }
+        editor = Path(os.environ["EDITORIAL_CREDENTIAL_DIRECTORY"])
+        self.editorial_credentials = {
+            **self.credentials,
+            "user": (editor / "username").read_text().strip(),
+            "password": (editor / "password").read_text().strip(),
         }
         self.ca = str(user / "ca.crt")
         self.receipt: dict[str, Any] = {
@@ -355,11 +391,13 @@ class Drill:
         self.receipt["started_at"] = started.isoformat()
         ok = False
         try:
+            self.receipt["step"] = "create copy"
             if self.get_copy():
                 raise RuntimeError(f"{COPY} exists: another drill is running or was kept")
             created = now()
             self.create()
             log("created", cluster=self.name, source_tier=SOURCE_TIER)
+            self.receipt["step"] = "recover copy"
             last = self.wait_healthy()
             healthy = now()
             self.receipt["ready"] = True
@@ -367,6 +405,7 @@ class Drill:
             copy_dsn = {**self.credentials, "host": self.name + "-rw", "ssl": "require"}
             tls = ssl.create_default_context(cafile=self.ca)
             source_dsn = {**self.credentials, "host": self.source_host, "ssl": tls}
+            self.receipt["step"] = "read telemetry"
             # Fall back to the newest restored row when the recovery log was not readable.
             probe = self.copy_counts(copy_dsn, now())
             point = last or probe["newest_rapid_wind"]
@@ -379,14 +418,38 @@ class Drill:
                 (healthy - point).total_seconds()
             )
             cutoff = point - MARGIN
+            self.receipt["window"] = [(cutoff - WINDOW).isoformat(), cutoff.isoformat()]
+            self.receipt["history_cutoff"] = cutoff.isoformat()
             copy = self.copy_counts(copy_dsn, cutoff)
             source = asyncio.run(counts(source_dsn, cutoff))
-            problems = compare(copy["rows"], source["rows"])
-            self.receipt["window"] = [(cutoff - WINDOW).isoformat(), cutoff.isoformat()]
             self.receipt["rows"] = {
                 name: {"copy": copy["rows"].get(name), "source": source["rows"].get(name)}
-                for name in (*WHOLE, *WINDOWED)
+                for name in (*WHOLE, *WINDOWED, *HISTORY)
             }
+            self.receipt["step"] = "read restored history"
+            copy["rows"].update(
+                asyncio.run(
+                    history_counts(
+                        {**copy_dsn, **self.editorial_credentials}, cutoff, standby=False
+                    )
+                )
+            )
+            for name in HISTORY:
+                self.receipt["rows"][name]["copy"] = copy["rows"][name]
+            self.receipt["step"] = "read standby history"
+            if not self.source_host.endswith("-ro"):
+                raise RuntimeError("history comparison requires a read-only service")
+            source["rows"].update(
+                asyncio.run(
+                    history_counts(
+                        {**source_dsn, **self.editorial_credentials}, cutoff, standby=True
+                    )
+                )
+            )
+            for name in HISTORY:
+                self.receipt["rows"][name]["source"] = source["rows"][name]
+            self.receipt["step"] = "compare counts"
+            problems = compare(copy["rows"], source["rows"])
             self.receipt["rows_match"] = not problems
             self.receipt["copy_in_recovery"] = copy["in_recovery"]
             self.receipt["vector"] = copy["vector"]
@@ -404,14 +467,17 @@ class Drill:
                 and self.receipt["rpo_seconds"] <= self.max_rpo
             )
         except Exception as err:  # report; the Job fails below
-            log("drill_error", error=f"{type(err).__name__}: {err}"[:500])
+            self.receipt["error"] = type(err).__name__
+            log("drill_error", step=self.receipt["step"], error=type(err).__name__)
         finally:
             if ok:
                 try:
+                    self.receipt["step"] = "cleanup copy"
                     self.delete()
                     self.receipt["cleanup"] = "removed"
                 except Exception as err:
-                    log("cleanup_error", error=f"{type(err).__name__}: {err}"[:500])
+                    self.receipt["error"] = type(err).__name__
+                    log("cleanup_error", error=type(err).__name__)
                     ok = False
             else:
                 # Kept for inspection; the Job's TTL deletes the Job and, through the owner
