@@ -352,6 +352,7 @@ class Spool:
     def acknowledge(self, rows: list[PendingReceipt]) -> None:
         """Caller may invoke this only after the CNPG transaction commit returned successfully."""
         with self._mutex:
+            removed = charged = 0
             with self._transaction():
                 for row in rows:
                     stored = (
@@ -364,8 +365,10 @@ class Spool:
                         .fetchone()
                     )
                     if stored:
-                        self._depth -= 1
-                        self._pending_bytes -= stored[0]
+                        removed += 1
+                        charged += stored[0]
+            self._depth -= removed
+            self._pending_bytes -= charged
             self._checkpoint()
 
     def oldest_received_ns(self) -> int | None:

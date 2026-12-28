@@ -554,6 +554,50 @@ def test_reopen_replays_same_uuid_and_bytes(tmp_path: Path) -> None:
         reopened.close()
 
 
+def test_acknowledge_commit_failure_keeps_accounting_and_retries(tmp_path: Path) -> None:
+    spool = Spool(tmp_path / "spool", 1 << 20)
+    try:
+        items = [receipt(spool, raw) for raw in (b"synthetic-first", b"synthetic-second")]
+        assert all(spool.append(item) for item in items)
+        batch = spool.batch()
+        assert len(batch) == 2
+        failures = 0
+
+        def fail_commit_once(action: int, operation: str | None, *args: object) -> int:
+            nonlocal failures
+            if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT" and failures == 0:
+                failures += 1
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def assert_accounting(expected: tuple[int, int]) -> None:
+            db = sqlite3.connect(spool.root / "active" / "records.sqlite")
+            try:
+                stored = db.execute(
+                    "SELECT count(*),coalesce(sum(charge),0) FROM receipt"
+                ).fetchone()
+            finally:
+                db.close()
+            stats = spool.stats()
+            assert stored == expected
+            assert (stats["depth"], stats["pending_bytes"]) == stored
+
+        pending = (2, sum(item.charge for item in items))
+        assert_accounting(pending)
+        spool._conn_required().set_authorizer(fail_commit_once)
+        with pytest.raises(sqlite3.DatabaseError):
+            spool.acknowledge(batch)
+        assert failures == 1
+        assert spool.batch() == batch
+        assert_accounting(pending)
+        spool.acknowledge(batch)
+        assert_accounting((0, 0))
+        spool.acknowledge(batch)
+        assert_accounting((0, 0))
+    finally:
+        spool.close()
+
+
 def test_one_bad_spool_row_is_quarantined_alone_and_draining_continues(tmp_path: Path) -> None:
     root = tmp_path / "spool"
     spool = Spool(root, 1 << 20)
