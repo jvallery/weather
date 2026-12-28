@@ -3,6 +3,7 @@
 # Render deploy/k8s with a pinned kustomize (same check as the native "manifests" step).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export UV_PYTHON="$(command -v python3)"
 version=v5.7.1
 sha=ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8
 tools="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/weather-kustomize-${version}"
@@ -23,6 +24,9 @@ quota_fit="${ESTATE_CI:-/opt/estate-ci}/quota-fit.py"
 if [[ -f "$quota_fit" ]]; then
   # The CI image has uv but no PyYAML in its python3 (see project-fit below). --root (not the
   # render above) lets the N-1 step compare with the base commit's render, not running pods.
+  if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+    uv run --no-project --with pyyaml==6.0.3 python ci/check-previous.py
+  fi
   PATH="$tools:$PATH" uv run --no-project --with pyyaml==6.0.3 python "$quota_fit" check --root deploy/k8s
 elif [[ -d "${ESTATE_CI:-/opt/estate-ci}" ]]; then
   echo "quota-fit.py not found in the estate-ci runner scripts" >&2; exit 1

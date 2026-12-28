@@ -1,6 +1,6 @@
 # Development and checks
 
-Toolchains: CPython 3.14.9, uv 0.13.5, Node 24.24.0, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
+Toolchains: CPython 3.14.11, uv 0.13.5, Node 24.24.0, pnpm 12.15.0, gitleaks 8.30.1, Syft 1.55.0 (image SBOMs only).
 Install these versions. Run `uv sync --frozen`, then
 `cd web && pnpm install --frozen-lockfile --ignore-scripts`.
 The three Node packages set `engineStrict: true` and `strictPeerDependencies: true` in their own
@@ -14,7 +14,10 @@ The CI entrypoint is `WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash 
 it takes uv, Node, pnpm and Python from the CI image. Each mode fetches the other tools that it needs,
 checksum-verified, into disposable `/tmp` storage. To raise a tool, change its address and checksum in
 `scripts/bootstrap_ci.py`, or `pnpm_version` in `scripts/bootstrap-ci.sh`: the checks fetch that version until the
-image has it.
+image has it. Python follows `.python-version`. Update the archive and checksum in
+`scripts/install-ci-python.sh` with that file. Both the toolbox build and jobs on an older toolbox
+use that installer. Bootstrap verifies the actual uv interpreter before running Python tests.
+Ruff and strict mypy include both the database and media restore drivers.
 
 Checks that do not need each other run side by side (`scripts/side_by_side.py`): each prints its output in one
 piece when it ends, all run to their end, and the last lines name those that failed. In CI, one that hangs is

@@ -183,8 +183,12 @@ The web Dockerfile pins the commissioned predecessor and retains its hashed asse
 `.weather-assets.json` with only that build's own path, size and SHA-256 identities before copying
 one predecessor. Subsequent builds read that inventory, verify every predecessor byte and reject
 filename collisions with different content. The closure is limited to 512 files / 64 MiB total and
-8 MiB per file; older ancestors do not accumulate. Repin `previous` to the live web digest in the same change as each web promotion (#21:
-the pin had stayed on the scaffold image, so a held tab's chunks 404ed after rollouts).
+8 MiB per file; older ancestors do not accumulate. When changing any web build input in
+`ci/images.tsv`, set `previous` in `Dockerfile.web` to the web digest deployed by the PR base.
+The manifests check compares it to the first parent of the tested merge. Update the branch if
+another web release lands first. A pin-only PR deploys the already built image and leaves
+`previous` alone. Editing it then would trigger another build. After a promotion this digest
+therefore trails the deployed image until the next web build change.
 A held tab that requests a chunk the new build no longer has reloads exactly once
 (`app/lib/chunk-reload.ts`, guarded by a `sessionStorage` timestamp); a second failure within 60 seconds
 surfaces instead of looping, and a tab still open at a later promotion gets one fresh recovery.

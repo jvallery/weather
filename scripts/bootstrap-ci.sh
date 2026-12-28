@@ -21,15 +21,18 @@ echo "CI toolchain: Node $(node --version), pnpm $(pnpm --version)"
 # exception (weather#336). For the same reason mypy and ruff write no cache; nothing reads it again.
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-${RUNNER_TEMP:-/tmp}/weather-ci-venv}"
 export MYPY_CACHE_DIR=/dev/null RUFF_NO_CACHE=true
-if [[ "${UV_PYTHON:-}" == /usr/local/bin/python3 ]]; then
-  [[ "$("$UV_PYTHON" -c 'import platform; print(platform.python_version())')" == 3.14.9 ]] || {
-    echo 'Preinstalled CI Python must be exactly 3.14.9' >&2
-    exit 2
-  }
-else
-  export UV_PYTHON_INSTALL_DIR="$WEATHER_CI_TOOLS/python"
-  uv python install 3.14.9
+# The runner image is pinned separately. Bridge a toolbox rollout with the same archive.
+if [[ " $* " != *" browser "* ]]; then
+  version=$(cat .python-version)
+  if [[ "$(python3 --version)" != "Python $version" ]]; then
+    mkdir -p "$WEATHER_CI_TOOLS"
+    bash scripts/install-ci-python.sh "$WEATHER_CI_TOOLS/python"
+    export PATH="$WEATHER_CI_TOOLS/python/bin:$PATH"
+  fi
+  export UV_PYTHON="$(command -v python3)"
+  uv sync --frozen
+  actual=$(uv run --frozen python --version)
+  echo "CI interpreter: $actual"
+  [[ "$actual" == "Python $version" ]]
 fi
-# The browser checks run no Python.
-[[ " $* " == *" browser "* ]] || uv sync --frozen
 exec "$@"

@@ -42,6 +42,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from typing import TypedDict
+
+    class Counts(TypedDict, total=False):
+        rows: dict[str, int]
+        in_recovery: bool
+        vector: str | None
+        vector_default: str | None
+        newest_rapid_wind: dt.datetime | None
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "copy.yaml"
@@ -76,7 +87,7 @@ def now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
-def log(event: str, **fields) -> None:
+def log(event: str, **fields: object) -> None:
     print(
         json.dumps({"event": event, "at": now().isoformat(), **fields}, sort_keys=True), flush=True
     )
@@ -90,7 +101,7 @@ def operation_from(job_name: str) -> str:
     return operation
 
 
-def manifest(operation: str, expires: str, owner: dict | None) -> str:
+def manifest(operation: str, expires: str, owner: dict[str, object] | None) -> str:
     """copy.yaml rendered for this run: the Cluster weather-pg-restore-drill-copy."""
     if not OPERATION.fullmatch(operation):
         raise ValueError("operation must be a 1-24 character DNS slug with alphanumeric ends")
@@ -140,14 +151,14 @@ class Kube:
 
     def request(
         self,
-        method,
-        path,
-        body=None,
-        query=None,
-        content_type="application/json",
-        raw=False,
-        missing_ok=False,
-    ):
+        method: str,
+        path: str,
+        body: str | dict[str, object] | None = None,
+        query: dict[str, str] | None = None,
+        content_type: str = "application/json",
+        raw: bool = False,
+        missing_ok: bool = False,
+    ) -> Any:
         url = API + path + ("?" + urllib.parse.urlencode(query) if query else "")
         if isinstance(body, dict):
             body = json.dumps(body)
@@ -181,13 +192,13 @@ class Kube:
         return json.loads(payload) if payload else None
 
 
-async def counts(dsn: dict, cutoff: dt.datetime) -> dict:
-    import asyncpg  # in the weather-app image
+async def counts(dsn: dict[str, object], cutoff: dt.datetime) -> Counts:
+    import asyncpg  # type: ignore[import-untyped]
 
     conn = await asyncpg.connect(**dsn, timeout=30)
     try:
         await conn.execute("SET default_transaction_read_only = on")
-        found: dict = {"rows": {}}
+        found: Counts = {"rows": {}}
         for name in WHOLE:
             found["rows"][name] = await conn.fetchval(f"SELECT count(*) FROM {name}")
         for name in WINDOWED:
@@ -236,7 +247,7 @@ class Drill:
             "port": 5432,
         }
         self.ca = str(user / "ca.crt")
-        self.receipt: dict = {
+        self.receipt: dict[str, Any] = {
             "source_tier": SOURCE_TIER,
             "source_path": SOURCE_PATH,
             "reader_store": READER_STORE,
@@ -245,8 +256,11 @@ class Drill:
             "job": self.job_name,
         }
 
-    def get_copy(self) -> dict | None:
-        return self.kube.request("GET", f"{CLUSTERS}/{COPY}", missing_ok=True)
+    def get_copy(self) -> dict[str, Any] | None:
+        copy: dict[str, Any] | None = self.kube.request(
+            "GET", f"{CLUSTERS}/{COPY}", missing_ok=True
+        )
+        return copy
 
     def claims(self) -> list[str]:
         items = self.kube.request(
@@ -307,7 +321,7 @@ class Drill:
             time.sleep(10)
         raise RuntimeError(f"no healthy copy within {self.recovery_timeout} s (phase {phase})")
 
-    def copy_counts(self, dsn: dict, cutoff: dt.datetime) -> dict:
+    def copy_counts(self, dsn: dict[str, object], cutoff: dt.datetime) -> Counts:
         """counts() on the copy, retried: CloudNativePG 1.31 replaces the restored Pod once, just
         after the restore, to drop the plugin sidecar. Read-only, so safe to repeat."""
         deadline = time.monotonic() + 600

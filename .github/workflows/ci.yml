@@ -27,7 +27,7 @@ jobs:
     with: {strict: true, runner: weather-ci-aggregate}
 
   # Path classes of a pull request (vendored estate-ci changes, context
-  # "changes / classify"). When every changed path is Markdown, deployment YAML or
+  # "changes / classify"). When every changed path is Markdown, non-release deployment YAML or
   # CI metadata (code == 'false'), integration and the browser engines do not start,
   # and unit runs only the test files that read deploy/ (scripts/ci.sh
   # unit-manifests); with no YAML change it does not start either. The shards are not
@@ -39,10 +39,14 @@ jobs:
   changes:
     uses: ./.github/workflows/estate-changes.yml
     with:
-      # Every manifest except deploy/k8s/database/cluster.yaml, which counts as code: scripts/ci_integration.sh
+      # Keep deploy/k8s/kustomization.yaml outside both lists so pins run all suites.
+      # The database cluster also counts as code because scripts/ci_integration.sh
       # reads the production PostgreSQL version from it. A new directory counts as code until it is listed here.
       manifests: >-
-        deploy/acceptance/**/*.yaml deploy/maintenance/*.yaml deploy/k8s/*.yaml
+        deploy/acceptance/**/*.yaml deploy/maintenance/*.yaml deploy/k8s/application.yaml
+        deploy/k8s/editor-ingress.yaml deploy/k8s/guardrails.yaml deploy/k8s/ingress.yaml deploy/k8s/namespace.yaml
+        deploy/k8s/network-policy.yaml deploy/k8s/node-recovery-fence-owner-read.yaml
+        deploy/k8s/serviceaccounts.yaml deploy/k8s/media-maintenance/*.yaml
         deploy/k8s/capture/*.yaml deploy/k8s/intel/*.yaml deploy/k8s/migrate/*.yaml deploy/k8s/pipeline/*.yaml
         deploy/k8s/preview/*.yaml deploy/k8s/receiver/*.yaml deploy/k8s/restore-drill/*.yaml
         deploy/k8s/scheduler/*.yaml deploy/k8s/search/*.yaml
@@ -55,13 +59,17 @@ jobs:
 
   # The same question for the browser engines alone. They test the web app against the fixed API and ingress in
   # web/e2e, so app/ and deploy/ reach them only through files in web/ that the lint and unit checks keep in step
-  # (web/app/generated, web/e2e/fixture-ingress.json). A change to these two directories, documents and CI
+  # (web/app/generated, web/e2e/fixture-ingress.json). Except for the release kustomization, a change to these two directories, documents and CI
   # metadata starts no engine. Add only what no browser test reads: every other path, a new directory included,
   # starts all three.
   browser-changes:
     uses: ./.github/workflows/estate-changes.yml
     with:
-      manifests: app/** deploy/** version-register.json
+      manifests: >-
+        app/** deploy/acceptance/** deploy/maintenance/** deploy/k8s/*/** version-register.json
+        deploy/k8s/application.yaml deploy/k8s/editor-ingress.yaml deploy/k8s/guardrails.yaml
+        deploy/k8s/ingress.yaml deploy/k8s/namespace.yaml deploy/k8s/network-policy.yaml
+        deploy/k8s/node-recovery-fence-owner-read.yaml deploy/k8s/serviceaccounts.yaml
       runner: weather-ci-aggregate
 
   # The former single `application` (~26 min) and `browser`
@@ -102,14 +110,28 @@ jobs:
       run: WEATHER_CI_IN_CLUSTER=1 WEATHER_CI_INTEGRATION_SHARD=${{ matrix.shard }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh integration
       timeout-minutes: 25
 
+  image-health:
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [app, web]
+    uses: ./.github/workflows/estate-checks.yml
+    with:
+      name: health-${{ matrix.service }}
+      runner: weather-buildcheck
+      run: bash ci/smoke.sh ${{ matrix.service }}
+      timeout-minutes: 10
+
   application:
-    needs: [changes, application-checks, application-unit, application-integration]
+    needs: [changes, application-checks, application-unit, application-integration, image-health]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/estate-checks.yml
     with:
       name: application
       runner: weather-ci-aggregate
-      run: bash scripts/ci-require-success.sh checks=${{ needs.application-checks.result }} unit=${{ (needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') && 'not-impacted' || needs.application-unit.result }} integration=${{ needs.changes.outputs.code == 'false' && 'not-impacted' || needs.application-integration.result }}
+      run: bash scripts/ci-require-success.sh checks=${{ needs.application-checks.result }} unit=${{ (needs.changes.outputs.code == 'false' && needs.changes.outputs.manifests == 'false') && 'not-impacted' || needs.application-unit.result }} integration=${{ needs.changes.outputs.code == 'false' && 'not-impacted' || needs.application-integration.result }} health=${{ needs.changes.outputs.code == 'false' && 'not-impacted' || needs.image-health.result }}
       timeout-minutes: 5
 
   browser-engine:

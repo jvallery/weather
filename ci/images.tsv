@@ -3,4 +3,4 @@
 # A row's path prefixes are every file its Dockerfile copies or reads, so a change that cannot alter the image starts no build.
 weather-app	Dockerfile.app	.	Dockerfile.app .dockerignore alembic.ini app/migrations/ app/weather/ pyproject.toml uv.lock requirements.lock .python-version scripts/weather LICENSE THIRD_PARTY_NOTICES.md docs/operations/ffmpeg.md
 weather-web	Dockerfile.web	.	Dockerfile.web .dockerignore web/ scripts/retain-web-assets.mjs LICENSE THIRD_PARTY_NOTICES.md
-weather-ci	Dockerfile.ci	.	Dockerfile.ci ci/browser/
+weather-ci	Dockerfile.ci	.	Dockerfile.ci ci/browser/ scripts/install-ci-python.sh

@@ -19,6 +19,8 @@ Prints metadata only (counts, bytes, content-hash keys, timings) and never a cre
 only on a pass, so the Job and the CronJob's last success record the verdict.
 """
 
+from __future__ import annotations
+
 import asyncio
 import datetime
 import hashlib
@@ -30,6 +32,10 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from weather.publish.objects import ObjectStore
 
 WORK = Path("/work")
 B2 = "https://s3.us-west-000.backblazeb2.com"
@@ -39,11 +45,11 @@ API = "http://127.0.0.1:8000"
 WEB = "http://localhost:3000"
 
 
-def log(**fields):
+def log(**fields: object) -> None:
     print(json.dumps(fields, sort_keys=True), flush=True)
 
 
-def probes_ok(p: dict) -> bool:
+def probes_ok(p: dict[str, int]) -> bool:
     """The restored site serves the day: media links, the unavailable state of the deleted
     still, the restored still; the deleted still and an original are not served."""
     return (
@@ -57,14 +63,14 @@ def probes_ok(p: dict) -> bool:
 
 
 def verdict(
-    tally: dict,
-    mismatches: list,
-    custody_missing: list,
-    deleted,
+    tally: dict[str, dict[str, int]],
+    mismatches: list[str],
+    custody_missing: list[str],
+    deleted: object | None,
     exact: bool,
-    reconcile: dict,
+    reconcile: dict[str, dict[str, Any]],
     rpo_ok: bool,
-    probes: dict,
+    probes: dict[str, int],
 ) -> bool:
     """Pass only when the positive pass copied every object of both buckets, the negative test
     marked exactly the deleted still, the RPO read is clean and the restored site serves."""
@@ -82,8 +88,12 @@ def verdict(
 
 
 def rpo_read(
-    candidates: list, states: list, start: float, control_ok: bool, control_failure=None
-) -> tuple:
+    candidates: list[dict[str, Any]],
+    states: list[str],
+    start: float,
+    control_ok: bool,
+    control_failure: str | None = None,
+) -> tuple[dict[str, object], list[str]]:
     """Achieved RPO from HEADs of the candidates (newest first) in custody.
 
     The custody reader holds readFiles without listFiles, so B2 answers a HEAD for a key it does
@@ -134,7 +144,7 @@ def rpo_read(
 DRILL_GARAGE = "http://127.0.0.1:3900"
 
 
-async def drill_delete(store, key: str) -> None:
+async def drill_delete(store: ObjectStore, key: str) -> None:
     """The negative test's only delete: refused unless the store is the pod's own Garage on
     loopback and the drill's weather-media bucket, so it can never reach a production store."""
     if getattr(store, "_origin", None) != DRILL_GARAGE or store.bucket != "weather-media":
@@ -152,7 +162,9 @@ def get(url: str) -> tuple[int, bytes]:
         return 0, b""
 
 
-def probe(day: str, ids: dict, deadline: float) -> tuple[dict, float]:
+def probe(
+    day: str, ids: dict[str, str | None], deadline: float
+) -> tuple[dict[str, int], float]:
     """Wait for the restored web to render the day page, then probe the three media ids."""
     status, body = 0, b""
     while time.time() < deadline:
@@ -174,7 +186,7 @@ def probe(day: str, ids: dict, deadline: float) -> tuple[dict, float]:
     return result, rendered
 
 
-async def fetch(custody, key: str, size: int, target: Path) -> str | None:
+async def fetch(custody: ObjectStore, key: str, size: int, target: Path) -> str | None:
     """Stream one custody object to `target`; return its SHA-256, or None when custody lacks it."""
     from weather.publish.objects import StoreError
 
