@@ -147,7 +147,14 @@ jobs:
     with:
       name: browser-${{ matrix.engine }}
       in-job-image: true
-      run: WEATHER_CI_IN_CLUSTER=1 WEATHER_BROWSER_PROJECT=${{ matrix.engine }} bash scripts/bootstrap-ci.sh bash scripts/ci.sh browser
+      run: |
+        WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash -euo pipefail -c '
+          pnpm --dir web install --frozen-lockfile --ignore-scripts
+          bash scripts/bootstrap-browser.sh
+          cd web
+          pnpm build
+          NODE_OPTIONS=--max-semi-space-size=1 pnpm test:browser --project ${{ matrix.engine }} --grep "rapid changes abort" --repeat-each 20
+        ' browser
       timeout-minutes: 30
 
   browser:

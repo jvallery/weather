@@ -60,12 +60,18 @@ test("request log: none on load or while typing, exactly one POST per submit, no
 });
 
 test("rapid changes abort earlier requests and only the last response renders", async ({ page }) => {
+  const started = Date.now();
+  const record = (event: string, query: string) => console.log(`search-order ${Date.now() - started}ms ${event} ${query}`);
+  for (const event of ["request", "requestfinished", "requestfailed"] as const) {
+    page.on(event, (request) => { if (isSearch(request)) record(event, request.postDataJSON().query); });
+  }
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) record("navigation", new URL(frame.url()).searchParams.get("q") ?? ""); });
   await page.goto(`/search/?q=rain&${BASE}`);
   await expect(page.getByText(/^Results for “rain”/)).toBeVisible();
   const aborted = page.waitForEvent("requestfailed", (request) => isSearch(request) && request.postDataJSON().query === "slow rain");
-  await textField(page).fill("slow rain"); await submit(page);
-  await textField(page).fill("slow showers"); await submit(page);
-  await textField(page).fill("fast rain"); await submit(page);
+  await textField(page).fill("slow rain"); record("submit", "slow rain"); await submit(page);
+  await textField(page).fill("slow showers"); record("submit", "slow showers"); await submit(page);
+  await textField(page).fill("fast rain"); record("submit", "fast rain"); await submit(page);
   await expect(page.getByText(/^Results for “fast rain”/)).toBeVisible();
   await aborted;
   // Well past the slow responses' 1.5 s: nothing older replaces the newest results.
