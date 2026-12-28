@@ -45,6 +45,31 @@ Role check: render `deploy/acceptance/restore/role-logins.yaml` with a unique
 operation and future expiry, apply it, read the Job log (role names and
 privilege booleans only), then delete the Job.
 
+## Database egress
+
+The instance policy in `deploy/k8s/database/network-policies.yaml` allows DNS,
+selected database peers, the current archive's S3 endpoint and the Kubernetes
+API endpoint port. It does not allow general outbound HTTPS on TCP 443. The
+API Service's 443 is translated to 6443 before policy enforcement; verify that
+behaviour again when changing the cluster's networking implementation.
+
+TCP 6443 remains a port-only exception: native NetworkPolicy cannot select the
+non-Pod API endpoints by Service or node, and private endpoint addresses are not
+published here. This still allows arbitrary destinations on 6443. Kubernetes
+RBAC does not close that network path. The restore drill has separate policies
+and retains HTTPS access to its off-site recovery source.
+
+Before changing this rule, rehearse fresh API connections, instance-manager
+restart and failover in a disposable cluster with the same plugin sidecar.
+After deployment, verify a fresh connection from an instance to a known reachable
+external TCP 443 endpoint is denied. Check `ContinuousArchiving`, observe a newly
+archived WAL segment, complete an
+on-demand base backup, and verify all instances and synchronous replication.
+Complete recovery verification with the next weekly restore drill or one on-demand
+drill. Watch `WeatherDbWalArchiveStale`
+and `WeatherDbBaseBackupStale`; revert the policy change immediately if archiving
+or instance management breaks.
+
 ## CPU saturation and read latency
 
 Compare the primary's CPU usage with its CFS throttled-period ratio and read-only

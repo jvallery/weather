@@ -69,13 +69,13 @@ spec:
               app.kubernetes.io/name: garage-hdd
       ports:
         - {port: 3900, protocol: TCP}
-    # B2 has dynamic addresses; the instance manager also requires the
-    # Kubernetes API (443 Service, 6443 endpoint after service translation).
-    # Native NetworkPolicy has no FQDN selector. Admit these TLS ports
-    # without publishing private API addresses; provider and Kubernetes RBAC
-    # restrict each identity's authority.
+    # The instance manager needs the Kubernetes API on TCP 6443 after Service
+    # translation. General HTTPS egress is not needed for the current archive.
+    # The API endpoints are not pods; native NetworkPolicy cannot select them
+    # by Service or node. Keep this port-only exception rather than publish
+    # private endpoint addresses. It still permits any destination on 6443;
+    # Kubernetes RBAC does not restrict those network destinations.
     - ports:
-        - {port: 443, protocol: TCP}
         - {port: 6443, protocol: TCP}
 ---
 apiVersion: networking.k8s.io/v1
