@@ -14,4 +14,4 @@ contains no private information.
 
 This smoke does not establish fresh Tempest data, accessibility, image/revision equality,
 24-hour probe continuity or recovery. Those are covered by the browser suite in CI, the probes
-and rules in jvallery/monitoring-stack and the checks in [deploy](deploy.md).
+and rules kept outside this repository and the checks in [deploy](deploy.md).

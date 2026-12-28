@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Import Tempest history from the verdify-platform database (#167).
 
-The greenhouse controller's TimescaleDB (`verdify-db` in `verdify-prod`, table `public.climate`)
-holds this station's outdoor readings from 2025-10-23, in US units, on two kinds of rows:
+The greenhouse controller's TimescaleDB holds this station's outdoor readings from 2025-10-23,
+in US units, on two kinds of rows:
 
 * Tempest rows (`wind_speed_avg_mph` present): the station's own report. Averaged wind is in
   `wind_speed_avg_mph`/`wind_direction_avg_deg` (`wind_speed_mph`/`wind_direction_deg` are rapid

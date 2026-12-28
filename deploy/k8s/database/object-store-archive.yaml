@@ -1,7 +1,6 @@
 # WAL archive and base backups of weather-pg (weather#334). The WAL archiver and the daily base
 # backup go to the NAS-backed Garage bucket weather-pg-archive, which the storage owner provides and
-# mirrors to B2 (custody prefix object-custody/weather-pg-archive/). That is the estate's backup
-# shape: one copy on the NAS, one in B2, none on a Longhorn volume.
+# mirrors to B2. That is the estate's backup shape: one copy on the NAS, one in B2, none on a Longhorn volume.
 # Credentials: Secret weather-pg-archive-s3-writer (bucket weather-pg-archive, read/write), minted
 # by the storage owner's Garage executor on 2026-11-28. No plaintext value is in Git. The keys this
 # store selects are attested in weather-pg-backup-credential-contract.yaml.

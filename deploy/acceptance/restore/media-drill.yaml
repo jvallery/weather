@@ -3,7 +3,7 @@
 # includes this directory's kustomization.yaml); the scripts are media-drill/, mounted from the
 # generated ConfigMap weather-media-restore-drill. It lives in namespace weather only because the
 # custody reader is referenced in place there, never copied. KubeCronJobSuccessStale (generic,
-# monitoring-stack) fires when no run succeeded for twice the interval plus slack. One run now:
+# kept outside this repository) fires when no run succeeded for twice the interval plus slack. One run now:
 #   python3 scripts/media_restore_drill.py run <id>
 # What one run does: media-drill/driver.py; its record: docs/operations/recovery.md.
 #
@@ -98,7 +98,6 @@ spec:
                 nodeSelectorTerms:
                 - matchExpressions:
                   - {key: agentfleet.vallery.net/control-plane, operator: NotIn, values: ['true']}
-                  - {key: kubernetes.io/hostname, operator: NotIn, values: [vm-k3s-node8]}
               # A run writes about 30 GB to the node's own disk: prefer a node that is labelled for that.
               preferredDuringSchedulingIgnoredDuringExecution:
               - weight: 100

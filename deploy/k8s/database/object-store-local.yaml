@@ -5,7 +5,7 @@
 # its history can still be restored until the storage owner deletes the bucket after the new
 # archive is proven; that deletion is separate and needs the maintainer's approval.
 # Credentials: Secret weather-pg-backup-s3-writer-k3s (bucket weather-pg, read/write), minted by
-# the Garage provisioning tool on 2026-10-31 and delivered from the secrets/weather bundle.
+# the Garage provisioning tool on 2026-10-31 and delivered from the encrypted Secret bundle.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:

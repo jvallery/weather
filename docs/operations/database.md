@@ -5,11 +5,14 @@ Application `weather` renders `deploy/k8s/database/`. The Cluster and
 ObjectStore carry `Prune=false,Delete=false`. **Never delete the Cluster, its
 PVCs or the namespace to redeploy.**
 
+Names in angle brackets stand for values kept outside this repository; see [private names](../runbooks/README.md#private-names).
+
 ## Topology and identities
 
-- Three instances on `longhorn-v1-rwo` (20Gi each), with required
+- Three instances on `<database-storage-class>` (20Gi each), with required
   anti-affinity on `topology.vallery.net/proxmox-host` and control-plane nodes
-  excluded. The first commissioning placed them on opal, oro and onyx. A soft spread over
+  excluded. The first commissioning used `<database-commissioning-host-a>`,
+  `<database-commissioning-host-b>` and `<database-commissioning-host-c>`. A soft spread over
   `vallery.net/power-circuit` keeps them on different power circuits when it can (#434).
   Quorum sync `ANY 1` with `synchronous_commit=on`.
 - Requests 1 CPU/1Gi and limits 4 CPU/2Gi per instance, plus the Barman sidecar
@@ -95,7 +98,7 @@ do not bypass admission or alert rules.
 
 - **One current backup path (weather#33, weather#334).** The Barman Cloud plugin
   writes WAL (`archive_timeout=300s`) and the daily base backup (09:15 UTC, on a
-  standby) to ObjectStore `weather-pg-archive` (bucket `weather-pg-archive` on the
+  standby) to ObjectStore `weather-pg-archive` (bucket `<nas-backup-bucket>` on the
   NAS-backed Garage, `retentionPolicy: 7d`; see "WAL archive" below).
   The declared PITR window is **7 days** (`recovery.pitr_window_days` in
   `ConfigMap/weather-database-policy`). The declared offsite age target is
@@ -104,28 +107,28 @@ do not bypass admission or alert rules.
   in Backblaze B2, and no backup on a Longhorn volume or on `garage-k3s` (which
   runs on Longhorn). The archive bucket is the NAS copy; the B2 copy is the
   storage owner's custody mirror of it. Add no backup target on `garage-k3s`.
-- **Retired local store.** `weather-pg-local` (bucket `weather-pg` on
+- **Retired local store.** `weather-pg-local` (bucket `<retired-local-backup-bucket>` on
   `garage-k3s`) took the archive until 2026-11-28. It stays declared with its
   data, has no `retentionPolicy` (nothing prunes it) and the instances can no
   longer reach it. Deleting that bucket is a separate, approved step; delete
   nothing in it before then. A restore from it now needs its own path: a drill
   Cluster whose isolation NetworkPolicy admits `garage-k3s` :3900 (the scheduled
   restore drill admits only B2) and whose ObjectStore
-  reads `s3://weather-pg/cnpg` with the old reader key, or a revert of the
+  reads `s3://<retired-local-backup-bucket>/<archive-prefix>` with the old reader key, or a revert of the
   repoint followed by an on-demand Backup.
-- **Offsite route of record.** The offsite copy of the database is
-  storage-infra's `object-custody-b2` mirror of bucket `weather-pg-archive`
-  (prefix `object-custody/weather-pg-archive/`; until 2026-11-28 the mirror of
-  bucket `weather-pg`), verified per object on B2. `WeatherOffsiteStale` reads
+- **Offsite route of record.** The offsite copy of the database is the
+  storage owner's `<custody-copy-job>` mirror of bucket `<nas-backup-bucket>`
+  (prefix `<database-custody-prefix>`; until 2026-11-28 the mirror of
+  bucket `<retired-local-backup-bucket>`), verified per object on B2. `WeatherOffsiteStale` reads
   the oldest of the last verified base custody, the last verified WAL custody
   and the newest base at the source,
   with a 36 h threshold. The newest base on B2 is normally about 43 h old (base
   at 09:15 UTC, copied by the next day's 06:15 UTC run); WAL keeps PITR current.
   That age is verification age, not restore proof: offsite RPO and RTO are
   measured by the weekly restore drill from B2 (see "Restore drill"). Longhorn B2
-  backups of the Garage volumes (storage-infra#1567) are no longer the
+  backups of the Garage volumes are no longer the
   database's offsite route.
-- Alerts (monitoring-stack): `WeatherDbBaseBackupStale` (>26 h) and
+- Alerts (rules kept outside this repository): `WeatherDbBaseBackupStale` (>26 h) and
   `WeatherDbWalArchiveStale` (>30 min). Inspect with
   `kubectl -n weather get backups.postgresql.cnpg.io,scheduledbackups,objectstores`
   (use the qualified `backups` name; other CRDs share it) and
@@ -138,10 +141,10 @@ do not bypass admission or alert rules.
 ### WAL archive (weather#334)
 
 The WAL archiver and the daily base backup write to ObjectStore `weather-pg-archive`
-(bucket `weather-pg-archive` on the NAS-backed Garage in the cluster, retention 7 days), so
+(bucket `<nas-backup-bucket>` on the NAS-backed Garage in the cluster, retention 7 days), so
 archiving continues during a WAN outage. While the NAS-backed Garage is unreachable, WAL
 archiving fails and `pg_wal` grows until it is back; watch the volume.
-The restore drill reads the B2 custody copy of `weather-pg-archive`, not the archive itself
+The restore drill reads the B2 custody copy of `<nas-backup-bucket>`, not the archive itself
 (see "Restore drill"). The retired store `weather-pg-local` (to 2026-11-28) stays declared
 for its history.
 The writer and reader Secrets (`weather-pg-archive-s3-{writer,reader}`) are provided by the
@@ -278,8 +281,8 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
 2. Renders `copy.yaml` and creates that one-instance Cluster. It recovers to the end of the
    WAL the B2 custody copy holds through ObjectStore `weather-pg-restore-drill-reader`
    (`drill.yaml`, also at `deploy/acceptance/restore/drill.yaml`, kept by Argo CD:
-   `s3://object-custody-vallery/object-custody/weather-pg-archive/cnpg`, read-only key
-   `weather-custody-restore-reader`, referenced in place), with no WAL archiver, on a volume
+   `s3://<custody-bucket>/<database-custody-prefix><archive-prefix>`, read-only key
+   `<custody-reader-secret>`, referenced in place), with no WAL archiver, on a volume
    whose reclaim policy is Delete, owned by the Job. RBAC cannot limit `create` by name, so
    the estate's admission policy `weather-restore-drill-boundary` admits a Cluster from the
    drill's ServiceAccount only with that name, no `plugins`, no `backup` and that reader
@@ -706,8 +709,8 @@ current package versions alongside pinned Python tzdata/IANA versions; it never
 changes global timezone configuration or `TZPATH`.
 It is the CI validation image, not an application runtime or another database
 service. Build it through `build.yml` (row `weather-ci` in `ci/images.tsv`), pin
-its returned digest as the `weather-ci` runner set's `job_image` in jvallery/estate-ci
-`runners.yaml`, and run the normal bootstrap plus `scripts/ci.sh all` in that image.
+its returned digest as the `weather-ci` runner set's `job_image` in the
+maintainer's CI runner configuration, and run the normal bootstrap plus `scripts/ci.sh all` in that image.
 
 `ci.sh integration` delegates `scripts/ci_integration.sh`. The script refuses
 non-Linux, root or out-of-cluster execution; it creates an isolated temporary

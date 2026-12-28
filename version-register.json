@@ -1,5 +1,4 @@
 {
-  "$schema": "https://github.com/jvallery/estate-ci/blob/main/deploy/foundation/schemas/version-register.schema.json",
   "schema_version": 1,
   "owner": "jvallery/weather",
   "components": [
@@ -46,11 +45,11 @@
     {
       "component": "weather-ci",
       "kind": "tool",
-      "notes": "CI job image built here. The installed digest is a historical observation at read_at; the authoritative CI job-image pin lives in estate-ci runners.yaml.",
+      "notes": "CI job image built here. The installed digest is a historical observation at read_at; the authoritative CI job-image pin is in the maintainer's runner configuration, outside this repository.",
       "installed": {
         "digest": "sha256:6c10ebd4ddb8326727fb0f7d2bf6bcfea9bf1dec4a356f82a74dd8a7537a3baa",
         "image": "registry.vallery.net/jvallery/weather-ci",
-        "source": "jvallery/estate-ci runners.yaml (weather job_image); built from Dockerfile.ci by .github/workflows/build.yml",
+        "source": "the maintainer's CI runner configuration (weather job_image); built from Dockerfile.ci by .github/workflows/build.yml",
         "read_at": "2026-11-18"
       },
       "upstream": {
@@ -66,7 +65,7 @@
     {
       "component": "python",
       "kind": "runtime",
-      "notes": "Digest-preserving mirror of docker.io/library/python. weather-app runs the Debian 13 trixie variant (weather#289); the bookworm digest 3fe1a0b6 stays mirrored as a shared base for jvallery/docs.",
+      "notes": "Digest-preserving mirror of docker.io/library/python. weather-app runs the Debian 13 trixie variant (weather#289); the bookworm digest 3fe1a0b6 stays mirrored as a shared base for another service.",
       "installed": {
         "version": "3.14.11-slim-trixie",
         "digest": "sha256:8548aabd3961a19911cca28aabb3791b9301a018a99af27e5105b49db1b15b12",

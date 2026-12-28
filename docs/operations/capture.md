@@ -1,15 +1,17 @@
 # Snapshot collector operation
 
 Three collectors (`collector-skycam-east`, `collector-skycam-west`, `collector-frontyard-1`)
-write sealed chunks to the Obsidian staging share (#4). They are the only input to the
+write sealed chunks to the staging share on the NAS (`<staging-nas>`) (#4). They are the only input to the
 renderer (#15), keograms, hourly stills and delayed previews. Public requests never
 trigger camera access.
+
+Names in angle brackets stand for values kept outside this repository; see [private names](../runbooks/README.md#private-names).
 
 ## Deployment
 
 Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 
-- PVC `weather-staging` binds the storage-infra#1106 PV (300 GiB hard quota, soft
+- PVC `weather-staging` binds the storage owner's static PV (300 GiB hard quota, soft
   NFSv4.1 mount, Retain, `Prune=false,Delete=false`). Each collector mounts it once at
   `/staging`; `tmp/` and `sealed/` must stay on that one mount (a cross-mount seal rename
   fails with EXDEV).
@@ -20,7 +22,7 @@ Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 - ConfigMap `collector-capture-<hash>` (from `capture/capture.json`) plus the Downward API
   `POD_UID` are projected read-only at `/etc/weather/capture`. The hash suffix rolls the
   three collectors on any change. `phase_ms` defaults per camera: 0, 333, 667 ms.
-- Secret `weather-camera-<camera>` (bundle `secrets/weather` in jvallery/estate-platform) is mounted as files at
+- Secret `weather-camera-<camera>` (bundle `<private-weather-bundle>`) is mounted as files at
   `/run/secrets/camera`, mode 0440.
 - Network: namespace `default-deny`, NetworkPolicy `collector` (metrics ingress on 9000 from
   `observability` only, no egress), and the agents-owned `collector-<camera>-egress`, which
@@ -83,7 +85,7 @@ Only the pipeline pods' staging cleanup (#19,
 their rendering, keogram, hourly archive and preview obligations are satisfied. It is
 enabled on all three pipelines. If cleanup stops, sealed input and mezzanines accumulate;
 use the linked capacity projection and current free space to estimate the remaining runway.
-Alert `WeatherStagingOccupancyHigh` (monitoring-stack, thresholds 70/85/90%) fires on
+Alert `WeatherStagingOccupancyHigh` (kept outside this repository, thresholds 70/85/90%) fires on
 `weather_capture_staging_ratio`.
 Watch `weather_capture_staging_ratio` (or `df` on `/staging` inside a collector). If it
 approaches 0.70, scale all three collectors to 0 through Git (below) and leave them there
@@ -101,12 +103,12 @@ the collector itself stops writing JPEG payloads (below).
 - **Cadence change:** edit `capture.json` and the pipelines' `WEATHER_PIPELINE_CADENCE_MS`
   together, record the epoch above, merge.
 - **Credential rotation (with Sentinel):** the camera credential is the Sentinel/Frigate
-  default; rotate it with the sentinel owner, then update the `secrets/weather` bundle
+  default; rotate it with the sentinel owner, then update the `<private-weather-bundle>` bundle
   Secret. Restart each collector after the new Secret is live (projected files update, but the
   collector reads them once at start). Expect `authentication` results until both sides match.
 - **NAS outage:** the soft mount returns errors; the collector abandons its own chunk, backs
   off and records `persist_failed` loss ranges. Gaps are explicit; nothing spills to node
-  storage. Restore the NAS (storage-infra); no collector action is needed.
+  storage. Restore the NAS (storage owner); no collector action is needed.
 - **Staging full:** see the occupancy plan. Do not delete sealed input.
 - **Frigate regression:** if Frigate camera fps, skipped fps, errors or restarts regress for
   `skycam_east`, `skycam_west` or `frontyard_1`, scale all three collectors to 0 through Git
@@ -193,7 +195,7 @@ Stop/recover a single camera by scaling its exact commissioned StatefulSet only;
 retain sealed and uncertain tmp input for scheduler reconciliation. Restart does not
 require database or camera management access. Camera egress rules and private
 addresses stay in the encrypted owner overlay. Rule/probe extension is tracked with
-commissioning and monitoring-stack#1072; no alert delivery is claimed by this file.
+commissioning; no alert delivery is claimed by this file.
 
 Validation: `scripts/ci.sh lint typecheck unit` covers small pure checks. The
 `integration` mode requires `WEATHER_CI_IN_CLUSTER=1` and runs the fake-camera

@@ -4,7 +4,7 @@ Decision: use the two **unmodified** Fontsource 5.3.0 WOFF2 members below as loc
 
 ## Evidence chain
 
-The active WordPress source migration record points to historical `jvallery/vallery.net` revision `b125a47c4440b3e16551b369c3b9f34014124f37`. Its package-lock pins both Fontsource packages at 5.3.0 with SHA-512 integrity values. On 2026-10-23 the exact npm registry archives were fetched into memory, bounded below 8 MB each, and independently matched those lockfile integrities. No package was installed and no package code/script was executed.
+The active WordPress source migration record points to a historical revision of the vallery.net site repository, `b125a47c4440b3e16551b369c3b9f34014124f37`. Its package-lock pins both Fontsource packages at 5.3.0 with SHA-512 integrity values. On 2026-10-23 the exact npm registry archives were fetched into memory, bounded below 8 MB each, and independently matched those lockfile integrities. No package was installed and no package code/script was executed.
 
 Each selected archive member exactly matches the corresponding font bytes at WordPress revision `7d7e5c4b0588f1a323221111dba5df14646aec98`, which the earlier live HTTP readback independently matched. The [machine-readable receipt](../research/font-provenance.json) records archive URLs, exact integrity, member hashes, license hashes and package metadata. The [live theme receipt](../research/theme-evidence.json) remains a historical observation; its then-open licensing limitation is resolved by this later evidence, not silently rewritten.
 

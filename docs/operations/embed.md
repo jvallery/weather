@@ -1,7 +1,7 @@
 # Current-weather embed
 
 Weather #45 owns the child at `https://weather.vallery.net/embed/weather/`;
-jvallery/wordpress#242 owns the parent CSP `frame-src` and the homepage
+The homepage's own repository owns the parent CSP `frame-src` and the homepage
 block.
 
 The SSR card (`web/app/routes/embed.weather.tsx`) reads `/api/v1/weather/current`
@@ -34,7 +34,8 @@ ever served from www. Never add wildcards, localhost or the WordPress admin orig
 
 ## Parent contract
 
-The parent iframe URL is fixed as above, with title `Current weather in Longmont`
+The parent iframe URL is fixed as above, with title `Current weather in <station-town>`
+(`<station-town>` is a [private name](../runbooks/README.md#private-names))
 and `loading="lazy"`. It is 24rem high when the container is at least 48rem wide,
 and 36rem below that width. Content may scroll inside the frame; it is never
 clipped. The card's region and its Open Weather link are keyboard reachable; the

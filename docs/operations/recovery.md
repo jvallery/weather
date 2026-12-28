@@ -433,11 +433,13 @@ proxy as an exact transaction-level RPO.
 
 ## What can be restored, and from where
 
+Names in angle brackets stand for values kept outside this repository; see [private names](../runbooks/README.md#private-names).
+
 | Data | Production store | Offsite custody | Restore reader |
 |---|---|---|---|
-| `weather-media` objects (video, poster, keogram, still, sidecar) | Garage bucket `weather-media` | B2 `object-custody-vallery`, prefix `object-custody/weather-media/` | Secret `weather-custody-restore-reader` |
-| `weather-originals` hourly originals | Garage bucket `weather-originals` | B2 `object-custody-vallery`, prefix `object-custody/weather-originals/` | same |
-| Catalog rows (`weather.media_asset`) | CNPG `weather-pg` | B2 `object-custody-vallery`, prefix `object-custody/weather-pg-archive/` (the custody copy of the Barman archive, base + WAL; the weather-pg drill's source) | Secret `weather-custody-restore-reader` |
+| `weather-media` objects (video, poster, keogram, still, sidecar) | Garage bucket `<media-bucket>` | B2 `<custody-bucket>`, prefix `<media-custody-prefix>` | Secret `<custody-reader-secret>` |
+| `weather-originals` hourly originals | Garage bucket `<originals-bucket>` | B2 `<custody-bucket>`, prefix `<originals-custody-prefix>` | same |
+| Catalog rows (`weather.media_asset`) | CNPG `weather-pg` | B2 `<custody-bucket>`, prefix `<database-custody-prefix>` (the custody copy of the Barman archive, base + WAL; the weather-pg drill's source) | Secret `<custody-reader-secret>` |
 
 The custody reader is used where it already lives, in namespace `weather`. It is
 never copied. A 403 response alone does not prove an object is absent. During the
@@ -532,7 +534,7 @@ The first run of the scheduled drill: a Job created from the CronJob.
 | Date | 2026-11-28, catalog restore started 15:23:49Z, copy started 15:24:57Z, page rendered 15:32:03Z, Job complete 15:32:38Z |
 | Revision | `1bc4cf6837ff4cb5bc7df9bcda28ebf83d5c45c7` (`main`, #342) |
 | Digests | api and driver `weather-app@sha256:78c17c15…`; web `weather-web@sha256:9b0a7820…`; catalog `postgresql:16.16-system-trixie@sha256:d7289505…`; Garage `garage-runtime-deadline@sha256:f54c84df…` |
-| Source tier | B2 (`object-custody-vallery` for objects; the custody copy of `weather-pg-archive`, base `20261128T073424`, replayed to 2026-11-28T07:36:41Z, for the catalog) |
+| Source tier | B2 (`<custody-bucket>` for objects; the custody copy of `<nas-backup-bucket>`, base `20261128T073424`, replayed to 2026-11-28T07:36:41Z, for the catalog) |
 | Day | 2026-11-21 (seven days back, picked by the run): 588 available catalog rows (19259 rows on other days scoped out) |
 | Positive pass | `weather-media` 516 of 516 copied (4.28 GB); `weather-originals` 72 of 72 copied (116 MB). Missing from custody: 0. SHA-256 mismatches: 0 |
 | Negative test | One still deleted from the drill Garage. Reconcile: `weather-media` 516 checked, 515 present, 1 missing marked `unavailable` (exactly the deleted still); `weather-originals` 72 present. Rows marked `unavailable` in the day: 1, expected 1 |
@@ -548,7 +550,7 @@ The first run of the scheduled drill: a Job created from the CronJob.
 | Date | 2026-11-17, copy started 06:49:36Z, page rendered 06:59:25Z |
 | Revision | `f1bdd2aab0ff8a567d342aebbcafd1c682188047` (branch `w5c/wx77-media-drill`) |
 | Digests | api and driver `weather-app@sha256:44c3c174…`; web `weather-web@sha256:084d8a36…`; catalog `postgresql:16.16-system-trixie@sha256:d7289505…`; Garage `garage-runtime-deadline@sha256:f54c84df…` |
-| Source tier | B2 (`object-custody-vallery` for objects; `weather-db-vallery` base `20261031T091501` for the catalog, replayed to 2026-10-31T11:19:41Z) |
+| Source tier | B2 (`<custody-bucket>` for objects; `<retired-direct-backup-bucket>` base `20261031T091501` for the catalog, replayed to 2026-10-31T11:19:41Z) |
 | Day | 2026-10-29: 588 available catalog rows (2898 rows on other days scoped out) |
 | Objects | `weather-media` 516 rows: 515 copied, 1 withheld (3.36 GB). `weather-originals` 72 copied (114 MB). Missing from custody: 0. SHA-256 mismatches: 0 |
 | Reconcile | `weather-media`: 516 checked, 515 present, 1 missing marked `unavailable` (exactly the withheld still). `weather-originals`: 72 present |

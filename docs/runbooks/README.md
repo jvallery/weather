@@ -25,3 +25,13 @@ find the right one.
 | [time-model.md](../operations/time-model.md) | The shared time model |
 | [ffmpeg.md](../operations/ffmpeg.md) | The pinned FFmpeg build (an input of the `weather-app` image) |
 | [public-launch.md](../operations/public-launch.md) | The read-only public edge smoke |
+
+## Private names
+
+This repository is public, so its runbooks write the names of hosts, networks, recovery copies and
+other projects as placeholders in angle brackets, such as `<custody-bucket>`. The maintainer keeps
+one table outside this repository with the value of each placeholder. Substitute the values before
+you run a command, including inside a URL, and never paste a resolved name into a public issue,
+pull request or log. A prefix placeholder (`<...-custody-prefix>`) stands for a value that already
+ends in a slash. `<context>`, `<id>` and `<camera>` are ordinary arguments, explained where they
+are used.
