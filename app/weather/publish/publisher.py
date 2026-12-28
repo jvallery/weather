@@ -112,6 +112,7 @@ def put_fence(engine: AsyncEngine, item: StagedObject, guard: Guard | None = Non
             attempt = await catalog.start_put(connection, item.bucket, item.key)
             if guard is not None:
                 await guard(connection)
+        settled = False
 
         async def settle(outcome: str) -> None:
             nonlocal settled
@@ -119,7 +120,6 @@ def put_fence(engine: AsyncEngine, item: StagedObject, guard: Guard | None = Non
                 await catalog.finish_put(connection, attempt, outcome)
             settled = True
 
-        settled = False
         try:
             try:
                 yield
