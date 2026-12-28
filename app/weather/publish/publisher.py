@@ -8,10 +8,11 @@ time per camera, and a multipart upload is always aborted on error.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from .model import (
     StagedObject,
     role_class,
 )
-from .objects import READ_CHUNK, ObjectStore, StoreError
+from .objects import READ_CHUNK, Fence, ObjectStore, StoreError
 
 LOG = logging.getLogger("weather.publish")
 # Catalog writes that must commit in the same transaction as the publication (#38's selection
@@ -96,7 +97,39 @@ async def verify(store: ObjectStore, item: StagedObject, *, keep: bool = False) 
     return data
 
 
-async def upload(store: ObjectStore, item: StagedObject, file: ProductFile) -> None:
+def put_fence(engine: AsyncEngine, item: StagedObject, guard: Guard | None = None) -> Fence:
+    """The durable attempt around the one request that can create `item`.
+
+    It commits before the request and is settled only by that request's terminal answer.
+    Anything else (timeout, 5xx, cancellation, process or database loss) leaves it unresolved,
+    and lifecycle GC and purge refuse the key: the PUT may still finish after a DELETE.
+    `guard` runs in the reserving transaction, after the key lock.
+    """
+
+    @contextlib.asynccontextmanager
+    async def fence() -> AsyncIterator[None]:
+        async with engine.begin() as connection:
+            attempt = await catalog.start_put(connection, item.bucket, item.key)
+            if guard is not None:
+                await guard(connection)
+        try:
+            yield
+        except BaseException as error:
+            if not (isinstance(error, StoreError) and error.settled):
+                metrics.PUTS_UNCERTAIN.labels(item.asset_class).inc()
+                raise
+            async with engine.begin() as connection:
+                await catalog.finish_put(connection, attempt, "refused")
+            raise
+        async with engine.begin() as connection:
+            await catalog.finish_put(connection, attempt, "acknowledged")
+
+    return fence
+
+
+async def upload(
+    engine: AsyncEngine, store: ObjectStore, item: StagedObject, file: ProductFile
+) -> None:
     existing = await store.head(item.key)
     if existing is not None:
         if existing.size != item.size or existing.sha256 != item.sha256:
@@ -109,6 +142,7 @@ async def upload(store: ObjectStore, item: StagedObject, file: ProductFile) -> N
         content_type=item.content_type,
         path=file.path,
         data=file.data,
+        fence=put_fence(engine, item),
     )
     if not created:
         # A concurrent writer created it first; the readback below decides.
@@ -156,7 +190,7 @@ class Publisher:
             )
         sidecar = None
         for item in objects:
-            await upload(self._store(item), item, files[item.role])
+            await upload(self._engine, self._store(item), item, files[item.role])
         for item in objects:
             data = await verify(self._store(item), item, keep=item.asset_class == "sidecar")
             if item.asset_class == "sidecar":

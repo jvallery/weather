@@ -159,27 +159,38 @@ def test_sidecar_repair_rechecks_after_head_inside_transaction(
         events.append("begin")
         try:
             yield db
-        finally:
-            events.append("end")
+        except BaseException:
+            events.append("rollback")
+            raise
+        events.append("commit")
 
     monkeypatch.setattr(db, "begin", transaction)
 
     async def head(key: str) -> None:
         events.append("head")
 
+    async def start(*args: Any) -> int:
+        events.append("reserve")
+        return 1
+
+    async def finish(connection: Any, attempt: int, outcome: str) -> None:
+        events.append(outcome)
+
     async def eligible(*args: Any) -> bool:
         events.append("recheck")
-        assert events == ["head", "begin", "recheck"]
         if isinstance(eligibility, Exception):
             raise eligibility
         return eligibility
 
-    async def put(*args: Any, **kwargs: Any) -> None:
-        events.append("put")
+    async def put(*args: Any, fence: Any, **kwargs: Any) -> None:
+        async with fence():
+            events.append("put")
 
     async def verify(*args: Any, **kwargs: Any) -> None:
         events.append("verify")
 
+    monkeypatch.setattr(catalog, "start_put", start)
+    monkeypatch.setattr(catalog, "finish_put", finish)
     monkeypatch.setattr(catalog, "lock_sidecar_repair", eligible)
     monkeypatch.setattr("weather.publish.reconcile.verify", verify)
     store: Any = SimpleNamespace(
@@ -189,4 +200,9 @@ def test_sidecar_repair_rechecks_after_head_inside_transaction(
     restored = eligibility is True
     assert result["sidecars_restored"] == int(restored)
     assert result["errors"] == 0
-    assert events == ["head", "begin", "recheck", *(["put", "verify"] if restored else []), "end"]
+    # The recheck and the durable attempt commit together, before any request; an ineligible
+    # asset leaves neither an attempt nor a request.
+    assert events == ["head", "begin", "reserve", "recheck", *(
+        ["commit", "put", "begin", "acknowledged", "commit", "verify"]
+        if restored else ["rollback"]
+    )]

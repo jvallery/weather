@@ -32,6 +32,13 @@ RECONCILE_ERRORS = Counter(
     "Reconciler failures by fixed stage",
     ["stage"],
 )
+PUTS_UNCERTAIN = Counter(
+    "weather_publish_put_uncertain_total",
+    "Object PUTs that ended without a terminal answer; their durable attempts block deletion",
+    ["class"],
+)
+
+
 class PendingAge:
     """An unknown database observation must not be exported as a reassuring zero."""
 

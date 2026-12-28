@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
 from test_publish_integration import (
     DEADLINE,
     clean_test_database,  # noqa: F401 -- shared autouse fixture
@@ -97,6 +96,7 @@ def test_sidecar_repair_lifecycle(
                 monkeypatch.setattr(catalog, "lock_sidecar_repair", AsyncMock(
                     return_value=transition != "available",
                 ))
+                monkeypatch.setattr(catalog, "lock_objects", AsyncMock())
             result = await reconcile(db, buckets, older_than=timedelta(0))
             assert changed
             assert result["errors"] == 0
@@ -121,61 +121,6 @@ def test_sidecar_repair_lifecycle(
 
     if mutate:
         with pytest.raises(AssertionError, match="repair eligibility"):
-            asyncio.run(check())
-    else:
-        asyncio.run(check())
-
-
-@pytest.mark.parametrize("mutate", [False, True], ids=["guarded", "broken-row-lock"])
-def test_sidecar_repair_holds_lifecycle_locks_through_put(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutate: bool,
-) -> None:
-    async def check() -> None:
-        db = engine()
-        buckets = stores()
-        store = buckets["weather-media"]
-        try:
-            published = await Publisher(db, buckets).publish(
-                video(media(tmp_path), day=date(2020, 1, 1)),
-                expected_revision=0, deadline=DEADLINE,
-            )
-            async with db.connect() as connection:
-                row = (await catalog.current_sidecars(connection, after=None, limit=100))[0]
-            await store.delete(row.object_key)
-            original_put = store.put
-
-            async def put(key: str, **kwargs: Any) -> Any:
-                async with db.begin() as connection:
-                    assert not (await connection.execute(text(
-                        "SELECT pg_try_advisory_xact_lock(hashtextextended(:key,29))"
-                    ), {"key": f"object:{key}"})).scalar_one()
-                    blocked = False
-                    try:
-                        async with connection.begin_nested():
-                            await connection.execute(text(
-                                "SELECT id FROM weather.media_asset WHERE id=:id FOR UPDATE NOWAIT"
-                            ), {"id": published.assets["sidecar"]})
-                    except DBAPIError as error:
-                        assert getattr(error.orig, "sqlstate", None) == "55P03"
-                        blocked = True
-                    assert blocked, "expiry row lock must cover PUT"
-                return await original_put(key, **kwargs)
-
-            monkeypatch.setattr(store, "put", put)
-            if mutate:
-                original_text = catalog.text
-                monkeypatch.setattr(catalog, "text", lambda sql: original_text(
-                    sql.replace("FOR UPDATE OF m", "")
-                ))
-            assert (await reconcile(db, buckets))["sidecars_restored"] == 1
-            assert (await expire(db, LifecycleSettings(retention_enabled=True)))["expired"] > 0
-        finally:
-            for each in buckets.values():
-                await each.aclose()
-            await db.dispose()
-
-    if mutate:
-        with pytest.raises(AssertionError, match="expiry row lock must cover PUT"):
             asyncio.run(check())
     else:
         asyncio.run(check())

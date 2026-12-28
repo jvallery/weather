@@ -134,6 +134,36 @@ async def lock_objects(connection: AsyncConnection, keys: list[str]) -> None:
             raise DeleteBlocked("Object deletion is unresolved or reuse is prohibited")
 
 
+async def start_put(connection: AsyncConnection, bucket: str, key: str) -> UUID:
+    """Reserve one PUT; commit this before sending any request.
+
+    The key lock orders it against a deletion decision: either the delete fence is seen here
+    and refuses the PUT, or this row is seen there and refuses the DELETE. Attempts for one
+    key are separate rows, because one request's answer says nothing about another's.
+    """
+    await lock_objects(connection, [key])
+    return cast(UUID, (await connection.execute(
+        text("""
+        INSERT INTO weather.object_put (bucket,object_key) VALUES (:bucket,:key) RETURNING id
+    """),
+        {"bucket": bucket, "key": key},
+    )).scalar_one())
+
+
+async def finish_put(connection: AsyncConnection, attempt: UUID, outcome: str) -> None:
+    """Only the sender may call this, with the terminal answer to that same request.
+
+    A timeout, cancellation, restart, HEAD or another PUT's success never settles an attempt.
+    """
+    await connection.execute(
+        text("""
+        UPDATE weather.object_put SET completed_at=clock_timestamp(),outcome=:outcome
+        WHERE id=:id AND completed_at IS NULL
+    """),
+        {"id": attempt, "outcome": outcome},
+    )
+
+
 async def register_intent(
     connection: AsyncConnection,
     product: Product,
@@ -774,11 +804,13 @@ async def current_sidecars(
 
 
 async def lock_sidecar_repair(connection: AsyncConnection, asset_id: UUID, key: str) -> bool:
-    """Hold deletion and asset-state coordination through the repair PUT and readback.
+    """Recheck eligibility in the transaction that reserves the repair PUT (start_put).
 
     The object lock/fence orders us against GC and purge. Expiry takes a row lock
     when changing state, so lock the asset too and recheck the inventory snapshot.
     Neither an old inline copy nor a completed GC is permission to revive an asset.
+    The locks end with the reservation; its durable row then refuses deletion until the
+    PUT is answered, which a session's locks cannot do once that session is lost.
     """
     await lock_objects(connection, [key])
     return (await connection.execute(

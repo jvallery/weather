@@ -211,7 +211,8 @@ def test_lifecycle_schema_grants_and_audit_rows() -> None:
                     )
 
                 for relation in (
-                    "staging_chunk", "staging_deletion", "object_event", "object_delete"
+                    "staging_chunk", "staging_deletion", "object_event", "object_delete",
+                    "object_put",
                 ):
                     name = f"weather.{relation}"
                     assert await can(name, "INSERT") and await can(name, "SELECT")
@@ -233,6 +234,10 @@ def test_lifecycle_schema_grants_and_audit_rows() -> None:
                     ("object_delete", "completed_at"): True,
                     ("object_delete", "object_key"): False,
                     ("object_delete", "action"): False,
+                    ("object_put", "completed_at"): True,
+                    ("object_put", "outcome"): True,
+                    ("object_put", "object_key"): False,
+                    ("object_put", "started_at"): False,
                 }
                 for (relation, column), allowed in columns.items():
                     assert (
