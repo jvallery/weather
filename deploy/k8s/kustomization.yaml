@@ -27,7 +27,7 @@ images:
   digest: sha256:d5028db0abe04fe89479d11d5d1189eabe761b1f196fd32213097d8e2bbaafeb
 - name: weather-web
   newName: registry.vallery.net/jvallery/weather-web
-  digest: sha256:ddd381633773bc7ffd9094b42686c686246758aa8980a18b988ece1c042bd83d
+  digest: sha256:8e55dcc8a017a9cb51d9316dd5b173daa798b109136cde55f65f6a60e8d1b577
 # weather#223: one digest source. Each pipeline Deployment's WEATHER_IMAGE_DIGEST is
 # copied from its own container image after the images transformer above resolves
 # weather-app, so a pin PR that moves the weather-app digest cannot leave the env
