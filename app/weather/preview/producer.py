@@ -57,6 +57,11 @@ AGE = Gauge(
     "Now minus the capture lower bound of the newest published preview; -1 before the first",
     ["camera"],
 )
+CAPTURE_TIMESTAMP = Gauge(
+    "weather_preview_capture_timestamp_seconds",
+    "Unix capture lower bound of the newest published preview; -1 until loaded or published",
+    ["camera"],
+)
 INSERT = """
     INSERT INTO weather.camera_preview (camera_id,generation,variant,width,height,bytes,sha256,
       source_sha256,path,captured_lower,captured_upper,public_not_before,first_published_at,
@@ -96,6 +101,7 @@ class PreviewProducer:
         self.last_source: str | None = None  # sha256 of the last published sealed frame
         self.cleaned = 0  # the minute of the last cleanup
         AGE.labels(self.camera).set(-1)
+        CAPTURE_TIMESTAMP.labels(self.camera).set(-1)
 
     # ---- selection (runs in a thread: NFS calls may block) -----------------------------------
 
@@ -174,6 +180,7 @@ class PreviewProducer:
             self.generation = int(row.generation)
             self.last = (row.captured_lower, row.captured_upper)
             self.last_source = row.source_sha256
+            CAPTURE_TIMESTAMP.labels(self.camera).set(row.captured_lower.timestamp())
         self.loaded = True
 
     async def _commit(
@@ -220,6 +227,9 @@ class PreviewProducer:
                 )
         self.generation, self.last = generation, (lower, upper)
         self.last_source = candidate.sha256
+        # Export only committed capture time, never loop time: time() minus this value
+        # keeps ageing even when the coroutine stalls but the metrics thread still serves.
+        CAPTURE_TIMESTAMP.labels(self.camera).set(lower.timestamp())
         return True
 
     async def step(self) -> bool:
