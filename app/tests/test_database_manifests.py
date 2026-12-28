@@ -565,14 +565,34 @@ class DatabaseManifestTests(unittest.TestCase):
             }
             for policy in policies
         }
-        self.assertEqual(ports["weather-pg"], {53, 443, 3900, 5432, 6443, 8000})
+        self.assertEqual(ports["weather-pg"], {53, 3900, 5432, 6443, 8000})
         self.assertEqual(ports["weather-database-clients"], {53, 5432})
         # The instances reach only the NAS-backed Garage for S3, never the retired store.
         instance = next(p for p in policies if p["metadata"]["name"] == "weather-pg")
+        self.assertEqual(
+            instance["spec"]["podSelector"], {"matchLabels": {"cnpg.io/cluster": "weather-pg"}}
+        )
+        # No omitted/empty ports or port ranges may reopen general HTTPS egress.
+        for rule in instance["spec"]["egress"]:
+            self.assertTrue(rule["ports"])
+            for port in rule["ports"]:
+                self.assertEqual(set(port), {"port", "protocol"})
+        # Only the API endpoint port retains a port-only rule.
+        self.assertEqual(
+            [rule for rule in instance["spec"]["egress"] if not rule.get("to")],
+            [{"ports": [{"port": 6443, "protocol": "TCP"}]}],
+        )
         s3 = next(r for r in instance["spec"]["egress"] if r["ports"][0]["port"] == 3900)
         self.assertEqual(
-            s3["to"][0]["namespaceSelector"]["matchLabels"],
-            {"kubernetes.io/metadata.name": "garage-hdd"},
+            s3["to"],
+            [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "garage-hdd"}
+                    },
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "garage-hdd"}},
+                }
+            ],
         )
         # storage-infra#1253: only the change-gate probe pods, only DNS and Garage S3.
         probe = next(p for p in policies if p["metadata"]["name"] == "garage-change-gate-probe")
