@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { test, expect, type Page, type Request } from "@playwright/test";
+import { test, expect, type Page, type Request, type Route } from "@playwright/test";
 import { networkIdle, violations } from "./page";
 import { ports } from "./ports.mjs";
 // Search (#27) against the fixture API's POST /api/v1/search (see e2e/fixture-api.mjs).
@@ -60,22 +60,30 @@ test("request log: none on load or while typing, exactly one POST per submit, no
 });
 
 test("rapid changes abort earlier requests and only the last response renders", async ({ page }) => {
-  const started = Date.now();
-  const record = (event: string, query: string) => console.log(`search-order ${Date.now() - started}ms ${event} ${query}`);
-  for (const event of ["request", "requestfinished", "requestfailed"] as const) {
-    page.on(event, (request) => { if (isSearch(request)) record(event, request.postDataJSON().query); });
-  }
-  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) record("navigation", new URL(frame.url()).searchParams.get("q") ?? ""); });
   await page.goto(`/search/?q=rain&${BASE}`);
   await expect(page.getByText(/^Results for “rain”/)).toBeVisible();
-  const aborted = page.waitForEvent("requestfailed", (request) => isSearch(request) && request.postDataJSON().query === "slow rain");
-  await textField(page).fill("slow rain"); record("submit", "slow rain"); await submit(page);
-  await textField(page).fill("slow showers"); record("submit", "slow showers"); await submit(page);
-  await textField(page).fill("fast rain"); record("submit", "fast rain"); await submit(page);
+  // A click does not wait for the navigation's effect to start its fetch. Hold each
+  // slow request until the newest results render, even if CI takes longer than 1.5 s.
+  const held = new Map<string, Route>();
+  const failed: Request[] = [];
+  page.on("requestfailed", (request) => { if (isSearch(request)) failed.push(request); });
+  await page.route("**/api/v1/search", async (route) => {
+    const query = route.request().postDataJSON().query;
+    if (query === "slow rain" || query === "slow showers") held.set(query, route);
+    else await route.continue();
+  });
+  for (const query of ["slow rain", "slow showers"]) {
+    await textField(page).fill(query); await submit(page);
+    await expect.poll(() => held.has(query)).toBe(true);
+  }
+  await textField(page).fill("fast rain"); await submit(page);
   await expect(page.getByText(/^Results for “fast rain”/)).toBeVisible();
-  await aborted;
-  // Well past the slow responses' 1.5 s: nothing older replaces the newest results.
-  await page.waitForTimeout(2500);
+  // Deliver the real fixture responses late. Only the application may abort them;
+  // routing must never manufacture the requestfailed events we assert below.
+  await Promise.all([...held.values()].map(async (route) => route.fulfill({ response: await route.fetch() })));
+  for (const route of held.values()) {
+    await expect.poll(() => failed.includes(route.request())).toBe(true);
+  }
   await expect(page.getByText(/^Results for “fast rain”/)).toBeVisible();
   await expect(page.getByText(/“slow/)).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("q")).toBe("fast rain");
