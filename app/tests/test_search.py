@@ -592,6 +592,7 @@ def test_embedding_timeout_holds_local_slot_through_cleanup_and_preserves_fallba
             recovered = await service.search(request(query="clear sunny sky"))
             assert recovered.mode == "hybrid_exact" and names(recovered)[0] == "clear"
             assert calls == 2 and reader.open == 0
+            assert service._slots._value == 2
         finally:
             release.set()
             first.cancel()
