@@ -469,6 +469,33 @@ def test_mid_stream_failure_aborts_without_appending() -> None:
     assert sample(metrics, "weather_media_upstream_errors_total", phase="stream") == 1
 
 
+def test_failure_logs_are_bounded_and_counters_are_not(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from weather.media import origin as module
+
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    origin, _, metrics = origin_for()
+    for _ in range(3):
+        origin._failed("media", Unavailable("store", reason="connect"), "open")
+    origin._failed("media", Unavailable("catalog"), "open")
+    origin._failed("media", Unavailable("store", reason="integrity"), "stream")
+    clock[0] += module.FAILURE_LOG_INTERVAL
+    origin._failed("media", Unavailable("store", reason="connect"), "open")
+    fields = [record.fields for record in caplog.records if record.name == "weather.media"]
+    assert fields == [
+        {"event": "media_read_failed", "route": "media", "source": source,
+         "phase": phase, "reason": reason}
+        for source, phase, reason in [
+            ("store", "open", "connect"), ("catalog", "open", "catalog"),
+            ("store", "stream", "integrity"), ("store", "open", "connect"),
+        ]
+    ]
+    assert sample(metrics, "weather_media_upstream_errors_total") == 6
+    assert all(record.exc_info is None for record in caplog.records)
+
+
 def test_disconnect_cancels_upstream_promptly() -> None:
     big = bytes(1024) * 1024
     body = FakeBody(big, chunk=1024, delay=0.01)
@@ -483,6 +510,8 @@ def test_disconnect_cancels_upstream_promptly() -> None:
     assert not result.complete and len(result.body) < 64 * 1024
     assert result.seconds < 1 and len(body.closed) == 1
     assert sample(metrics, "weather_media_cancels_total", reason="disconnect") == 1
+    assert sample(metrics, "weather_media_requests_total", status="200") == 1
+    assert sample(metrics, "weather_media_requests_total", status="499") == 0
     assert sample(metrics, "weather_media_streams", route="media") == 0
 
 
