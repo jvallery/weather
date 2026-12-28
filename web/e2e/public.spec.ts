@@ -136,6 +136,7 @@ test("event bookmark address and frame agree before and after hydration", async 
   await ready(page);
   await expect.poll(async () => (await linked(page)).frame).toBe(816);
   await expect.poll(async () => (await linked(page)).time).toBeCloseTo(13.6, 1);
+  await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.seeking)).toBe(false);
   const before = { url: page.url(), state: await linked(page) };
   agree(before.state, "2026-10-31T12:30:00Z");
 
@@ -146,6 +147,7 @@ test("event bookmark address and frame agree before and after hydration", async 
   await bookmark.click();
   await expect.poll(async () => (await linked(page)).frame).toBe(816);
   await expect.poll(async () => (await linked(page)).time).toBeCloseTo(13.6, 1);
+  await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.seeking)).toBe(false);
   const after = { url: page.url(), state: await linked(page) };
   agree(after.state, "2026-10-31T12:30:00Z");
   expect(documents).toEqual([]); // This click was handled by the hydrated player.
@@ -153,7 +155,7 @@ test("event bookmark address and frame agree before and after hydration", async 
   expect(before.state.paused && after.state.paused).toBe(true);
   expect(after.url).toBe(`${ORIGIN}${EAST_DAY}?t=2026-10-31T15%3A20%3A00Z`);
   expect.soft(before.url).toBe(after.url);
-  expect(href).toBe("?t=2026-10-31T15%3A20%3A00Z");
+  expect(new URL(href!, `${ORIGIN}${EAST_DAY}`).href).toBe(after.url);
 });
 test("event bookmarks seek via ?t=, day and video strips, feed provenance and recent events", async ({ page }) => {
   // Many navigations across three pages; WebKit on a busy CI node needs more than 30 s.
