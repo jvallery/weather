@@ -19,13 +19,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 from PIL import Image
-from prometheus_client import CollectorRegistry
+from prometheus_client import CollectorRegistry, start_http_server
+from prometheus_client.parser import text_string_to_metric_families
 from weather.api import build_app
 from weather.capture.chunks import ChunkWriter, IOHealth
 from weather.capture.config import CaptureConfig
@@ -608,6 +610,90 @@ class Clock:
 def _producer(staging: Path, db: FakeDatabase, clock: Clock) -> producer.PreviewProducer:
     db.clock = clock
     return producer.PreviewProducer(staging, EXPECTED, db, clock=clock)  # type: ignore[arg-type]
+
+
+def test_preview_capture_timestamp_ages_during_a_stall_and_survives_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    metric = "weather_preview_capture_timestamp_seconds"
+    age_metric = "weather_preview_age_seconds"
+    db, clock = FakeDatabase(), Clock(T0 + timedelta(minutes=20))
+    preview = _producer(tmp_path, db, clock)
+    server, thread = start_http_server(0, addr="127.0.0.1")
+
+    def scrape() -> dict[str, float]:
+        with urlopen(f"http://127.0.0.1:{server.server_port}/metrics", timeout=2) as response:
+            assert response.status == 200
+            metrics = text_string_to_metric_families(response.read().decode())
+            return {
+                sample.name: sample.value
+                for family in metrics
+                for sample in family.samples
+                if sample.name in {metric, age_metric}
+                and sample.labels == {"camera": EXPECTED.camera}
+            }
+
+    async def stalled_step() -> None:
+        entered = asyncio.Event()
+        begin = db.begin
+
+        @asynccontextmanager
+        async def stalled_transaction() -> AsyncIterator[Any]:
+            entered.set()
+            await asyncio.Event().wait()
+            yield  # pragma: no cover - the transaction never opens
+
+        monkeypatch.setattr(db, "begin", stalled_transaction)
+        clock.now += timedelta(minutes=1)
+        task = asyncio.create_task(preview.step())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            before = scrape()
+            # Only the monitoring clock advances; no producer tick or clock refresh is needed.
+            monitoring_now = clock.now.timestamp() + 3600
+            after = scrape()
+            assert not task.done()
+            assert after == before
+            assert 600 < after[age_metric] < 1200  # the old gauge misleadingly looks healthy
+            assert monitoring_now - after[metric] > 1800
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            monkeypatch.setattr(db, "begin", begin)
+
+    try:
+        assert scrape() == {metric: -1, age_metric: -1}
+        assert not asyncio.run(preview.step())  # never published, even after a healthy tick
+        assert scrape()[metric] == -1
+        _sealed(tmp_path, range(0, 1200, 2))
+        db.fail_insert = True
+        assert not asyncio.run(preview.step())
+        assert scrape()[metric] == -1  # durable files alone are not a publication
+        db.fail_insert = False
+        assert asyncio.run(preview.step())
+        first = scrape()[metric]
+        assert first == db.rows[-1]["lower"].timestamp()
+        assert 600 < clock.now.timestamp() - first < 1200
+        clock.now += timedelta(minutes=1)
+        assert asyncio.run(preview.step())
+        latest = scrape()[metric]
+        assert latest == db.rows[-1]["lower"].timestamp() > first
+        # A new process starts unknown, then recovers the capture time, not its startup time.
+        preview = _producer(tmp_path, db, clock)
+        assert scrape()[metric] == -1
+        assert not asyncio.run(preview.step())
+        assert scrape()[metric] == latest
+        asyncio.run(stalled_step())
+        # A restart after an outage must not make the persisted picture look newly captured.
+        clock.now += timedelta(hours=1)
+        restarted = _producer(tmp_path, db, clock)
+        assert not asyncio.run(restarted.step())
+        assert scrape()[metric] == latest
+        assert clock.now.timestamp() - scrape()[metric] > 1800
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_producer_publishes_the_newest_eligible_sealed_frame_and_never_reads_tmp(

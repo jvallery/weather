@@ -435,7 +435,8 @@ no clock adapter.
 
 | Metric | Meaning |
 |---|---|
-| `weather_preview_age_seconds{camera}` | Now minus the capture lower bound of the newest published preview (`-1` before the first); healthy about 11–12 min |
+| `weather_preview_age_seconds{camera}` | Step-entry time minus the capture lower bound of the newest published preview, updated near the end of each step (`-1` until first loaded or published); healthy about 11–12 min. Retained for existing consumers; can freeze if the producer stalls |
+| `weather_preview_capture_timestamp_seconds{camera}` | Unix seconds of the capture lower bound of the newest published preview, set after catalog commit or when loading the persisted generation. `-1` until a published generation is loaded or committed, including startup and never-published cameras. Only the bounded `camera` label; no generation or path labels |
 | `weather_preview_generations_total{camera}` | Generations published (about one a minute) |
 | `weather_preview_failures_total{camera,stage}` | `scan`, `derive`, `write` (immutable generation conflict), `catalog` (also exceptions while installing files), `cleanup` |
 | `weather_preview_pointer_total{camera,state}` | Pointer responses by state |
@@ -444,6 +445,35 @@ no clock adapter.
 | `weather_media_*{route="preview"}` | The shared origin metrics for preview bytes |
 
 Alert rules and the scrape belong to monitoring-stack at #49.
+
+### Detecting a stalled preview producer
+
+The metrics server runs in its own thread. A producer awaiting a database or filesystem
+operation can stop progressing while `/metrics` still answers and
+`weather_preview_age_seconds` keeps its last healthy value. Use the monitoring clock and
+the exported capture timestamp for independently ageing evidence:
+
+```promql
+(time() - weather_preview_capture_timestamp_seconds > 1800)
+  and (weather_preview_capture_timestamp_seconds >= 0)
+```
+
+Healthy capture age is about 11–12 minutes; 1800 seconds matches the pointer's unavailable
+boundary. Handle negative values (unknown or never published) and absent series separately,
+with a startup allowance. The timestamp is capture time, not publication, scrape or loop time.
+It stays fixed when publication stops, including while cleanup is stalled; a refused or failed
+publication cannot advance it. On process restart it begins at `-1`, then reloads the persisted
+capture bound even if that capture is already stale. If no catalog row remains, it stays `-1`
+until a successful publication. Within one process, cleanup does not erase the last known
+capture time. This is publication freshness, not proof that the files are readable or the
+preview is still eligible; retain pointer, file-failure and scrape-availability monitoring.
+
+When this evidence ages while the old age gauge stays fixed, check the affected pipeline's
+producer failures, catalog access and staging-share health. Prove the failure synthetically;
+do not stop live previews to exercise an alert. Release through the generated application
+image pin, then check a bounded scrape for every configured camera. Roll back by reverting
+that pin commit; the previous age gauge remains available, but timestamp-based rules must
+account for the new metric becoming absent on rollback.
 
 ## Reconcile
 
