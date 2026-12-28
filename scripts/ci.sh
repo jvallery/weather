@@ -90,7 +90,43 @@ while (( $# )); do
       ;;
     supply-chain)
       fetch gitleaks
-      checks+=('gitleaks dir --redact --no-banner --config .gitleaks.toml .')
+      # The reusable job checks out GitHub's test merge. Its actual parents, not
+      # a possibly newer origin/main or event payload, define the branch range.
+      [[ "$(git rev-parse --is-shallow-repository)" == false ]] || { echo 'Secret history scan requires a full checkout' >&2; exit 1; }
+      if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+        [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]] || { echo 'Secret history scan requires the pull request merge ref' >&2; exit 1; }
+        [[ "$(git rev-parse HEAD)" == "${GITHUB_SHA:-}" ]] || { echo 'Secret history scan requires the checked-out event commit' >&2; exit 1; }
+        read -ra parents <<< "$(git show -s --format=%P HEAD)"
+        (( ${#parents[@]} == 2 )) || { echo 'Secret history scan requires exactly two merge parents' >&2; exit 1; }
+        range="${parents[0]}..${parents[1]}"
+        count="$(git rev-list --count "$range")"
+        (( count > 0 )) || { echo 'Secret history scan has no pull request commits' >&2; exit 1; }
+        log_opts="--full-history --diff-merges=first-parent $range"
+        echo "Secret history scan: $count pull request commits ($range)"
+      else
+        # Nightly/manual/local checks scan the current commit's patch as well as
+        # the working tree. The historical baseline is audited separately.
+        [[ "${GITHUB_REF:-}" != refs/pull/* && "${GITHUB_EVENT_NAME:-}" != pull_request_target ]] || { echo 'Secret history scan has no supported pull request context' >&2; exit 1; }
+        log_opts="--max-count=1 --diff-merges=first-parent $(git rev-parse HEAD)"
+        echo 'Secret history scan: current commit (non-pull-request run)'
+      fi
+      # Gitleaks can report a Git read error but exit zero. At error log level
+      # a successful non-verbose scan is silent: reject any diagnostic as well
+      # as a failing exit status. Apply this to both scan modes.
+      scan_secrets() (
+        output="$(mktemp)"
+        trap 'rm -f "$output"' EXIT
+        status=0
+        gitleaks "$@" --redact --no-banner --log-level error --config .gitleaks.toml . >"$output" 2>&1 || status=$?
+        if (( status != 0 )) || [[ -s "$output" ]]; then
+          cat "$output"
+          echo 'Secret scan failed: findings or scanner diagnostics' >&2
+          exit 1
+        fi
+      )
+      export -f scan_secrets
+      checks+=("scan_secrets git --log-opts='$log_opts'")
+      checks+=('scan_secrets dir')
       # The jobs use uv and Node of the image, and none uses syft. So a change of the addresses and checksums, and the
       # nightly run, which has no commit to compare with, fetch all tools here once.
       if [[ "${WEATHER_CI_IN_CLUSTER:-}" == 1 ]] && ! git diff --quiet HEAD^ -- scripts/bootstrap_ci.py 2>/dev/null; then

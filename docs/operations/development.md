@@ -23,6 +23,28 @@ Checks that do not need each other run side by side (`scripts/side_by_side.py`):
 piece when it ends, all run to their end, and the last lines name those that failed. In CI, one that hangs is
 stopped before its job runs out of time.
 
+### Secret scans
+
+The `supply-chain` stage runs both `gitleaks dir --redact` on the working tree and
+`gitleaks git --redact` on commit patches. The application-checks job fetches full history
+(`fetch-depth: 0`). On a pull request, the checked-out test merge must match the event SHA
+and have exactly two parents. The range is its first parent (tested base), exclusive,
+through its second parent (tested branch), inclusive: `HEAD^1..HEAD^2`. All commits unique
+to the branch are scanned, including changes removed by a later commit. Merge commits
+are compared to their first parent; the directory scan also covers the final test merge.
+The log prints the range and commit count. Missing or empty ranges, shallow checkouts,
+unexpected pull-request context and scanner errors fail the check. Both scanners run
+at error log level, and any diagnostic fails even if gitleaks exits zero (as it can
+when Git cannot read a historical object).
+
+Nightly runs on `main`, manual runs and local runs scan the current commit's patch
+(`--max-count=1`, including merge changes against the first parent) and the working tree.
+They do not repeat the historical baseline audit. For a separate full-history audit,
+fetch all branches, tags and pull-request refs, then use `gitleaks git --redact
+--log-opts='--all --full-history --diff-merges=first-parent'`. Keep its redacted report
+in a private file with mode `0600`, review findings privately, and delete it afterwards.
+An exception must match an exact false positive in `.gitleaks.toml`, never a whole path.
+
 The `unit` mode runs the web unit tests first, with a three-minute command bound,
 then the three Python workers and the asset-retention tests with a twenty-minute
 bound (each may also use the supervisor's 30-second termination grace). This
