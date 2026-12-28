@@ -263,7 +263,11 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
    ingress policy can reject a connection independently of the runner's policy.
    The gate requires two consecutive ICMP port-unreachable replies, 0.25 s apart,
    identified through Linux `IP_RECVERR` and `MSG_ERRQUEUE` (ICMP origin, type 3,
-   code 3). This is kube-router's rejection mechanism. `ECONNREFUSED` alone is
+   code 3). For this public target the reported offender must be the pod's default
+   gateway, discovered from its routing table: a remote firewall's rejection does
+   not count. For the media drill's API target, service reverse NAT rewrites that
+   offender to the API Service address. These are the observed kube-router
+   rejection paths. `ECONNREFUSED` alone is
    insufficient: a down TCP listener sends a reset with the same errno. Open
    connections, resets, DNS failures, timeouts without that ICMP evidence, and
    other errors never establish readiness. The entire gate has a 30 s deadline,

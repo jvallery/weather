@@ -129,6 +129,14 @@ spec:
                   sys.exit(1)
               signal.signal(signal.SIGALRM, fail)
               signal.setitimer(signal.ITIMER_REAL, window)
+              if not api:
+                  with open("/proc/net/route") as routes:
+                      defaults = [line.split() for line in routes.readlines()[1:]]
+                  gateways = {socket.inet_ntoa(struct.pack("<I", int(row[2], 16))) for row in defaults
+                              if len(row) >= 8 and row[1] == row[7] == "00000000" and int(row[3], 16) & 3 == 3}
+                  if len(gateways) != 1:
+                      fail()
+                  gateway = gateways.pop()
               end, attempt, rejected = time.monotonic() + window, 0, 0
               while time.monotonic() < end:
                   attempt += 1
@@ -155,9 +163,15 @@ spec:
                           except OSError:
                               messages = []
                           for level, kind, data in messages:
-                              if level == socket.SOL_IP and kind == 11 and len(data) >= 16:
+                              if level == socket.SOL_IP and kind == 11 and len(data) >= 32:
                                   error, origin, icmp_type, code, _, _, _ = struct.unpack("=IBBBBII", data[:16])
-                                  confirmed |= (error, origin, icmp_type, code) == (errno.ECONNREFUSED, 2, 3, 3)
+                                  family = struct.unpack("=H", data[16:18])[0]
+                                  offender = socket.inet_ntoa(data[20:24])
+                                  # External rejection comes from the pod gateway. For
+                                  # the API, service reverse NAT rewrites it to the VIP.
+                                  expected = address[0] if api else gateway
+                                  confirmed |= ((error, origin, icmp_type, code) == (errno.ECONNREFUSED, 2, 3, 3)
+                                                and family == socket.AF_INET and offender == expected)
                   rejected = rejected + 1 if confirmed else 0
                   print(f"policy-ready: attempt {attempt}: confirmed ICMP rejections {rejected}/2", flush=True)
                   if rejected == 2:

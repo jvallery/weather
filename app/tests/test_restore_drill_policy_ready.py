@@ -95,10 +95,10 @@ class PolicyReadyScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("failing closed", result.stdout)
 
-    def mocked(self, events: list, messages: list, resolve_error: bool = False):
+    def mocked(self, events: list, messages: list, resolve_error: bool = False, public=False):
         # Execute the manifest itself, replacing only the network. No cluster access.
         setup = f"""
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, mock_open, patch
 import socket
 probe = MagicMock()
 probe.__enter__.return_value = probe
@@ -114,12 +114,17 @@ probe.recvmsg.side_effect = iter({messages!r})
 patch('socket.socket', return_value=probe).start()
 if {resolve_error!r}:
     patch('socket.getaddrinfo', side_effect=socket.gaierror('synthetic DNS failure')).start()
+if {public!r}:
+    patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('1.1.1.1', 443))]).start()
+    routes = 'Iface Destination Gateway Flags RefCnt Use Metric Mask\\neth0 00000000 010200C0 0003 0 0 0 00000000\\n'
+    patch('builtins.open', mock_open(read_data=routes)).start()
 """
-        return run(setup + self.script, "kubernetes", 443, "0.65")
+        return run(setup + self.script, "one.one.one.one" if public else "kubernetes", 443, "0.65")
 
     @staticmethod
-    def message(error=errno.ECONNREFUSED, origin=2, icmp_type=3, code=3):
+    def message(error=errno.ECONNREFUSED, origin=2, icmp_type=3, code=3, offender="127.0.0.1"):
         data = struct.pack("=IBBBBII", error, origin, icmp_type, code, 0, 0, 0)
+        data += struct.pack("=H", socket.AF_INET) + b"\0\0" + socket.inet_aton(offender) + b"\0" * 8
         return (b"", [(socket.SOL_IP, 11, data)], 0, None)
 
     def test_requires_two_consecutive_cni_icmp_rejections(self):
@@ -133,6 +138,18 @@ if {resolve_error!r}:
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("attempt 2: confirmed ICMP rejections 0/2", result.stdout)
         self.assertNotIn("egress policy in force", result.stdout)
+
+    def test_public_rejection_must_come_from_the_pod_gateway(self):
+        for offender, expected in [("192.0.2.1", 0), ("192.0.2.2", 1)]:
+            with self.subTest(offender=offender):
+                message = self.message(offender=offender)
+                result = self.mocked(["reject"] * 4, [message] * 4, public=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_api_rejection_requires_the_reverse_nat_offender(self):
+        message = self.message(offender="192.0.2.2")
+        result = self.mocked(["reject"] * 4, [message] * 4)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def test_ambiguous_errors_do_not_establish_readiness(self):
         empty = (b"", [], 0, None)
