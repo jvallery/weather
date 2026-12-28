@@ -675,8 +675,8 @@ test("the editor poster picker previews candidate frames, saves only the frame a
   expect(await page.evaluate(() => (window as Window & { cspViolations?: string[] }).cspViolations?.filter((directive) => directive !== "style-src-attr"))).toEqual([]);
 });
 
-// #21: the fixture ingress applies deploy/k8s's Middlewares (fixture-ingress.json, kept equal to
-// the manifests by a unit test): headers, per-visitor rate limits and in-flight limits.
+// The fixture ingress applies the public ingress contract (fixture-ingress.json, kept equal to
+// ingress-contract.yaml by a unit test): headers, per-visitor rate limits and in-flight limits.
 test("the fixture ingress limits each visitor separately and never limits hashed assets", async ({ request, browserName }) => {
   if (browserName !== "chromium") return; // HTTP only; one engine is enough.
   const burst = async (path: string, visitor: string, count: number) => {

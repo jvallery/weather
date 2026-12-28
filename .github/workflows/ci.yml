@@ -44,7 +44,7 @@ jobs:
       # reads the production PostgreSQL version from it. A new directory counts as code until it is listed here.
       manifests: >-
         deploy/acceptance/**/*.yaml deploy/maintenance/*.yaml deploy/k8s/application.yaml
-        deploy/k8s/editor-ingress.yaml deploy/k8s/guardrails.yaml deploy/k8s/ingress.yaml deploy/k8s/namespace.yaml
+        deploy/k8s/guardrails.yaml deploy/k8s/namespace.yaml
         deploy/k8s/network-policy.yaml deploy/k8s/node-recovery-fence-owner-read.yaml
         deploy/k8s/serviceaccounts.yaml deploy/k8s/media-maintenance/*.yaml
         deploy/k8s/capture/*.yaml deploy/k8s/intel/*.yaml deploy/k8s/migrate/*.yaml deploy/k8s/pipeline/*.yaml
@@ -58,8 +58,8 @@ jobs:
       runner: weather-ci-aggregate
 
   # The same question for the browser engines alone. They test the web app against the fixed API and ingress in
-  # web/e2e, so app/ and deploy/ reach them only through files in web/ that the lint and unit checks keep in step
-  # (web/app/generated, web/e2e/fixture-ingress.json). Except for the release kustomization, a change to these two directories, documents and CI
+  # web/e2e, including ingress-contract.yaml. API changes reach them through generated files in web/
+  # that the lint and unit checks keep in step. Except for the release kustomization, changes to app/, deploy/, documents and CI
   # metadata starts no engine. Add only what no browser test reads: every other path, a new directory included,
   # starts all three.
   browser-changes:
@@ -67,8 +67,8 @@ jobs:
     with:
       manifests: >-
         app/** deploy/acceptance/** deploy/maintenance/** deploy/k8s/*/** version-register.json
-        deploy/k8s/application.yaml deploy/k8s/editor-ingress.yaml deploy/k8s/guardrails.yaml
-        deploy/k8s/ingress.yaml deploy/k8s/namespace.yaml deploy/k8s/network-policy.yaml
+        deploy/k8s/application.yaml deploy/k8s/guardrails.yaml
+        deploy/k8s/namespace.yaml deploy/k8s/network-policy.yaml
         deploy/k8s/node-recovery-fence-owner-read.yaml deploy/k8s/serviceaccounts.yaml
       runner: weather-ci-aggregate
 

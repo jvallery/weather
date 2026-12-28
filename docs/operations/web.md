@@ -192,13 +192,17 @@ therefore trails the deployed image until the next web build change.
 A held tab that requests a chunk the new build no longer has reloads exactly once
 (`app/lib/chunk-reload.ts`, guarded by a `sessionStorage` timestamp); a second failure within 60 seconds
 surfaces instead of looping, and a tab still open at a later promotion gets one fresh recovery.
-The e2e fixture ingress (`web/e2e/fixture-ingress.mjs`) applies `deploy/k8s`'s routes, priorities and
-Middlewares from `web/e2e/fixture-ingress.json`. That file is rendered by `scripts/fixture_ingress.py`
-(`--write` regenerates it), and a unit test keeps it equal to the manifests. The fixture applies the
+The e2e fixture ingress (`web/e2e/fixture-ingress.mjs`) simulates the routes, priorities and
+middleware in the public-safe `web/e2e/ingress-contract.yaml`, using host `weather.example.test`.
+`scripts/fixture_ingress.py` renders it to `web/e2e/fixture-ingress.json`
+(`--write` regenerates it), and a unit test keeps the generated file equal to the contract. The fixture applies the
 security headers, the per-visitor rate limits and the in-flight limits, keyed on `Cf-Connecting-Ip`,
 and a refused request is a 429; hashed assets are never limited. It deviates from production in two
 ways, both by design: a request without `Cf-Connecting-Ip` is not limited, and the editor's
-cross-namespace auth Middlewares are not run.
+generic `auth-header-strip` and `editor-forward-auth` steps are excluded. The live edge routes
+and middleware are maintained outside this repository. Fixture tests do not verify deployed
+routing, live rate-limit enforcement or editor authentication; those require live checks of
+the externally maintained edge, including the [editor checks](editor.md#checks).
 
 `ci.sh browser` runs the fixture matrix in all three engines (`WEATHER_BROWSER_PROJECT`
 limits a run to one engine; GitHub CI runs one engine per parallel `browser-<engine>` job, and the
@@ -269,21 +273,20 @@ it (`pnpm exec vitest run -u app/routes/history-offers.test.tsx`) and the API te
 
 ## Edge rate limits (#148)
 
-The site Middleware `weather-rate-limit` allows `average: 30, burst: 60` per visitor
-(`Cf-Connecting-Ip`), and search allows 30/min, burst 10. Traefik keeps these buckets per pod, and
-`traefik-apps` runs one pod on each of the 5 workers. A visitor's effective limit therefore
-depends on how many of cloudflared's pooled origin connections reach different pods: 1× when
-they concentrate on one pod, up to about 5× when they spread.
+The externally maintained live edge must retain a site rate limit of `average: 30, burst: 60`
+per visitor (`Cf-Connecting-Ip`), and search allows 30/min, burst 10. Traefik keeps these buckets
+per proxy pod. A visitor's effective limit depends on how many pooled origin connections
+reach different pods: one bucket when they concentrate on one pod, multiple buckets when they spread.
 
 Measured on 2026-10-26 with one client hitting `/api/healthz`: at 20:5xZ, bursts of 150–400
 requests at 5–200 parallel got 67–81 × 200, which is one bucket (60 + 30/s × t). That morning
 an 800-request burst at 200 parallel got 666 × 200 in 3.3 s, which is about 5 buckets.
 
-Jason's decision (2026-10-26): keep the per-pod values and accept the bounded ≤5×. Dividing by
+The accepted policy (2026-10-26) keeps the per-pod values and the bounded ≤5×. Dividing by
 5 would make the limit 5× too strict whenever traffic concentrates. The api pods' own caps (48
 media streams per pod, 32 of them for one visitor, and the search slot) bound the expensive paths. A shared Redis-backed limiter
-in `traefik-apps` (network-infra) is the exact option if abuse appears.
-`weather-in-flight` allows 24 open requests per visitor on the page route and on the API route.
+at the externally maintained edge is the exact option if abuse appears.
+The page and API routes each allow 24 open requests per visitor.
 `/assets/*` carries no rate limit: 300 requests at 100 parallel all returned 200.
 
 Probe a burst from one client:

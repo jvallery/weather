@@ -8,8 +8,6 @@ resources:
 - node-recovery-fence-owner-read.yaml
 - network-policy.yaml
 - application.yaml
-- ingress.yaml
-- editor-ingress.yaml
 - database
 - migrate
 - scheduler
@@ -20,7 +18,7 @@ resources:
 - media-maintenance
 - intel
 - restore-drill
-# Search routing and API configuration are included as a component.
+# Search API configuration is included as a component.
 components:
 - search
 images:

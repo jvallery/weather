@@ -10,19 +10,22 @@ Code: `app/weather/editorial/` (API, CAS writes, projection, receipts) and
 ## Request path and trust
 
 ```text
-browser ──> Cloudflare tunnel ──> traefik-apps
-   IngressRoute weather-editor (priority 200):
+browser ──> public tunnel ──> externally managed edge
+   Editor routes (priority 200):
       /editor*            → web:80 (client-only shell)
       /api/v1/operator*   → api-operator:8001
     Both rules run:
-      apps-strip-auth-headers → weather-security-headers → ak-forwardauth → weather-rate-limit
+      identity-header stripping → security headers → editor forward-auth → rate limit
 ```
+
+The live routes and middleware are maintained outside this repository. The public-safe
+`web/e2e/ingress-contract.yaml` describes the fixture simulation, not deployed edge resources.
 
 - Authentik application `weather-editor` (`forward_single`, Jason-only binding,
   MFA, 24 h) issues the session. The app sets no cookies and has no login of its own.
 - The api pod runs two listeners: the public one on 8000 (role `weather_api`, read-only) and
   the operator one on 8001 (role `weather_editor`). NetworkPolicy `api-ingress` admits 8001
-  only from traefik pods in `traefik-apps`: not the web pods, monitoring or anything else.
+  only from the designated ingress proxy pods: not the web pods, monitoring or anything else.
   Service `api-operator` exposes 8001 alone; Service `api` never does.
 - The public listener has no operator routes: `/api/v1/operator/*` there is a 404, and it
   never reads `X-authentik-*`.
@@ -155,8 +158,12 @@ done
 # The operator port is unreachable from a web pod (expect a timeout).
 kubectl --context vallery -n weather exec deploy/web -- node -e \
   "fetch('http://api-operator:8001/api/v1/operator/session',{signal:AbortSignal.timeout(3000)}).then(r=>console.log(r.status),e=>console.log('blocked',e.name))"
-kubectl --context vallery -n weather get ingressroute weather-editor -o yaml | grep -A6 middlewares
 ```
+
+Have the live edge configuration checked externally for the middleware order above.
+The browser fixture excludes the generic `auth-header-strip` and `editor-forward-auth`
+steps; it does not prove identity stripping, sign-in redirects or live access control.
+The unauthenticated and forged-request checks above must pass against the live edge.
 
 ```sql
 -- As weather_editor: recent edits (no text is printed).
@@ -180,7 +187,7 @@ FROM weather.editorial_audit ORDER BY recorded_at DESC LIMIT 10;
 
 | Signal | Meaning / action |
 |---|---|
-| `weather_operator_denied_total{reason}` rising | `identity`: a request reached the listener without Authentik headers (check the IngressRoute chain); `allowlist`: a signed-in non-operator; `origin`/`content_type`/`body`: a refused cross-origin or malformed write |
+| `weather_operator_denied_total{reason}` rising | `identity`: a request reached the listener without Authentik headers (have the externally maintained edge authentication chain checked); `allowlist`: a signed-in non-operator; `origin`/`content_type`/`body`: a refused cross-origin or malformed write |
 | `weather_operator_requests_total{status="503"}` | Editor database role or credentials unavailable; check `weather-pg-editor` (metadata only) and `weather-pg` |
 | 409 `rebase_required` in the editor | Media or evidence changed since the human revision; review old vs new and rebase |
 | `weather_outbox_quarantined_total` with `editorial.changed` | A scheduler without the route ran; deploy the current scheduler |

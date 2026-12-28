@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Render web/e2e/fixture-ingress.json from deploy/k8s (#21): the CI fixture ingress applies the
-same routes, priorities and middlewares as production. `--write` regenerates; a unit test fails
-when the file and the manifests differ.
+"""Render web/e2e/fixture-ingress.json from the public ingress behavior contract.
 
-Cross-namespace middlewares (network-infra's auth-header strip and Authentik forward-auth on the
-editor routes) cannot run in the fixture; they are listed under `excluded`, never silently dropped.
+`--write` regenerates; a unit test fails when the generated file and contract differ.
+The externally managed live edge must be checked separately against this contract.
+External editor authentication cannot run in the fixture and is listed under `excluded`.
 """
 
 import json
@@ -15,11 +14,7 @@ from typing import Any
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = (
-    "deploy/k8s/ingress.yaml",
-    "deploy/k8s/search/ingress.yaml",
-    "deploy/k8s/editor-ingress.yaml",
-)
+SOURCES = ("web/e2e/ingress-contract.yaml",)
 TARGET = ROOT / "web/e2e/fixture-ingress.json"
 UPSTREAMS = {"api": "api", "api-operator": "api", "weather-preview": "api", "web": "web"}
 
@@ -80,7 +75,9 @@ def main() -> None:
     if "--write" in sys.argv[1:]:
         TARGET.write_text(text)
     elif TARGET.read_text() != text:
-        raise SystemExit("web/e2e/fixture-ingress.json differs from deploy/k8s; run --write")
+        raise SystemExit(
+            "web/e2e/fixture-ingress.json differs from ingress-contract.yaml; run --write"
+        )
 
 
 if __name__ == "__main__":

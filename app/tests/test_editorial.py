@@ -583,10 +583,10 @@ def manifests(name: str) -> list[dict[str, Any]]:
     return list(yaml.safe_load_all((ROOT / "deploy/k8s" / name).read_text()))
 
 
-def test_editor_routes_strip_forged_identity_then_require_authentik() -> None:
+def test_editor_contract_strips_forged_identity_then_requires_forward_auth() -> None:
     routes = {
         r["match"]: r
-        for doc in manifests("ingress.yaml") + manifests("editor-ingress.yaml")
+        for doc in yaml.safe_load_all((ROOT / "web/e2e/ingress-contract.yaml").read_text())
         if doc["kind"] == "IngressRoute"
         for r in doc["spec"]["routes"]
     }
@@ -598,9 +598,9 @@ def test_editor_routes_strip_forged_identity_then_require_authentik() -> None:
         # Headers must wrap forward-auth's redirect as well as the backend response.
         # Strip forged identity first; keep the authenticated request budget after auth.
         assert chain == [
-            ("apps-strip-auth-headers", "network-infra"),
+            ("auth-header-strip", "external"),
             ("weather-security-headers", None),
-            ("ak-forwardauth", "network-infra"),
+            ("editor-forward-auth", "external"),
             ("weather-rate-limit", None),
         ]
         assert route["priority"] > public_api["priority"]
