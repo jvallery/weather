@@ -2,6 +2,9 @@
 
 `weather tempest-receiver` receives Tempest hub UDP broadcasts on port 50222, commits each datagram to a local SQLite spool, and drains the spool to `weather-pg`. It runs as Deployment `tempest-receiver` in `weather` (#5, `deploy/k8s/receiver/`). Integration, kill and outage tests run only in-cluster on the estate-ci ARC runners, never on the Mac.
 
+In the commands below, replace `<context>` with the kubeconfig context for the
+cluster running Weather. Each command names its namespace explicitly.
+
 ## Deployment and data path
 
 The Tempest hub belongs to jvallery/homeassistant; Weather only listens. The hub broadcasts to 255.255.255.255:50222 on VLAN 10. The pod's second interface `net1` comes from the agents-owned NAD `weather/weather-tempest-vlan10` (Argo Application `multus`): a VLAN 10 child of `enp6s21` holding network-infra#774's reserved address as a /32, with no gateway and no IPv4 routes. The receiver reads datagrams on `net1`, commits them to the spool PVC, and drains over `eth0` to `weather-pg-rw:5432` as `weather_ingest`. Home Assistant receives the same broadcasts independently.
@@ -11,15 +14,15 @@ The Tempest hub belongs to jvallery/homeassistant; Weather only listens. The hub
 - **Mounts.** `/etc/weather/telemetry`: ConfigMap `tempest-receiver` (`receiver.json`: `net1`, 768 MiB spool cap) plus Secret `weather-tempest` (bundle `secrets/weather` in jvallery/estate-platform: `TEMPEST_HUB_SERIAL`, `TEMPEST_DEVICE_SERIALS`; no source IP). `/var/run/weather-db`: `weather-pg-ingest` and `weather-pg-ca`. `/var/lib/weather/telemetry`: PVC `tempest-receiver-spool` (1 GiB `longhorn-v1-rwo`, `Prune=false,Delete=false`).
 - **Network policy.** `tempest-receiver` allows egress only to `weather-pg` 5432 and kube-dns, and ingress only to `metrics` (9000) from `observability`. The `weather-app` Prometheus job scrapes it. There is no Service, IngressRoute or other listener for 50222.
 - **Residual same-L2 risk.** NetworkPolicy governs `eth0` only. `net1` sits on VLAN 10 L2, whose UDP senders are unauthenticated, so a well-formed spoofed datagram naming the configured serials would be admitted. The app never transmits on `net1`. The kernel does: link-up DAD/MLD/router solicitation, and ARP replies for the reserved address. The kernel also accepts VLAN 10 router advertisements, so `net1` carries a SLAAC IPv6 address and an on-link /64 route (no IPv6 default route). Turning that off would need an `accept_ra`/`disable_ipv6` tuning step in the agents NAD; restricted PSA cannot set it from the pod.
-- **Rotating identities.** If a hub or station is replaced, recapture the serials into `weather-tempest` (bundle `secrets/weather` in jvallery/estate-platform), let `weather-secrets` sync, then `kubectl rollout restart deploy/tempest-receiver`. New devices are seeded at drain start.
+- **Rotating identities.** If a hub or station is replaced, update the configured serials through the maintainer's configuration process, let `weather-secrets` sync, then `kubectl --context <context> -n weather rollout restart deploy/tempest-receiver`. New devices are seeded at drain start.
 
 Measured at commissioning (2026-10-25): `rapid_wind` every 3 s (~101 bytes per receipt), `hub_status` every 20 s (297 bytes), `obs_st` and `device_status` every 60 s (186 and 212 bytes). That is about 36,000 receipts and about 2 MB of raw bytes a day. The first canonical row landed 20 s after pod start.
 
 ### Health checks
 
 ```sh
-kubectl --context vallery -n argocd get application weather          # Synced Healthy
-kubectl --context vallery -n weather get pods -l app.kubernetes.io/name=tempest-receiver -o wide
+kubectl --context <context> -n argocd get application weather          # Synced Healthy
+kubectl --context <context> -n weather get pods -l app.kubernetes.io/name=tempest-receiver -o wide
 curl -fsS https://weather.vallery.net/api/v1/weather/current | jq '.data_state, [.metrics[].observed_at] | max'
 ```
 
@@ -72,7 +75,7 @@ For a real read-only or failing volume:
    Have the storage operator preserve a recoverable copy before any repair.
 2. Restore the underlying storage to a healthy writable state first. If the
    pod retains a stale mount after that repair, use
-   `kubectl -n weather rollout restart deployment/tempest-receiver` to replace
+   `kubectl --context <context> -n weather rollout restart deployment/tempest-receiver` to replace
    the pod under its single-writer `Recreate` strategy. Never start a second
    spool writer, remove the claim, or force a read-write remount of a damaged
    filesystem.
@@ -140,7 +143,7 @@ WHERE source_ts - prev > interval '90 seconds';
 
 The Deployment is `Recreate` with one replica, and the spool PVC is RWO with a local owner lock, so only one receiver ever writes. A normal restart leaves a short gap, visible as a `source_ts` gap; nothing on the hub buffers it. This is not a node-loss recovery bound. Pending spool rows survive the restart and drain under their original receipt IDs. Use at least 40 s termination grace so the drain's bounded transaction finishes.
 
-`terminationGracePeriodSeconds` is 45. On node loss, Kubernetes waits for the node's eviction timeout (about 5 minutes) before rescheduling. When the physical host still answers, automatic fencing can confirm the old node is stopped so Longhorn can safely detach and reattach the RWO volume. Expect a gap of several minutes, including fencing, scheduling and mounting, rather than 1–2 minutes. Only the eligible trunk workers can host the pod; if none is available, the receiver stays Pending. `kubectl rollout restart deploy/tempest-receiver` at commissioning left a 12 s `rapid_wind` gap and no `obs_st` gap beyond its 60 s cadence. The new pod drained the one receipt the old pod had left pending, and the spool returned to 0.
+`terminationGracePeriodSeconds` is 45. On node loss, Kubernetes waits for the node's eviction timeout (about 5 minutes) before rescheduling. When the physical host still answers, automatic fencing can confirm the old node is stopped so Longhorn can safely detach and reattach the RWO volume. Expect a gap of several minutes, including fencing, scheduling and mounting, rather than 1–2 minutes. Only the eligible trunk workers can host the pod; if none is available, the receiver stays Pending. `kubectl --context <context> -n weather rollout restart deploy/tempest-receiver` at commissioning left a 12 s `rapid_wind` gap and no `obs_st` gap beyond its 60 s cadence. The new pod drained the one receipt the old pod had left pending, and the spool returned to 0.
 
 Whole-host loss is different: if the host cannot be reached, safe release waits for a person to confirm physical power-off and for the infrastructure operator to release the old writer and volume. Recovery has no bounded time before that confirmation. Do not force-detach the volume or start a second writer to shorten the gap. The collectors have the same fencing distinction; see [collector placement and recovery](capture.md#placement-and-recovery).
 

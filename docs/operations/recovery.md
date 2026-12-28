@@ -4,6 +4,9 @@ This page is the ordered procedure for a lost database, a lost media bucket, or
 both. [database.md](database.md) defines the backup contract and the isolated
 database drill. The media drill and its measured times (#77) follow below.
 
+In the commands below, replace `<context>` with the kubeconfig context for the
+cluster running Weather. Each command names its namespace explicitly.
+
 ## Real loss: recovery sequence
 
 Restore into new objects, prove their contents, then move clients. Keep the
@@ -12,7 +15,7 @@ never a production destination: its storage is disposable and its backup and
 availability settings are deliberately incomplete.
 
 **Readiness limit (2026-12-27): the production cut-over is not rehearsed.**
-`DATABASE_HOST` now selects a separately named CNPG Service, defaulting to
+`DATABASE_HOST` now selects a separately named CloudNativePG (CNPG) Service, defaulting to
 `weather-pg-rw`. An isolated restored-copy application read proved the paired
 host/CA binding and rejection of the wrong hostname and CA. This removes the
 hard-coded-host prerequisite; it does not prove writer fencing, production
@@ -25,7 +28,8 @@ database URL. See [Rehearsal status](#rehearsal-status) for the scope of the pro
 1. Record the last known-good UTC time, first bad transaction or missing object,
    source revision, running image digests, source archive identity and available
    base/WAL range in the private incident task. Do not publish logs or row data.
-   A failed replica with healthy peers calls for normal database repair, not PITR.
+   A failed replica with healthy peers calls for normal database repair, not
+   point-in-time recovery (PITR).
 2. For corruption, select a time **before** the damage. For total loss, select the
    latest point proven recoverable from a complete base plus continuous WAL.
    A successful backup Job is not proof that its offsite copy is complete. Check
@@ -341,7 +345,7 @@ Immediately before deletion, reconfirm the UID, disposable label and absence of
 before running:
 
 ```sh
-kubectl --context vallery -n weather delete -f <checked-copy-only-manifest.yaml> --wait=true
+kubectl --context <context> -n weather delete -f <checked-copy-only-manifest.yaml> --wait=true
 ```
 
 This command deletes by name, **not by UID precondition**. If another operator or
@@ -516,7 +520,7 @@ claim about the most recent run. Read the current schedule's success timestamp
 and the receipt of the run being evaluated:
 
 ```sh
-kubectl -n weather get cronjob weather-media-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
+kubectl --context <context> -n weather get cronjob weather-media-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
 ```
 
 ### 2026-11-28 (run `weather-media-restore-drill-proof-1`), PASS
@@ -535,7 +539,7 @@ The first run of the scheduled drill: a Job created from the CronJob.
 | Probes | day page 200 (198739 bytes, with media links and the unavailable state); restored still 200; deleted still 404; original ID 404 |
 | RTO (measured) | 426 s from the driver's start to the rendered day page (copy 385 s for 4.40 GB); 494 s counted from the start of the catalog restore |
 | RPO (achieved) | 30161 s (8.4 h). The newest catalog object, from 2026-11-28T07:02:16Z, is in custody, with no newer catalog object missing; 532 older candidates checked, 0 403s on expected-present keys. The catalog itself recovers to 07:36:41Z, the end of the base backup in custody |
-| Cleanup | Nothing outside the pod: `kubectl get pods,pvc,secret,configmap -l weather.vallery.net/restore-drill` in `weather` shows only the finished pod, which the Job's one-hour TTL removes |
+| Cleanup | Nothing outside the pod: `kubectl --context <context> -n weather get pods,pvc,secret,configmap -l weather.vallery.net/restore-drill` shows only the finished pod, which the Job's one-hour TTL removes |
 
 ### 2026-11-17 (operation `20261117k`), PASS
 
@@ -551,12 +555,12 @@ The first run of the scheduled drill: a Job created from the CronJob.
 | Probes | day page 200 (199533 bytes, with media links and the unavailable state); restored still 200; withheld still 404; original ID 404 |
 | RTO (measured) | 590 s (copy 520 s for 3.47 GB) |
 | RPO (achieved) | 53142 s (14.8 h). The newest custody object is from 2026-11-16T16:03:53Z, and 52 newer production keys are not yet in custody. 488 older keys were checked, with 0 403s on expected-present keys |
-| Cleanup | `kubectl get all,pvc,pv,secret,networkpolicy,configmap -l weather.vallery.net/restore-drill=20261117k` in `weather` returns nothing. The drill Garage was pod-local and is gone |
+| Cleanup | `kubectl --context <context> -n weather get all,pvc,pv,secret,networkpolicy,configmap -l weather.vallery.net/restore-drill=20261117k` returns nothing. The drill Garage was pod-local and is gone |
 
 No RTO or RPO target has been set for weather media. The values above are
 measured results, and a future media target remains a proposal. At the time
 of this drill, the catalog base from the historical B2 store was older
-than the copied media. The recorded catalog recovery point was October 31, 2026,
+than the copied media. The recorded catalog recovery point was 2026-10-31,
 and the measured media RPO was 14.8 hours. The separate offsite-only database proof
 against the current recovery contract is now the weekly restore drill.
 

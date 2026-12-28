@@ -73,7 +73,7 @@ The gap is the operational core. The [timelapse renderer](https://github.com/aar
 
 ### Glimpser: the closest application, with substantial pipeline changes
 
-[Glimpser v0.2.10](https://github.com/KristopherKubicki/glimpser/releases/tag/v0.2.10), released October 1, 2026, is the closest application-level match: multi-source capture, timelapse history, captions, summaries, and a weather-facing presentation. Its [MIT license](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/LICENSE.md) permits a fork or selective reuse with the required notices. Its [package metadata](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/pyproject.toml) still identifies it as alpha.
+[Glimpser v0.2.10](https://github.com/KristopherKubicki/glimpser/releases/tag/v0.2.10), released 2026-10-01, is the closest application-level match: multi-source capture, timelapse history, captions, summaries, and a weather-facing presentation. Its [MIT license](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/LICENSE.md) permits a fork or selective reuse with the required notices. Its [package metadata](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/pyproject.toml) still identifies it as alpha.
 
 The implementation differs materially from this project's requirements. Its [documented analysis flow](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/docs/llm_summarization.md) captions screenshots and summarizes the resulting text. [Provider code](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/app/utils/llm.py) defaults to OpenAI cloud requests with an optional local fallback. It does not establish completed-video analysis through the required local GPUStack route. The reviewed [video archiver](https://github.com/KristopherKubicki/glimpser/blob/9a62aba11f6aff2858e2794b1e9ff9ca4047e7a9/app/utils/video_archiver.py) uses 25 fps image input and a 1280×720, 30 fps output filter, with optional deflicker. Native-aspect 60 fps rendering and authoritative exposure/time mapping would need replacement or extension.
 
@@ -168,7 +168,7 @@ The smaller tools reinforce a useful separation: acquisition, observed-time meta
 
 ### Frigate: strong evidence navigation, an object-centered model
 
-[Frigate v0.18.2](https://github.com/blakeblackshear/frigate/releases/tag/v0.18.2), released October 15, 2026, is actively maintained and [MIT licensed](https://github.com/blakeblackshear/frigate/blob/v0.18.2/LICENSE). Its Explore and recording-history interfaces provide a useful interaction: find an event, inspect its evidence, then seek the corresponding timeline.
+[Frigate v0.18.2](https://github.com/blakeblackshear/frigate/releases/tag/v0.18.2), released 2026-10-15, is actively maintained and [MIT licensed](https://github.com/blakeblackshear/frigate/blob/v0.18.2/LICENSE). Its Explore and recording-history interfaces provide a useful interaction: find an event, inspect its evidence, then seek the corresponding timeline.
 
 Its [semantic search](https://docs.frigate.video/configuration/semantic_search/) indexes tracked-object images and descriptions. Weather exploration needs time-window records even when the scene contains no tracked objects. [Review GenAI](https://docs.frigate.video/configuration/genai/genai_review/) uses selected preview or recording-derived images, with a documented ceiling of 20 frames. Security-oriented suspicion and danger assessments are not weather classifications, and sampled-image requests do not qualify native completed-video input. Local providers are supported, but model compatibility and resource sharing still require testing.
 
@@ -176,7 +176,7 @@ Its [semantic search](https://docs.frigate.video/configuration/semantic_search/)
 
 ### Immich: a polished gallery, not a temporal video index
 
-[Immich v3.3.5](https://github.com/immich-app/immich/releases/tag/v3.3.5), released October 21, 2026, offers mature calendar navigation, metadata filters, albums, external libraries, and video renditions. Its [AGPL-3.0 license](https://github.com/immich-app/immich/blob/v3.3.5/LICENSE) requires a deliberate licensing decision before copying code or maintaining a fork.
+[Immich v3.3.5](https://github.com/immich-app/immich/releases/tag/v3.3.5), released 2026-10-21, offers mature calendar navigation, metadata filters, albums, external libraries, and video renditions. Its [AGPL-3.0 license](https://github.com/immich-app/immich/blob/v3.3.5/LICENSE) requires a deliberate licensing decision before copying code or maintaining a fork.
 
 The stable implementation reveals a critical limitation for this use case: the [asset query](https://github.com/immich-app/immich/blob/v3.3.5/server/src/repositories/asset-job.repository.ts) selects `AssetFileType.Preview`, and the [Smart Search service](https://github.com/immich-app/immich/blob/v3.3.5/server/src/services/smart-info.service.ts) passes that image to the embedding model. This represents an asset's appearance through its preview; it does not establish understanding of events throughout a daily film. Its CLIP/VectorChord search is also a different model and index contract from the required description embeddings.
 
