@@ -277,6 +277,9 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 | `weather_media_bytes_total{route}` | Body bytes written |
 | `weather_media_denials_total{route,reason}` | `ineligible` (unknown, embargoed, withdrawn, original), `path`, `method`, `range` (400), `unsatisfiable` (416), `overload` (503) |
 | `weather_media_upstream_errors_total{route,source,phase}` | `catalog` or `store` failures before (`open`, a 503) or after (`stream`, a cut connection) the headers. Counts failed requests, not individual attempts. Check `weather-pg`, then Garage and `api-garage-egress` |
+| `weather_media_cancels_total{route,reason}` | `disconnect` or `stalled` clients |
+| `weather_media_ttfb_seconds{route}` | Request start to first body byte |
+| `weather_embargo_served_before_total{product}` | Bytes served less than 600 s after capture, from previews and `/media/latest/` (not `/media/{asset_id}`); always 0. Any increment is a privacy breach: withdraw the product, then find which check let it through |
 
 ### Transient media reads and failure logs
 
@@ -288,6 +291,10 @@ includes both attempts and the delay, bounding even the first attempt despite th
 client's longer streaming read timeout. A first attempt that exhausts the deadline
 leaves no time for a retry. This fits within the ten-second poster probe's budget
 but does not bridge a 30-second store restart.
+
+A disconnect cancels catalog/open/backoff work as well as streaming. Cancellation
+stops retries immediately; upstream close runs shielded to completion, even if the
+request's deadline expires while waiting for close.
 
 403, 404, unexpected statuses, invalid length/range/encoding and integrity failures
 are never retried. HEAD still uses only the catalog. Once headers have been sent,
@@ -313,9 +320,6 @@ locators, URLs, exception text or response content. Diagnose using the event and
 counter together. Tests exercise faults with disposable upstreams; do not interrupt
 the production store to validate logging. Roll back a release by reverting its
 generated image-pin commit.
-| `weather_media_cancels_total{route,reason}` | `disconnect` or `stalled` clients |
-| `weather_media_ttfb_seconds{route}` | Request start to first body byte |
-| `weather_embargo_served_before_total{product}` | Bytes served less than 600 s after capture, from previews and `/media/latest/` (not `/media/{asset_id}`); always 0. Any increment is a privacy breach: withdraw the product, then find which check let it through |
 
 | Symptom | Likely cause | Action |
 |---|---|---|

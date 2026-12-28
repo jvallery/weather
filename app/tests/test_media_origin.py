@@ -510,6 +510,8 @@ def test_disconnect_cancels_upstream_promptly() -> None:
     assert not result.complete and len(result.body) < 64 * 1024
     assert result.seconds < 1 and len(body.closed) == 1
     assert sample(metrics, "weather_media_cancels_total", reason="disconnect") == 1
+    assert sample(metrics, "weather_media_requests_total", status="200") == 1
+    assert sample(metrics, "weather_media_requests_total", status="499") == 0
     assert sample(metrics, "weather_media_streams", route="media") == 0
 
 

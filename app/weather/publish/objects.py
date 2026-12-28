@@ -34,7 +34,25 @@ DEFAULT_ENDPOINT = "https://s3.vallery.net"
 REFUSED = frozenset({400, 401, 403, 404, 411, 412, 413})
 # Entered around the one request that can create an object: see publisher.put_fence.
 Fence = Callable[[], AbstractAsyncContextManager[None]]
-ReadReason = Literal["other", "connect", "open", "timeout", "status", "headers", "integrity", "stream"]
+ReadReason = Literal[
+    "other", "connect", "open", "timeout", "status", "headers", "integrity", "stream",
+]
+# Retain cancellation-shielded read cleanup until it finishes; never orphan its exception.
+_READ_CLOSES: set[asyncio.Task[None]] = set()
+
+
+async def _close_read(response: httpx2.Response) -> None:
+    async def close() -> None:
+        try:
+            await response.aclose()
+        except Exception:
+            # Cleanup must not replace the classified failure or a request cancellation.
+            pass
+
+    task = asyncio.create_task(close())
+    _READ_CLOSES.add(task)
+    task.add_done_callback(_READ_CLOSES.discard)
+    await asyncio.shield(task)
 
 
 class StoreError(RuntimeError):
@@ -92,7 +110,7 @@ class ObjectSpan:
             raise StoreError("span length", reason="integrity")
 
     async def aclose(self) -> None:
-        await self._response.aclose()
+        await _close_read(self._response)
 
 
 def _hmac(key: bytes, message: str) -> bytes:
@@ -341,7 +359,7 @@ class ObjectStore:
             if any(response.headers.get(name) != value for name, value in expected.items()):
                 raise StoreError("span", response.status_code, reason="headers")
         except BaseException:
-            await asyncio.shield(response.aclose())
+            await _close_read(response)
             raise
         return ObjectSpan(response, last - first + 1)
 

@@ -39,7 +39,7 @@ class GarageBody:
         self.store, self._chunk = store, chunk
 
     async def _open(self, representation: Representation, first: int, last: int) -> ObjectSpan:
-        # One deadline includes the first attempt, response cleanup and the jitter. Never
+        # One deadline includes the first attempt, waiting for cleanup and the jitter. Never
         # put iteration inside this loop: a failure after headers must truncate, not replay.
         try:
             async with asyncio.timeout(OPEN_TIMEOUT):
@@ -72,7 +72,7 @@ class GarageBody:
         finally:
             # Closing drops the upstream connection; shielded so a cancelled request still
             # releases it at once.
-            await asyncio.shield(span.aclose())
+            await span.aclose()
 
 
 def media_store() -> ObjectStore | None:

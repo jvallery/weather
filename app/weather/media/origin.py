@@ -373,8 +373,29 @@ class MediaOrigin:
         if client:
             self._clients[client] += 1
         metrics.streams.labels(label).inc()
+        sent_status: int | None = None
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal sent_status
+            await send(message)
+            if message["type"] == "http.response.start":
+                sent_status = message["status"]
+
         try:
-            return await self._respond(route, identity, method, scope, receive, send, started)
+            response = asyncio.create_task(
+                self._respond(route, identity, method, scope, receive, tracked_send, started)
+            )
+            watch = asyncio.create_task(_disconnected(receive))
+            try:
+                done, _ = await asyncio.wait({response, watch}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (response, watch):
+                    task.cancel()
+                await asyncio.gather(response, watch, return_exceptions=True)
+            if response in done:
+                return response.result()
+            metrics.cancels.labels(label, "disconnect").inc()
+            return sent_status if sent_status is not None else 499
         finally:
             self._active -= 1
             if client:
@@ -488,22 +509,12 @@ class MediaOrigin:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return "complete"
 
-        async def disconnected() -> str:
-            while (await receive())["type"] != "http.disconnect":
-                pass
-            return "disconnect"
+        return await copy()
 
-        pump = asyncio.create_task(copy())
-        watch = asyncio.create_task(disconnected())
-        try:
-            done, _ = await asyncio.wait({pump, watch}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in (pump, watch):
-                task.cancel()
-            await asyncio.wait({pump, watch})
-        if pump in done:
-            return pump.result()
-        return "disconnect"
+
+async def _disconnected(receive: Receive) -> None:
+    while (await receive())["type"] != "http.disconnect":
+        pass
 
 
 def _start(status: int, representation: Representation, first: int, last: int) -> Message:
