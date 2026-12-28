@@ -124,14 +124,20 @@ test("preview tiles age locally past 1,800 s while the network is blocked", asyn
 });
 test("event bookmark address and frame agree before and after hydration", async ({ page }) => {
   test.setTimeout(60_000);
-  // Keep the first document server-only. The destination may load its scripts normally.
-  let blockScripts = true;
-  await page.route("**/*", (route) => blockScripts && route.request().resourceType() === "script" ? route.abort() : route.continue());
-  await page.goto(EAST_DAY);
+  // Hold scripts until the native click requests a new document. Aborting module requests
+  // can leave failed loads cached across documents in WebKit.
+  let releaseScripts!: () => void;
+  const scripts = new Promise<void>((resolve) => { releaseScripts = resolve; });
+  await page.route("**/*", async (route) => {
+    const request = route.request();
+    if (request.resourceType() === "document" && new URL(request.url()).searchParams.has("t")) releaseScripts();
+    if (request.resourceType() === "script") await scripts;
+    await route.continue();
+  });
+  await page.goto(EAST_DAY, { waitUntil: "commit" });
   await expect(page.locator("#cursor-readout")).toHaveAttribute("data-frame", "");
   const bookmark = page.getByRole("link", { name: /^Seek video to precipitation onset/ });
   const href = await bookmark.getAttribute("href");
-  blockScripts = false;
   await bookmark.click();
   await ready(page);
   await expect.poll(async () => (await linked(page)).frame).toBe(816);
