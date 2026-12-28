@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """A PUT the store finishes after its client is gone never undoes a deletion.
 
-Real PostgreSQL and Garage. Each test also runs with its protection removed ("broken-..."):
-that run must recreate the deleted object, which reproduces the race.
+Real PostgreSQL and Garage. Each test also runs with its protection removed ("broken-..."),
+and that run must fail: a single PUT then recreates the deleted object, which reproduces the
+race. A multipart completion does not on Garage v2.3.0, whose DELETE also drops the unfinished
+upload; there the broken run must show that deletion ignored the unanswered request.
 """
 
 import asyncio
@@ -75,7 +77,6 @@ class LateServer(httpx2.AsyncBaseTransport):
         assert self.held is not None
         response = await self.real.handle_async_request(self.held)
         await response.aread()
-        assert response.status_code == 200
 
     async def aclose(self) -> None:
         await self.real.aclose()
@@ -107,12 +108,15 @@ def forget_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(catalog, "start_put", start)
 
 
-def broken_must_recreate(mutate: bool, check: Callable[[], Awaitable[None]]) -> None:
+def broken_must_fail(
+    mutate: bool, check: Callable[[], Awaitable[None]],
+    message: str = "late PUT recreated a deleted object",
+) -> None:
     async def run() -> None:
         await check()
 
     if mutate:
-        with pytest.raises(AssertionError, match="late PUT recreated a deleted object"):
+        with pytest.raises(AssertionError, match=message):
             asyncio.run(run())
     else:
         asyncio.run(run())
@@ -127,7 +131,8 @@ async def late_put_after(
     await late.finish()
     present = await garage.head(key) is not None
     assert not (deleted and present), "late PUT recreated a deleted object"
-    assert present and not deleted
+    assert not deleted, "deletion ignored an unanswered PUT"
+    assert present
 
 
 async def rows_of_delete(key: str) -> list[Any]:
@@ -224,7 +229,7 @@ def test_late_sidecar_repair_never_follows_a_deletion(
                 await each.aclose()
             await db.dispose()
 
-    broken_must_recreate(mutate, check)
+    broken_must_fail(mutate, check)
 
 
 @pytest.mark.parametrize("role", ["native", "poster"], ids=["multipart", "single"])
@@ -272,7 +277,10 @@ def test_late_publisher_put_never_follows_gc_of_its_orphan(
                 await each.aclose()
             await db.dispose()
 
-    broken_must_recreate(mutate, check)
+    if role == "native":
+        broken_must_fail(mutate, check, "deletion ignored an unanswered PUT")
+    else:
+        broken_must_fail(mutate, check)
 
 
 @pytest.mark.parametrize("mutate", [False, True], ids=["guarded", "broken-key-lock"])

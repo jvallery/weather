@@ -1264,8 +1264,9 @@ FROM weather.object_put WHERE completed_at IS NULL ORDER BY started_at;
 To settle an attempt, prove that its request can no longer finish. All of these must hold:
 
 1. Every process that could have sent it has exited. The row does not name the sender. This
-   query finds the camera of a publisher's upload; a repair has no intent, so then prove it
-   for every process that ran full reconciliation, one-off CLI runs included.
+   query finds the cameras that published these bytes. A repair writes no intent, so for a
+   `sidecar/` key also prove it for every process that ran full reconciliation, one-off CLI
+   runs included, whatever the query returns.
 
    ```sql
    SELECT DISTINCT i.product,i.camera_id,i.created_at FROM weather.upload_intent i,
