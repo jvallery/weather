@@ -117,39 +117,72 @@ spec:
             - python3
             - -c
             - |
-              # weather#351: hold the pod until its own egress policy is in force. A new pod can run
-              # for a second or more before kube-router programs its policy, so dial a target that admits
-              # any pod but that the drill's egress denies; exit 0 at the first failed connect, 1 when
-              # every connect opened for the whole window (fail closed).
-              import ipaddress, socket, sys, time
+              # kube-router rejects with ICMP port-unreachable. A TCP RST also gives
+              # ECONNREFUSED: only the Linux error queue distinguishes the two.
+              import errno, ipaddress, os, signal, socket, struct, sys, time
               host, port, window = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
-              end, attempt = time.monotonic() + window, 0
+              api = host == "kubernetes"
+              if api:
+                  host, port = os.environ["KUBERNETES_SERVICE_HOST"], int(os.environ["KUBERNETES_SERVICE_PORT_HTTPS"])
+              def fail(*_):
+                  print("policy-ready: no confirmed egress rejection; failing closed", flush=True)
+                  sys.exit(1)
+              signal.signal(signal.SIGALRM, fail)
+              signal.setitimer(signal.ITIMER_REAL, window)
+              if not api:
+                  with open("/proc/net/route") as routes:
+                      defaults = [line.split() for line in routes.readlines()[1:]]
+                  gateways = {socket.inet_ntoa(struct.pack("<I", int(row[2], 16))) for row in defaults
+                              if len(row) >= 8 and row[1] == row[7] == "00000000" and int(row[3], 16) & 3 == 3}
+                  if len(gateways) != 1:
+                      fail()
+                  gateway = gateways.pop()
+              end, attempt, rejected = time.monotonic() + window, 0, 0
               while time.monotonic() < end:
                   attempt += 1
                   try:
                       address = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
-                  except OSError as error:
-                      print(f"policy-ready: attempt {attempt}: {host} did not resolve ({error})", flush=True)
+                  except OSError:
+                      rejected = 0
+                      print(f"policy-ready: attempt {attempt}: resolution failed", flush=True)
                       time.sleep(0.25)
                       continue
-                  if ipaddress.ip_address(address[0]) in ipaddress.ip_network("192.168.0.0/16"):
-                      print(f"policy-ready: {host} is not an in-cluster address", flush=True)
-                      sys.exit(1)
-                  try:
-                      socket.create_connection(address, timeout=1).close()
-                  except OSError as error:
-                      print(f"policy-ready: attempt {attempt}: connect to {host}:{port} failed"
-                            f" ({type(error).__name__}); egress policy in force", flush=True)
+                  if not api and not ipaddress.ip_address(address[0]).is_global:
+                      fail()
+                  confirmed = False
+                  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                      # IP_RECVERR is Linux UAPI 11; Python does not always expose it.
+                      probe.setsockopt(socket.SOL_IP, 11, 1)
+                      probe.settimeout(min(1, max(0.001, end - time.monotonic())))
+                      try:
+                          probe.connect(address)
+                      except OSError:
+                          probe.setblocking(False)
+                          try:
+                              _, messages, _, _ = probe.recvmsg(512, 512, socket.MSG_ERRQUEUE)
+                          except OSError:
+                              messages = []
+                          for level, kind, data in messages:
+                              if level == socket.SOL_IP and kind == 11 and len(data) >= 32:
+                                  error, origin, icmp_type, code, _, _, _ = struct.unpack("=IBBBBII", data[:16])
+                                  family = struct.unpack("=H", data[16:18])[0]
+                                  offender = socket.inet_ntoa(data[20:24])
+                                  # External rejection comes from the pod gateway. For
+                                  # the API, service reverse NAT rewrites it to the VIP.
+                                  expected = address[0] if api else gateway
+                                  confirmed |= ((error, origin, icmp_type, code) == (errno.ECONNREFUSED, 2, 3, 3)
+                                                and family == socket.AF_INET and offender == expected)
+                  rejected = rejected + 1 if confirmed else 0
+                  print(f"policy-ready: attempt {attempt}: confirmed ICMP rejections {rejected}/2", flush=True)
+                  if rejected == 2:
+                      print("policy-ready: egress policy in force (two ICMP port-unreachable replies)", flush=True)
                       sys.exit(0)
-                  print(f"policy-ready: attempt {attempt}: connect to {host}:{port} opened", flush=True)
                   time.sleep(0.25)
-              print(f"policy-ready: every connect opened for {window:g} s; failing closed", flush=True)
-              sys.exit(1)
-            # CoreDNS metrics: always listening and open to every pod; the drill policies
-            # allow kube-dns on 53 only. Production targets deny the drill on ingress
-            # anyway, so a refused connect there would prove nothing about this pod.
-            - kube-dns.kube-system.svc.cluster.local
-            - '9153'
+              fail()
+            # The API has no pod ingress policy and this drill cannot reach it.
+            # Use Kubernetes' injected host/port rather than publishing an address.
+            - kubernetes
+            - '443'
             - '30'
             securityContext: {runAsUser: 10001, runAsGroup: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
             resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}

@@ -255,13 +255,24 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
 (`restore_drill.py`, in the `weather-app` image, as ServiceAccount
 `weather-pg-restore-drill` with a namespaced Role):
 
-0. The init container `policy-ready` (weather#351) holds the pod until its own egress
-   policy is in force: kube-router can leave a new pod unfiltered for a second or more. It
-   dials CoreDNS metrics (`kube-dns.kube-system.svc.cluster.local:9153`, open to every pod
-   on ingress, denied by the drill's egress) every 0.25 s with a 1 s timeout, exits 0 at
-   the first failed connect and fails closed after 30 s of open connects. Production
-   Services are no target: the runner may read `weather-pg` by design, and every other
-   production pod refuses the drill on ingress whether or not the drill is filtered.
+0. The init container `policy-ready` holds the pod until its own egress policy is
+   in force. It probes the public HTTPS listener `one.one.one.one:443`, outside
+   Kubernetes ingress policies; the runner's egress denies HTTPS. Resolution must
+   produce a global IPv4 address. The API is unsuitable here because the runner
+   permits its translated port. CoreDNS metrics are unsuitable because their
+   ingress policy can reject a connection independently of the runner's policy.
+   The gate requires two consecutive ICMP port-unreachable replies, 0.25 s apart,
+   identified through Linux `IP_RECVERR` and `MSG_ERRQUEUE` (ICMP origin, type 3,
+   code 3). For this public target the reported offender must be the pod's default
+   gateway, discovered from its routing table: a remote firewall's rejection does
+   not count. For the media drill's API target, service reverse NAT rewrites that
+   offender to the API Service address. These are the observed kube-router
+   rejection paths. `ECONNREFUSED` alone is
+   insufficient: a down TCP listener sends a reset with the same errno. Open
+   connections, resets, DNS failures, timeouts without that ICMP evidence, and
+   other errors never establish readiness. The entire gate has a 30 s deadline,
+   including resolution, and fails closed. It logs `egress policy in force` only
+   after both replies; the drill container cannot start before it succeeds.
 1. Refuses to start while the drill Cluster `weather-pg-restore-drill-copy` exists (one
    fixed name: the Role grants `get` and `delete` on it only).
 2. Renders `copy.yaml` and creates that one-instance Cluster. It recovers to the end of the
@@ -297,6 +308,15 @@ phase without exposing database content. The Job fails on any mismatch, and the
 generic `KubeCronJobSuccessStale` alert fires when no run has succeeded for two intervals.
 Run one now with `scripts/restore-drill.sh run <id>` (a Job created from the CronJob;
 print the manifest with `scripts/restore-drill.sh plan`).
+
+When changing the gate, first prove that each target opens from a Job whose
+egress permits it, using bounded retries for startup filtering, then that it
+produces the expected ICMP rejection under the drill's own policy. Use temporary
+Jobs with a TTL, never bare Pods. A failed listener or an unrelated ingress
+rejection is not proof. Inspect `kubectl -n weather logs job/<job> -c policy-ready`
+as well as the drill receipt. A failed gate fails the Job; existing Job-failure
+and stale-CronJob-success monitoring covers it. After a successful drill, remove
+its completed Job and verify that the copy and its claims are gone.
 
 The operator wrapper requires GNU `timeout`. Before creating a Job it refuses
 any active database or media drill Job, or an existing database drill copy.

@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 """weather#351: both restore drills start behind the policy-ready gate; no cluster is contacted."""
 
-import ipaddress
+import errno
+import os
 import socket
+import struct
 import subprocess
 import sys
 import unittest
@@ -34,6 +36,11 @@ def run(script: str, host: str, port: int, window: str) -> subprocess.CompletedP
         capture_output=True,
         text=True,
         timeout=30,
+        env={
+            **os.environ,
+            "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+            "KUBERNETES_SERVICE_PORT_HTTPS": str(port),
+        },
     )
 
 
@@ -50,46 +57,123 @@ class PolicyReadyManifestTests(unittest.TestCase):
                 self.assertNotIn("env", container)
                 python, flag, _, host, port, window = container["command"]
                 self.assertEqual((python, flag), ("python3", "-c"))
-                # Open to every pod on ingress, denied by every drill's egress (DNS on 53 only).
-                self.assertEqual(
-                    (host, port, window), ("kube-dns.kube-system.svc.cluster.local", "9153", "30")
-                )
+                expected = "kubernetes" if "media" in name else "one.one.one.one"
+                self.assertEqual((host, port, window), (expected, "443", "30"))
                 security = container["securityContext"]
                 self.assertFalse(security["allowPrivilegeEscalation"])
                 self.assertTrue(security["readOnlyRootFilesystem"])
                 self.assertEqual(security["capabilities"], {"drop": ["ALL"]})
                 self.assertTrue(spec["securityContext"]["runAsNonRoot"])
-                commands.append(container["command"])
+                commands.append(container["command"][2])
         self.assertEqual(commands[0], commands[1])
 
 
 class PolicyReadyScriptTests(unittest.TestCase):
     script = gate(PODS["weather-pg-restore-drill"])["command"][2]
 
-    def test_exits_zero_at_the_first_failed_connect(self):
+    def test_closed_listener_fails_instead_of_proving_policy(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         # Nothing listens on the port now: the connect is refused.
-        result = run(self.script, "127.0.0.1", port, "30")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("attempt 1:", result.stdout)
-        self.assertIn("egress policy in force", result.stdout)
+        result = run(self.script, "kubernetes", port, "0.6")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("rejections 0/2", result.stdout)
+        self.assertNotIn("egress policy in force", result.stdout)
 
     def test_fails_closed_while_every_connect_opens(self):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(64)
-            result = run(self.script, "127.0.0.1", listener.getsockname()[1], "1")
+            result = run(self.script, "kubernetes", listener.getsockname()[1], "0.6")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("opened", result.stdout)
+        self.assertIn("rejections 0/2", result.stdout)
         self.assertIn("failing closed", result.stdout)
 
-    def test_refuses_a_lan_address(self):
-        lan = str(ipaddress.ip_network("192.168.0.0/16")[-2])
-        result = run(self.script, lan, 9, "5")
+    def test_public_target_must_resolve_to_a_global_address(self):
+        result = run(self.script, "127.0.0.1", 9, "0.6")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("not an in-cluster address", result.stdout)
+        self.assertIn("failing closed", result.stdout)
+
+    def mocked(self, events: list, messages: list, resolve_error: bool = False, public=False):
+        # Execute the manifest itself, replacing only the network. No cluster access.
+        setup = f"""
+from unittest.mock import MagicMock, mock_open, patch
+import socket
+probe = MagicMock()
+probe.__enter__.return_value = probe
+events = iter({events!r})
+def connect(_):
+    event = next(events, 'timeout')
+    if event == 'reject':
+        raise ConnectionRefusedError(111, 'synthetic refusal')
+    if event == 'timeout':
+        raise TimeoutError()
+probe.connect.side_effect = connect
+probe.recvmsg.side_effect = iter({messages!r})
+patch('socket.socket', return_value=probe).start()
+if {resolve_error!r}:
+    patch('socket.getaddrinfo', side_effect=socket.gaierror('synthetic DNS failure')).start()
+if {public!r}:
+    patch('socket.getaddrinfo', return_value=[(2, 1, 6, '', ('1.1.1.1', 443))]).start()
+    routes = ('Iface Destination Gateway Flags RefCnt Use Metric Mask\\n'
+              'eth0 00000000 010200C0 0003 0 0 0 00000000\\n')
+    patch('builtins.open', mock_open(read_data=routes)).start()
+"""
+        return run(setup + self.script, "one.one.one.one" if public else "kubernetes", 443, "0.65")
+
+    @staticmethod
+    def message(error=errno.ECONNREFUSED, origin=2, icmp_type=3, code=3, offender="127.0.0.1"):
+        data = struct.pack("=IBBBBII", error, origin, icmp_type, code, 0, 0, 0)
+        data += struct.pack("=H", socket.AF_INET) + b"\0\0" + socket.inet_aton(offender) + b"\0" * 8
+        return (b"", [(socket.SOL_IP, 11, data)], 0, None)
+
+    def test_requires_two_consecutive_cni_icmp_rejections(self):
+        result = self.mocked(["reject", "reject"], [self.message(), self.message()])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("attempt 2: confirmed ICMP rejections 2/2", result.stdout)
+        self.assertIn("egress policy in force", result.stdout)
+
+    def test_an_open_connect_resets_the_rejection_streak(self):
+        result = self.mocked(["reject", "open", "reject"], [self.message(), self.message()])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("attempt 2: confirmed ICMP rejections 0/2", result.stdout)
+        self.assertNotIn("egress policy in force", result.stdout)
+
+    def test_public_rejection_must_come_from_the_pod_gateway(self):
+        for offender, expected in [("192.0.2.1", 0), ("192.0.2.2", 1)]:
+            with self.subTest(offender=offender):
+                message = self.message(offender=offender)
+                result = self.mocked(["reject"] * 4, [message] * 4, public=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_api_rejection_requires_the_reverse_nat_offender(self):
+        message = self.message(offender="192.0.2.2")
+        result = self.mocked(["reject"] * 4, [message] * 4)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_ambiguous_errors_do_not_establish_readiness(self):
+        empty = (b"", [], 0, None)
+        malformed = (b"", [(socket.SOL_IP, 11, b"short")], 0, None)
+        for message in [
+            empty,
+            malformed,
+            self.message(origin=1),
+            self.message(icmp_type=11),
+            self.message(code=1),
+            self.message(error=errno.EHOSTUNREACH),
+        ]:
+            with self.subTest(message=message):
+                result = self.mocked(["reject"] * 4, [message] * 4)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("failing closed", result.stdout)
+                self.assertNotIn("egress policy in force", result.stdout)
+
+    def test_timeout_and_dns_failure_fail_closed(self):
+        for resolve_error in [False, True]:
+            result = self.mocked(["timeout"] * 4, [(b"", [], 0, None)] * 4, resolve_error)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("failing closed", result.stdout)
 
 
 if __name__ == "__main__":
