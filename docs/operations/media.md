@@ -470,7 +470,14 @@ It is idempotent and prints counts:
   a retry can share a key with an orphaned attempt and commit it later.
 - `sidecars_restored`: the current sidecar of any video or keogram that is
   missing from `weather-media` is re-uploaded from its inline catalog copy and
-  read back. Every current sidecar is checked, in keyset pages.
+  read back, only while its asset is `available` and not withdrawn. Candidates are
+  read in keyset pages. Immediately before PUT, repair takes the publisher's object-key
+  lock, checks durable delete fences, and rechecks eligibility under an asset row lock;
+  both locks stay held through PUT and readback. Expiry therefore either wins first
+  (repair skips the asset) or follows the completed repair. Expired, collected,
+  unavailable and withdrawn assets are not revived from stale inline copies. Busy
+  keys, unresolved deletes and permanent purge fences skip repair and increment
+  `weather_publish_delete_blocked_total`; repair never clears a delete fence.
 - `multipart_aborted`: incomplete multipart uploads older than 6 hours are
   aborted in both buckets. Counted only after an acknowledged 200/204 response or
   404 (already absent). A timeout or rejected abort is never counted as success.

@@ -752,7 +752,8 @@ async def current_sidecars(
     connection: AsyncConnection, *, after: UUID | None, limit: int
 ) -> list[Any]:
     """One keyset page of the sidecars of every current video and keogram revision that is
-    not withdrawn; their bytes are inline."""
+    available and not withdrawn; their bytes are inline. This is only an inventory:
+    callers must recheck with lock_sidecar_repair before uploading any bytes."""
     return list(
         await connection.execute(
             text("""
@@ -763,9 +764,36 @@ async def current_sidecars(
         SELECT DISTINCT m.id,m.object_key,m.sha256,m.bytes,m.sidecar FROM current c
         JOIN weather.publication_asset pa ON pa.publication_id=c.id AND pa.role='sidecar'
         JOIN weather.media_asset m ON m.id=pa.asset_id
-        WHERE NOT m.withdrawn AND (CAST(:after AS uuid) IS NULL OR m.id > CAST(:after AS uuid))
+        WHERE m.state='available' AND NOT m.withdrawn
+          AND (CAST(:after AS uuid) IS NULL OR m.id > CAST(:after AS uuid))
         ORDER BY m.id LIMIT :limit
     """),
             {"after": after, "limit": limit},
         )
     )
+
+
+async def lock_sidecar_repair(connection: AsyncConnection, asset_id: UUID, key: str) -> bool:
+    """Hold deletion and asset-state coordination through the repair PUT and readback.
+
+    The object lock/fence orders us against GC and purge. Expiry takes a row lock
+    when changing state, so lock the asset too and recheck the inventory snapshot.
+    Neither an old inline copy nor a completed GC is permission to revive an asset.
+    """
+    await lock_objects(connection, [key])
+    return (await connection.execute(
+        text("""
+        SELECT m.id FROM weather.media_asset m
+        WHERE m.id=:id AND m.object_key=:key AND m.state='available' AND NOT m.withdrawn
+          AND EXISTS (
+            SELECT 1 FROM weather.publication_asset pa
+            JOIN weather.publication p ON p.id=pa.publication_id
+            WHERE pa.asset_id=m.id AND pa.role='sidecar' AND p.product IN ('video','keogram')
+              AND NOT EXISTS (
+                SELECT 1 FROM weather.publication newer
+                WHERE newer.product=p.product AND newer.camera_id=p.camera_id
+                  AND newer.product_key=p.product_key AND newer.revision>p.revision))
+        FOR UPDATE OF m
+        """),
+        {"id": asset_id, "key": key},
+    )).first() is not None
