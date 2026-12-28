@@ -519,10 +519,14 @@ async def assert_embargo_boundary(asset_id: UUID, embargo: datetime) -> None:
                 text("SELECT pg_get_viewdef('weather.visible_asset'::regclass)"))).scalar_one()
             fixed, replacements = re.subn(
                 r"(?:pg_catalog\.)?(?:clock_timestamp|now)\(\)",
-                "CAST(:as_of AS timestamptz)", str(definition).rstrip("; \n"),
+                "CAST(:as_of AS timestamptz)",
+                # Preserve literal colons (including timestamp format strings) and
+                # PostgreSQL casts before adding SQLAlchemy's own bind parameters.
+                str(definition).rstrip("; \n").replace(":", r"\:"),
             )
             assert replacements > 0
             query = text(f"SELECT id FROM ({fixed}) AS eligible WHERE id=:id")
+            assert set(query.compile().params) == {"id", "as_of"}
             for instant, expected in (
                 (embargo - timedelta(microseconds=1), []),
                 (embargo, [asset_id]),

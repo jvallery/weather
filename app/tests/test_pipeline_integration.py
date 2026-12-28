@@ -959,7 +959,9 @@ async def assert_keogram_metadata_embargo(
         fixed, replacements = re.subn(
             r"(?:pg_catalog\.)?(?:clock_timestamp|now)\(\)",
             "CAST(:as_of AS timestamptz)",
-            str(definition).rstrip("; \n"),
+            # Deparsed SQL may contain literal colons as well as PostgreSQL casts.
+            # Escape them for text() before inserting our own bind parameters.
+            str(definition).rstrip("; \n").replace(":", r"\:"),
         )
         assert replacements > 0
         # Deliberately make these three synthetic assets eligible in this read-only
@@ -972,6 +974,7 @@ async def assert_keogram_metadata_embargo(
             "SELECT state,image_asset_id,thumbnail_asset_id,sidecar_asset_id,observed,gaps "
             f"FROM ({fixed}) AS metadata WHERE id=:id"
         )
+        assert set(query.compile().params) == {"id", "as_of"}
         segment_guard = segment_end + timedelta(seconds=630)
         assert segment_guard < embargo
         pending = [("pending", None, None, None, None, None)]
