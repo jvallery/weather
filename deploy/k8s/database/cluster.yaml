@@ -28,7 +28,7 @@ spec:
   # Enable the primary isolation check alongside Lease renewal: if renewal fails
   # beyond its deadline and a peer is unreachable, the primary stops itself.
   # Synchronous replication alone does not fence an isolated primary that can
-  # still reach a standby. Changing this check does not restart instances.
+  # still reach a standby. This setting does not trigger a rolling restart.
   probes:
     liveness:
       isolationCheck:
