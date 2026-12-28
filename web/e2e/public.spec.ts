@@ -122,6 +122,39 @@ test("preview tiles age locally past 1,800 s while the network is blocked", asyn
   await expect(east.getByRole("img")).toHaveCount(0);
   await expect(east.getByText("Preview unavailable. The last capture is more than 30 minutes old.")).toBeVisible();
 });
+test("event bookmark address and frame agree before and after hydration", async ({ page }) => {
+  test.setTimeout(60_000);
+  // Keep the first document server-only. The destination may load its scripts normally.
+  let blockScripts = true;
+  await page.route("**/*", (route) => blockScripts && route.request().resourceType() === "script" ? route.abort() : route.continue());
+  await page.goto(EAST_DAY);
+  await expect(page.locator("#cursor-readout")).toHaveAttribute("data-frame", "");
+  const bookmark = page.getByRole("link", { name: /^Seek video to precipitation onset/ });
+  const href = await bookmark.getAttribute("href");
+  blockScripts = false;
+  await bookmark.click();
+  await ready(page);
+  await expect.poll(async () => (await linked(page)).frame).toBe(816);
+  await expect.poll(async () => (await linked(page)).time).toBeCloseTo(13.6, 1);
+  const before = { url: page.url(), state: await linked(page) };
+  agree(before.state, "2026-10-31T12:30:00Z");
+
+  await page.goto(EAST_DAY);
+  await ready(page); // Metadata alone does not establish hydration or a loaded time map.
+  const documents: string[] = [];
+  page.on("request", (request) => { if (request.resourceType() === "document") documents.push(request.url()); });
+  await bookmark.click();
+  await expect.poll(async () => (await linked(page)).frame).toBe(816);
+  await expect.poll(async () => (await linked(page)).time).toBeCloseTo(13.6, 1);
+  const after = { url: page.url(), state: await linked(page) };
+  agree(after.state, "2026-10-31T12:30:00Z");
+  expect(documents).toEqual([]); // This click was handled by the hydrated player.
+  expect(before.state.frame).toBe(after.state.frame);
+  expect(before.state.paused && after.state.paused).toBe(true);
+  expect(after.url).toBe(`${ORIGIN}${EAST_DAY}?t=2026-10-31T15%3A20%3A00Z`);
+  expect.soft(before.url).toBe(after.url);
+  expect(href).toBe("?t=2026-10-31T15%3A20%3A00Z");
+});
 test("event bookmarks seek via ?t=, day and video strips, feed provenance and recent events", async ({ page }) => {
   // Many navigations across three pages; WebKit on a busy CI node needs more than 30 s.
   test.setTimeout(60_000);
