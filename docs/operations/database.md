@@ -12,10 +12,10 @@ PVCs or the namespace to redeploy.**
   excluded. The first commissioning placed them on opal, oro and onyx. A soft spread over
   `vallery.net/power-circuit` keeps them on different power circuits when it can (#434).
   Quorum sync `ANY 1` with `synchronous_commit=on`.
-- Requests 250m/1Gi and limits 4 CPU/2Gi per instance, plus the Barman sidecar
+- Requests 1 CPU/1Gi and limits 4 CPU/2Gi per instance, plus the Barman sidecar
   (100m/128Mi, limit 1/512Mi). The CPU burst allowance keeps the bounded concurrent
-  API aggregate reads from starving ordinary reads on the primary; requests and
-  memory bounds stay unchanged. Recheck node capacity, namespace quota and actual
+  API aggregate reads from starving ordinary reads on the primary. Recheck node
+  capacity, namespace quota and actual
   SQL/HTTP latency before changing these bounds.
 - Image: the `linux/amd64` build of upstream `ghcr.io/cloudnative-pg/postgresql:16.16-<build>-standard-trixie`,
   from the shared upstream copy `jvallery/mirror-ghcr-io-cloudnative-pg-postgresql`, pinned as
@@ -78,11 +78,10 @@ availability, not query latency. Check the running app digest as well as Argo's
 source revision: the aggregate `work_mem` fix must be in the built app image.
 Never log query parameters or enable statement logging to investigate latency.
 
-The 4-CPU PostgreSQL caps add 9 CPU to the former three-instance limit total.
-At the recovery preflight, namespace limits were 25.5/40 CPU; this change makes
-them 34.5/40 without changing reservations. The commissioning/drill envelope in
-the deployment runbook is historical sizing, not permission to exceed quota;
-recalculate it before admitting a drill alongside these caps.
+Each PostgreSQL instance has a 4-CPU cap and a 1-CPU request, excluding its
+sidecar. The namespace has no CPU-limit quota; `guardrails.yaml` bounds CPU
+requests instead. Check the current [capacity envelope](deploy.md#capacity-envelope),
+live quota usage and worker capacity before admitting a drill.
 
 A Cluster resource change makes CNPG roll its instances, ending with a switchover
 of the primary under the configured `primaryUpdateMethod`. Before merging one, take
@@ -166,8 +165,9 @@ Read archiving state with
    A standby that is not ready also skips the run.
 3. Re-run once with a one-off `Backup` (`method: plugin`, plugin `barman-cloud.cloudnative-pg.io`)
    after fixing the cause. Never mint a replacement key; recover the existing identity from KSOPS
-   custody. If bases fail for more than 7 days, ask storage-infra to suspend the `cnpg/` lifecycle
-   rule (no keep-last floor, see above).
+   custody. If bases fail for more than 7 days, have the storage owner check the retained
+   base/WAL chain and applicable retention before any pruning. The current archive's
+   declared retention is the ObjectStore's `retentionPolicy: 7d`.
 
 ### WAL archive freshness
 
@@ -307,6 +307,13 @@ inspect its state before retrying. For a different operator-side budget, set
 `RESTORE_DRILL_TIMEOUT_SECONDS`, `RESTORE_DRILL_POLL_SECONDS` and
 `RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS` to positive integer seconds; these do
 not change the Job's own deadline.
+
+These are historical measurements, not the latest drill status. Read the CronJob's
+`lastSuccessfulTime` and the receipt for the run being evaluated:
+
+```sh
+kubectl -n weather get cronjob weather-pg-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
+```
 
 | Run | Source tier | RTO | RPO | Rows |
 |---|---|---|---|---|
@@ -509,7 +516,7 @@ migrator creates, so a later function is private until granted.
 
 ## Expand/contract migrations
 
-The head is `0023_analysis_primary`; the chain runs `0001_baseline` … `0013_editorial` … `0023_analysis_primary` (check `app/migrations/versions/` for the newest head). `0001_baseline` has run on production, so every change is
+The head is `0024_object_delete`; the chain runs `0001_baseline` … `0013_editorial` … `0024_object_delete` (check `app/migrations/versions/` for the newest head). `0001_baseline` has run on production, so every change is
 expand/contract. Add a new revision with inline DDL; never edit an applied
 revision or import current application modules into one. `models.metadata`
 describes the current schema for `alembic check` and must change in the same
@@ -636,8 +643,8 @@ ticks are no-ops. The tick then prunes up to 1,000 rows each of routed outbox
 rows dispatched more than 30 days ago and finished jobs whose deadline passed
 more than 30 days ago. Quarantined outbox rows are kept.
 
-The scheduler Deployment (one replica, wave 2) is excluded from the root
-kustomization until the deploy PR that pins the app digest carrying this code.
+The scheduler Deployment (one replica, wave 2, `Recreate`) is included in the root
+kustomization and runs the pinned application image.
 Its only egress is CNPG plus DNS; its metrics listener accepts `observability`
 on port 9000. It has no Kubernetes token or RBAC.
 
@@ -670,7 +677,7 @@ in `/opt/ms-playwright`. Runtime checks use that readable shared browser path;
 they never run apt or install browsers in an unprivileged validation container.
 The recipe copies `/opt/ffmpeg` from the qualified digest-pinned application
 image, retaining its licenses. Its final UID 1001 build step verifies FFmpeg
-9.0.2 and libx264 on Debian 13, PostgreSQL 16.15, and all browser executable
+9.0.2 and libx264 on Debian 13, PostgreSQL 16.16, and all browser executable
 paths. Browser launch and fixture qualification remain in the CI browser tests.
 Before apt changes, the recipe retains the production base's tzdata package
 version and Denver TZif checksum. Both the final image build and integration

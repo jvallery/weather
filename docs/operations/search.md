@@ -30,8 +30,8 @@ full text and typed whole-video measurements (#25). Code: `app/weather/api/searc
   lock). A late job therefore cannot resurrect withdrawn text. `search_embedding` is keyed
   `(document_id, profile_id)`; a foreign key binds it to the document's `text_hash`, and a
   CHECK requires unit norm. The handler is registered by the worker that holds Cortex egress
-  (`weather.search.documents.register`, wired with #23); until then the scheduler leaves these
-  jobs queued. The intel minute tick recovers missing vectors in batches of at most 100 for
+  (`weather.search.documents.register` in the enabled `intel` worker); the scheduler does not
+  consume these jobs. The intel minute tick recovers missing vectors in batches of at most 100 for
   its configured `WEATHER_SEARCH_PROFILE`. It excludes that day's existing job keys before
   limiting the batch, so queued or failed jobs cannot starve later documents. A failed job
   is eligible for a new recovery job the next UTC day.
@@ -89,11 +89,10 @@ Search wiring lives in the kustomize component `deploy/k8s/search`: the `weather
 mounted read-only at `/var/run/weather-cortex` in `api` only, `WEATHER_CORTEX_BASE_URL`
 (`https://cortex.vallery.net/v1`), NetworkPolicy `api-cortex-egress`, and IngressRoute
 `weather-search` with Middlewares `weather-search-rate-limit` (30/min, burst 10) and
-`weather-search-in-flight` (2), both keyed on `Cf-Connecting-Ip`. It stays disabled until
-the `deploy:` commit that pins an app digest containing this code uncomments `components: -
-search` in `deploy/k8s/kustomization.yaml`, because older images reject the new setting.
-The migrate hook applies `0004_search` with that pin. Without the key or URL the API still
-serves `numeric` and `lexical` search.
+`weather-search-in-flight` (2), both keyed on `Cf-Connecting-Ip`. The component is enabled
+under `components: - search` in `deploy/k8s/kustomization.yaml`. The migrate hook applies
+the search schema before the workloads roll. Without the key or URL the API still serves
+`numeric` and `lexical` search.
 
 ## Profile change
 
@@ -140,7 +139,7 @@ kubectl --context vallery -n weather get ingressroute weather-search
 | Symptom | Likely cause | Action |
 |---|---|---|
 | Text searches report `lexical` + `embedding_busy` | Concurrent text searches in one pod share its single Cortex slot | Expected under bursts; persistent `busy` with low Cortex latency means more text-search load than one slot per pod serves |
-| Text searches report `lexical` + `embedding_unavailable` | Cortex down, slow (>1.5 s), key missing or vectors invalid | Check `weather_search_embedding_failures_total` by reason; `kubectl get secret weather-cortex` (metadata only) and the component's egress policy. Numeric and lexical search keep working. |
+| Text searches report `lexical` + `embedding_unavailable` | Cortex down, slow (>1.5 s), key missing or vectors invalid | Check `weather_search_embedding_failures_total` by reason; `kubectl --context vallery -n weather get secret weather-cortex` (metadata only) and the component's egress policy. Numeric and lexical search keep working. |
 | `weather_search_index_backlog` grows | No worker runs `search.embed`, or Cortex refuses document embeddings | Check queued `search.embed` jobs and the worker's logs (exception class only). Lexical matches still work meanwhile. |
 | 429 on search | Pod admission full (two running, ≤100 ms wait) or Traefik per-client limits | Expected under bursts; persistent 429 at low traffic means slow SQL, see below |
 | 503 on search | SQL budget, request deadline or database outage | `weather_search_timeouts_total`; narrow the window; check `weather-pg` health |
@@ -150,11 +149,12 @@ kubectl --context vallery -n weather get ingressroute weather-search
 
 - Hydration joins `public_api.videos`, so a hit whose media is unavailable or withdrawn drops
   or loses its seek even before #18's withdrawal calls `withdraw`.
-- #23 wires `register(registry, embedder)` into the worker that holds Cortex egress and calls
+- The enabled intel worker wires `register(registry, embedder)` into its registry and calls
   `replace`; the UI is #27 ([web](web.md#search-27)).
 - #44: `weather.editorial.projection.project` is the one projection the AI path, the editor and
   the `editorial.changed` handler call. An active human description replaces the automated text
   and its hour windows (`analysis_mode` `human_edited`); a document's text may reach 9,000
   characters so an 8,000-character description is indexed whole. New web bytes withdraw a
   video's documents at once.
-- Live 429 bursts, seek checks and relevance on the real corpus have not been run.
+- For release validation, check seeks and relevance on the current corpus. Exercise 429
+  handling with a bounded load check; an ordinary successful search does not verify it.

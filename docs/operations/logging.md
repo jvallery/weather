@@ -1,10 +1,11 @@
 # Logging (#147)
 
-Every Weather process writes one JSON object per line to stderr (`weather.logs.configure`):
-`ts` (UTC), `level`, `component` (`collector`, `pipeline`, `scheduler`, `intel`, `preview`,
-`receiver`), `logger`, `msg`, and for state changes an `event` with stable scalar fields. Values
-that look like a path, URL or address are refused at the call site, and an exception logs only
-its type (`error`). Steady state stays below about one line a minute per pod.
+The Python service processes write one JSON object per line to stderr (`weather.logs.configure`):
+`ts` (UTC), `level`, `component` (`api`, `collector`, `pipeline`, `scheduler`, `intel`, `preview`,
+`receiver`, `media-maintenance`), `logger`, `msg`, and for state changes an `event` with stable scalar
+fields. The event helper replaces non-scalar fields and strings containing `/`, `\` or `@` with
+`refused`; callers must keep messages and other field values free of private data. An exception
+logs only its type (`error`). Steady state stays below about one line a minute per pod.
 
 ## Events
 

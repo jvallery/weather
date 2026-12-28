@@ -22,7 +22,7 @@ The `api` Deployment (2 replicas, `weather` namespace) serves `/api/v1/weather/{
 
 `GET /api/v1/weather/almanac` (#42) serves one `product` per request: `record`, `rain_day`, `wind_rose_bin`, `astronomy` or `comparison`. The web page is `/weather/almanac/`. Code: `WeatherService.almanac` and `app/weather/products/almanac.py`.
 
-- **Aggregate memory.** Aggregate statements run with `SET LOCAL work_mem = '64MB'`, so a year of day bins sorts in memory: 4.6 s instead of 9.2 s spilled to disk, measured 2026-10-28. weather-pg has 1 CPU, so chunking a year into parallel statements would not help. The web's server-rendered aggregate read waits 15 s for `resolution=day` (the History year view) and 6 s for everything else.
+- **Aggregate memory.** Aggregate statements run with `SET LOCAL work_mem = '64MB'`, so a year of day bins sorts in memory: 4.6 s instead of 9.2 s spilled to disk, measured 2026-10-28. Each database instance requests 1 CPU and is capped at 4 CPU; admission bounds concurrent aggregate reads. The web's server-rendered aggregate read waits 15 s for `resolution=day` (the History year view) and 6 s for everything else.
 - **Aggregate windows.** Station-report metrics allow 92 days at second resolutions, and 366 days with `resolution=day` (one bin per local day, which is the History page's 90- and 365-day views). Rapid wind allows 7 days. Longer windows return `range_too_large` before any SQL runs. The metric registry publishes the longest aggregate and raw window of each metric, and the History page offers only those.
 - **Computed on read.** Every product runs the same aggregate SQL as `/aggregates` (day bins for records, rain days and comparison missing days; one whole-interval bin for the rose and comparison values). Nothing is stored, so a corrected or late row changes the next read, and `evidence_count`/`evidence_hash` change with the inputs. There is no recompute job.
 - **Bounds.** Intervals start and end at America/Denver midnight and cover at most 366 local days (comparison windows likewise); misaligned or longer windows are 400s before any SQL runs. Records and comparisons use one-minute `obs_st` metrics only. A year-long window is one aggregate statement under the same 10 s timeout and two-per-pod queue as `/aggregates`; pages hold up to 400 items and use the signed export cursor.
@@ -85,7 +85,7 @@ classification, redaction, rate limiting and exactly-once counting.
 ```sh
 kubectl --context vallery -n weather get deploy api -o wide
 kubectl --context vallery -n weather get pods -l app.kubernetes.io/component=api
-curl -sI https://weather.vallery.net/api/v1/weather/current | grep -iE '^(HTTP|etag|cache-control)'
+curl -fsS -D - -o /dev/null https://weather.vallery.net/api/v1/weather/current | grep -iE '^(HTTP|etag|cache-control)'
 curl -s https://weather.vallery.net/api/v1/weather/current | jq '{data_state, metrics: [.metrics[] | {metric, value, freshness}]}'
 kubectl --context vallery -n weather exec deploy/api -- python -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9000/metrics').read().decode())" \
@@ -96,10 +96,10 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| `/current` 503, pods unready | Database unreachable for > 30 s and no fresh cache | `kubectl cnpg status weather-pg -n weather`; check the `weather-database-clients` NetworkPolicy and the `weather-pg-api` Secret. Pods recover on their own when the database answers. |
-| `/current` 503, pods ready | Database answers but the views are missing (migration not applied) or there is no reading yet | Check the `weather-migrate` hook Job and `SELECT version_num FROM alembic_version` (expect the head, `0008_keograms` at #37). |
+| `/current` 503, pods unready | Database unreachable for > 30 s and no fresh cache | `kubectl -n weather get clusters.postgresql.cnpg.io weather-pg`; check the `weather-database-clients` NetworkPolicy and the database mount. Pods recover on their own when the database answers. |
+| `/current` 503, pods ready | Database answers but the views are missing (migration not applied) or there is no reading yet | Check the `weather-migrate` hook Job and `SELECT version_num FROM public.alembic_version` (expect the deployed image's migration head; see [migrations](database.md#expandcontract-migrations)). |
 | `data_state: cached` | Database reads failing while the cache is fresh | As above; values keep their original times and turn stale on schedule. |
-| `data_state: unavailable` and all metrics null | No telemetry yet (receiver not live) | Expected before #5; not an API fault. |
+| `data_state: unavailable` and all metrics null | No usable telemetry in the current freshness window | Check the receiver and [packet freshness](telemetry.md#packet-freshness); the receiver is deployed. |
 | History 429 | The pod's history slots and their queue are full, or one visitor sent too many at once | `weather_api_history_refusals_total{reason}`: `client_limit` is one visitor; `queue_full` or `wait` that lasts means that normal use no longer fits `Admission` (`app/weather/api/admission.py`). |
 | Aggregates 503 | The 11 s budget of the whole request | Narrow the window or coarsen the resolution; watch `weather_api_db_errors_total{operation="aggregates"}`. |
 | Almanac 503 | The same budget on a long window | Use a shorter local-date window; watch `weather_api_db_errors_total{operation="almanac"}`. |

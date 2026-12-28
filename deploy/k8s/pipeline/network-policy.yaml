@@ -1,5 +1,5 @@
-# Disabled: not referenced by the root kustomization. The pipeline Deployments (#15) and their
-# per-bucket Garage keys (storage-infra#1107) enable it together; see docs/operations/media.md.
+# Included with the pipeline Deployments by the root kustomization.
+# Allows database, DNS and object-store egress; see docs/operations/media.md.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

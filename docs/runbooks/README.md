@@ -15,7 +15,7 @@ find the right one.
 | [pipeline.md](../operations/pipeline.md) | The per-camera timelapse pipelines |
 | [media.md](../operations/media.md) | Media publication, storage and retention |
 | [tempest-ingest.md](../operations/tempest-ingest.md) | The Tempest receiver and its spool |
-| [telemetry.md](../operations/telemetry.md) | An alert fired: each alert's signal and the runbook that owns the fix |
+| [telemetry.md](../operations/telemetry.md) | Public probe, current-conditions, packet-freshness and clock-offset alerts; imported telemetry history |
 | [logging.md](../operations/logging.md) | Log format and what may be logged |
 | [intelligence.md](../operations/intelligence.md) | AI descriptions |
 | [search.md](../operations/search.md) | Search ranking and its index |

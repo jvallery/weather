@@ -21,11 +21,11 @@ All application workloads run in namespace `weather` and are rendered from `depl
 | `collector-<camera>` ×3 | StatefulSet, replicas 1 | Timer-driven native snapshots → sealed TAR chunks | NFS `weather-staging` (own camera dir) | Its camera IP:port only. No DNS, API, DB or internet; no SA token |
 | `tempest-receiver` | Deployment, Recreate | UDP 50222 on the VLAN-10 network attachment `weather-tempest-vlan10` (jvallery/network-infra) → SQLite spool → CNPG | 1 GiB `longhorn-v1-rwo` spool | CNPG only; never transmits on the NAD |
 | `pipeline-<camera>` ×3 | Deployment, replicas 1 | Streaming exposure accumulation → mezzanine, keogram columns, hourly candidates, preview; segment finalize/encode/validate/publish | NFS staging + previews | CNPG, Garage |
-| `scheduler` | Deployment, replicas 1 | Solar schedule, job queue/outbox and scheduled application jobs | – | CNPG |
+| `scheduler` | Deployment, Recreate, replicas 1 | Periodic calendar/solar/event ticks, application jobs, terminal-job and dispatched-outbox pruning, expired private AI reply purges and outbox dispatch | No staging or object-store access | CNPG |
 | `media-maintenance` | Deployment, Recreate, replicas 1 | Pending-intent recovery, retention and both-bucket GC candidate inventories; persistent process metrics | – | CNPG, Garage |
 | `intel` | Deployment, replicas 1 | Structured frame classification (Cortex), template-rendered descriptions, embeddings, search documents | – | CNPG, Garage `weather-media` (read-only), Cortex (`cortex.vallery.net/v1`) |
 | `api` | Deployment ×2 | FastAPI public API, media origin (GET/HEAD/range), operator API; mounts no NFS | – | CNPG, Garage `weather-media` (read-only), Cortex embed (query) |
-| `weather-preview` | Deployment, replicas 1 | Serves eligible delayed previews only (same image, shared origin code); the only public-path pod that mounts staging | NFS `previews/` (read-only) | CNPG |
+| `weather-preview` | Deployment, replicas 2 | Serves eligible delayed previews only (same image, shared origin code); the only public-path workload that mounts staging | NFS `previews/` (read-only) | CNPG |
 | `web` | Deployment ×2 | React Router SSR + client navigation | – | `api` only |
 | `weather-pg` | CNPG Cluster, 3 instances | Canonical store; Barman Cloud plugin → NAS-backed object store `weather-pg-archive` | `longhorn-v1-rwo` | in-cluster object storage |
 | `migrate` | Argo Sync hook Job, wave 1 (DB clients at wave ≥2) | Alembic migrations (migrator role) | – | CNPG |
@@ -86,7 +86,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 **Rendering (observed-exposure profile).**
 
 - Shutter angle θ defaults to 180°. Output frame k's intended exposure is centered on its source time with width `step × θ/360`. A capture's support reaches toward each neighbour only to the midpoint and at most half the expected capture interval, clipped to the segment.
-- Exposure coverage is the union of valid support inside the shutter divided by the intended shutter width. At ≥ 0.90 (inclusive) the frame is accumulated in linear light and normalized by valid support weight; below 0.90 it gets the versioned "capture unavailable" treatment at its original PTS. The actual coverage is retained.
+- Exposure coverage is the union of valid support inside the shutter divided by the intended shutter width. The current recipe, `observed-exposure/v2`, uses a 0.25 threshold (inclusive): qualifying frames are accumulated in linear light and normalized by valid support weight; frames below the threshold get the versioned gap treatment at their original PTS. The actual coverage is retained. Recipe v1 used 0.90; a started segment finishes under its recorded recipe, without mixing versions (`app/weather/pipeline/recipe.py`).
 - Slot coverage per segment: ≥ 99 % normal, 90–99 % partial, < 90 % partial with an obvious label, < 50 % an unavailable catalog record. Slot coverage never overrides a failed shutter. No gap compresses time, changes the frame count or borrows another segment's captures.
 - Keograms: 1,440 equal elapsed-UTC bins per segment, at most 512 px spatial, the valid capture nearest each bin midpoint (ties: earlier time, then capture ID); missing bins stay visible.
 - Short gaps are filled with a linear cross-fade and long ones with a labelled held frame ([gap-fill record](decisions/2026-10-26-gap-fill-interpolation.md)). There is no motion interpolation and no GPU rendering path.
