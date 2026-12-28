@@ -362,9 +362,10 @@ scope. They do not prove a complete bucket restore or a production cut-over.
   The current template has no archiver and uses only the existing restore reader.
   It also has no owner Job, so a failed or completed manual copy is not cleaned
   up automatically. Its retained fixed name prevents the next scheduled drill.
-- The scheduled drills' `policy-ready` probe currently cannot distinguish its own
-  egress rejection from the target's ingress rejection. Repair and re-prove that
-  gate before treating a scheduled run as evidence of startup isolation.
+- The scheduled drills' `policy-ready` probes use targets outside pod ingress
+  isolation and require two ICMP port-unreachable replies rather than arbitrary
+  connection failures. Re-prove both the allowed and denied paths after changing
+  either target or its network policy; see the drill procedure below.
 - The SQL and copy rehearsal results, with times, must be recorded for the run
   actually performed. No production cut-over, Argo mode change, writer fencing,
   archive write, complete bucket copy, metadata replacement or subsequent-write
@@ -455,8 +456,15 @@ goes with it. The standing NetworkPolicy `weather-media-restore-drill` selects o
 drill pods: no ingress, egress DNS plus 443 to non-RFC1918 addresses only. The pod has
 no Service account token, no Service and no route. It writes nothing to production
 databases, PVCs or buckets. Its first init container, `policy-ready` (weather#351), holds
-the pod until that policy is in force, as for the weather-pg drill
-([database.md](database.md#restore-drill), step 0).
+the pod until that policy is in force. It probes the API host and HTTPS port
+injected by Kubernetes, which this drill's egress denies. Unlike the database
+runner, the media drill cannot reach the API; unlike CoreDNS metrics, the API
+has no destination pod ingress policy to confuse the result. Both gates require
+two consecutive Linux error-queue ICMP port-unreachable replies and fail closed
+after 30 s; a closed TCP listener alone cannot pass. See
+[database.md](database.md#restore-drill), step 0, for diagnostics and the paired
+allowed/denied connection checks. Read the `policy-ready` log as well as the
+driver receipt, run one drill at a time, and delete the completed Job afterwards.
 
 1. `catalog-init` picks the drill day: seven days before today in America/Denver
    (`DRILL_LAG_DAYS`), so the day is complete in custody. It restores the newest
