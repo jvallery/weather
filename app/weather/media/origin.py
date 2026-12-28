@@ -374,12 +374,15 @@ class MediaOrigin:
             self._clients[client] += 1
         metrics.streams.labels(label).inc()
         sent_status: int | None = None
+        complete = False
 
         async def tracked_send(message: Message) -> None:
-            nonlocal sent_status
+            nonlocal sent_status, complete
             await send(message)
             if message["type"] == "http.response.start":
                 sent_status = message["status"]
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                complete = True
 
         try:
             response = asyncio.create_task(
@@ -388,14 +391,16 @@ class MediaOrigin:
             watch = asyncio.create_task(_disconnected(receive))
             try:
                 done, _ = await asyncio.wait({response, watch}, return_when=asyncio.FIRST_COMPLETED)
+                # ASGI receive reports disconnect after the final body too. The
+                # response may still be closing its upstream: let that finish.
+                if response in done or complete:
+                    return await response
+                metrics.cancels.labels(label, "disconnect").inc()
+                return sent_status if sent_status is not None else 499
             finally:
                 for task in (response, watch):
                     task.cancel()
                 await asyncio.gather(response, watch, return_exceptions=True)
-            if response in done:
-                return response.result()
-            metrics.cancels.labels(label, "disconnect").inc()
-            return sent_status if sent_status is not None else 499
         finally:
             self._active -= 1
             if client:
