@@ -96,13 +96,13 @@ def rpo_read(
 ) -> tuple[dict[str, object], list[str]]:
     """Achieved RPO from HEADs of the candidates (newest first) in custody.
 
-    The custody reader holds readFiles without listFiles, so B2 answers a HEAD for a key it does
-    not hold with 403, not 404. A 403 counts as absent ONLY for keys newer than the newest key
-    of the same bucket that custody does hold (expected not yet copied). Each bucket is judged on
-    its own because custody copies them one after the other, so one can be current to a later
-    hour than the other without a gap in either. A 403 on an expected-present key, a failed
-    positive control, or a bucket with no present key fails the read: a permission regression
-    must never read as clean. The achieved RPO is that of the bucket that trails further.
+    A 403 does not prove absence. For RPO, a 403 counts as absent ONLY for keys newer than the
+    newest key of the same bucket that custody does hold (expected not yet copied). Each bucket
+    is judged on its own because custody copies them one after the other, so one can be current
+    to a later hour than the other without a gap in either. A 403 on an expected-present key,
+    a failed positive control, or a bucket with no present key fails the read:
+    a permission regression must never read as clean. The achieved RPO is that
+    of the bucket that trails further.
     """
     failures = []
     if not control_ok:
@@ -187,7 +187,7 @@ def probe(
 
 
 async def fetch(custody: ObjectStore, key: str, size: int, target: Path) -> str | None:
-    """Stream one custody object to `target`; return its SHA-256, or None when custody lacks it."""
+    """Stream one custody object; only 404/416 mean missing, while 403 propagates to the caller."""
     from weather.publish.objects import StoreError
 
     digest = hashlib.sha256()
@@ -245,6 +245,8 @@ async def main() -> int:
     tally: dict[str, dict[str, int]] = {}
     mismatches: list[str] = []
     custody_missing: list[str] = []
+    custody_denied: list[str] = []
+    custody_read_failures: list[dict[str, object]] = []
     lost: set[str] = set()  # ids of rows not restored
     copy_start = time.time()
     tmp = WORK / "object.tmp"
@@ -256,13 +258,31 @@ async def main() -> int:
                 "copied": 0,
                 "bytes": 0,
                 "custody_missing": 0,
+                "custody_missing_or_not_allowed": 0,
                 "sha256_mismatch": 0,
             },
         )
         t["catalog_rows"] += 1
-        got = await fetch(
-            custody, f"object-custody/{row.bucket}/{row.object_key}", int(row.bytes), tmp
-        )
+        try:
+            got = await fetch(
+                custody, f"object-custody/{row.bucket}/{row.object_key}", int(row.bytes), tmp
+            )
+        except StoreError as error:
+            if error.status != 403:
+                raise
+            # Unlike newer RPO candidates, every selected day's object must be readable.
+            t["custody_missing_or_not_allowed"] += 1
+            custody_denied.append(str(row.id))
+            custody_read_failures.append(
+                {
+                    "bucket": row.bucket,
+                    "object_key": row.object_key,
+                    "status": error.status,
+                    "reason": "missing or not allowed",
+                }
+            )
+            lost.add(str(row.id))
+            continue
         if got is None:
             t["custody_missing"] += 1
             custody_missing.append(str(row.id))
@@ -270,7 +290,7 @@ async def main() -> int:
             continue
         if got != row.sha256 or tmp.stat().st_size != int(row.bytes):
             t["sha256_mismatch"] += 1
-            mismatches.append(row.object_key)
+            mismatches.append(f"{row.bucket}/{row.object_key}")
             lost.add(str(row.id))
             continue
         await drill[row.bucket].put(
@@ -292,6 +312,7 @@ async def main() -> int:
         sha256_mismatches=len(mismatches),
         mismatched_keys=mismatches[:20],
         custody_missing=len(custody_missing),
+        custody_read_failures=custody_read_failures[:20],
         copy_seconds=round(copy_end - copy_start),
     )
 
@@ -331,14 +352,18 @@ async def main() -> int:
                 )
             ).all()
         }
-    expected = set(custody_missing) | ({str(deleted.id)} if deleted else set())
+    expected = (
+        set(custody_missing) | set(custody_denied) | ({str(deleted.id)} if deleted else set())
+    )
     exact = marked == expected
     log(
         event="weather_drill_reconcile",
         run=run,
         reconcile=reconcile,
         marked_unavailable=len(marked),
-        marked_unavailable_exactly_deleted=exact and deleted is not None and not custody_missing,
+        marked_unavailable_exactly_deleted=(
+            exact and deleted is not None and not custody_missing and not custody_denied
+        ),
     )
 
     # 3. Achieved RPO against the catalog candidates catalog-init listed.
@@ -394,7 +419,10 @@ async def main() -> int:
         "rto_with_catalog_seconds": round(rendered - catalog["start_epoch"]),
         "buckets": tally,
         "sha256_mismatches": len(mismatches),
+        "mismatched_keys": mismatches[:20],
         "custody_missing": len(custody_missing),
+        "custody_missing_or_not_allowed": len(custody_denied),
+        "custody_read_failures": custody_read_failures[:20],
         "deleted": deleted.object_key if deleted else None,
         "reconcile": reconcile,
         "marked_unavailable_exactly_expected": exact,

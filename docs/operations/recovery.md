@@ -430,15 +430,18 @@ proxy as an exact transaction-level RPO.
 
 | Data | Production store | Offsite custody | Restore reader |
 |---|---|---|---|
-| `weather-media` objects (video, poster, keogram, still, sidecar) | Garage bucket `weather-media` | B2 `object-custody-vallery`, prefix `object-custody/weather-media/` | Secret `weather-custody-restore-reader` (storage-infra; readFiles only, no listFiles) |
+| `weather-media` objects (video, poster, keogram, still, sidecar) | Garage bucket `weather-media` | B2 `object-custody-vallery`, prefix `object-custody/weather-media/` | Secret `weather-custody-restore-reader` |
 | `weather-originals` hourly originals | Garage bucket `weather-originals` | B2 `object-custody-vallery`, prefix `object-custody/weather-originals/` | same |
 | Catalog rows (`weather.media_asset`) | CNPG `weather-pg` | B2 `object-custody-vallery`, prefix `object-custody/weather-pg-archive/` (the custody copy of the Barman archive, base + WAL; the weather-pg drill's source) | Secret `weather-custody-restore-reader` |
 
 The custody reader is used where it already lives, in namespace `weather`. It is
-never copied. Because it cannot list, B2 answers a HEAD for a key it does not
-hold with 403, not 404. The drill treats a 403 as "absent" only for keys newer
-than the newest key of the same bucket that custody does hold. Any other 403 fails the
-drill.
+never copied. A 403 response alone does not prove an object is absent. During the
+positive copy pass it means "missing or not allowed", fails the drill, and names
+the object in the receipt. For RPO estimation only, the drill treats a 403 as an
+expected not-yet-copied object when it is newer than the newest readable candidate
+in the same bucket. The positive control must succeed, each bucket must have a
+readable candidate, and a 403 on an older candidate fails the drill. The procedure
+does not assume that listing is unavailable.
 
 ## Drill procedure
 

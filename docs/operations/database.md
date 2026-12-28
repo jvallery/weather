@@ -253,17 +253,35 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
    the last replayed transaction in the recovery log).
 4. Reads, as `weather_api`, the station view and the `obs_st` and `rapid_wind` rows
    inserted in the day before the restored point (less 10 minutes) on the copy and on a
-   production standby; every count must match. The installed pgvector version must equal
+   production standby. Also compares all `weather.editorial_revision` and
+   `weather.weather_event_revision` rows by `recorded_at`, and films (`weather.video`)
+   by `created_at`, through that same cutoff. These counts include private and withdrawn
+   history; they do not use visibility-filtered public views. Revision timestamps are
+   immutable, and ordinary film replacement/withdrawal preserves its creation time and
+   row. History reads use read-only transactions and require the comparison source to
+   be a standby. Every count must match. The installed pgvector version must equal
    the restored image's `pg_available_extensions.default_version` (both must exist), the copy out of
    recovery, and the RPO within 26 h (`recovery.db_offsite_age_target_hours`).
 5. Deletes the copy and waits until its claims are gone. A failed run keeps the copy for
    inspection until the Job's TTL (one day) deletes the Job and, with it, the copy.
 
 The log ends with one line `weather_pg_restore_drill_receipt {...}`: `source_tier`,
-`rto_seconds`, `rpo_seconds`, `rows` and `result`. The Job fails on any mismatch, and the
+`rto_seconds`, `rpo_seconds`, `rows`, `history_cutoff`, `step` and `result`. A failed
+operation includes its exception type in `error`; the last `step` names the failing
+phase without exposing database content. The Job fails on any mismatch, and the
 generic `KubeCronJobSuccessStale` alert fires when no run has succeeded for two intervals.
 Run one now with `scripts/restore-drill.sh run <id>` (a Job created from the CronJob;
 print the manifest with `scripts/restore-drill.sh plan`).
+
+The operator wrapper requires GNU `timeout`. Before creating a Job it refuses
+any active database or media drill Job, or an existing database drill copy.
+It polls every 10 seconds, limits each API invocation to 30 seconds, and bounds
+the whole command to three hours. A missing Job, unavailable API or missing
+receipt exits nonzero with the failing step. A timeout leaves the Job intact:
+inspect its state before retrying. For a different operator-side budget, set
+`RESTORE_DRILL_TIMEOUT_SECONDS`, `RESTORE_DRILL_POLL_SECONDS` and
+`RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS` to positive integer seconds; these do
+not change the Job's own deadline.
 
 | Run | Source tier | RTO | RPO | Rows |
 |---|---|---|---|---|

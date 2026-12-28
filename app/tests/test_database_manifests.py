@@ -33,6 +33,7 @@ class DatabaseManifestTests(unittest.TestCase):
             "JOB_NAME": "weather-pg-restore-drill-test",
             "JOB_UID": "test-uid",
             "DATABASE_CREDENTIAL_DIRECTORY": "/unused",
+            "EDITORIAL_CREDENTIAL_DIRECTORY": "/unused-editorial",
         }
         with (
             patch.dict(os.environ, environment, clear=True),
@@ -295,22 +296,27 @@ class DatabaseManifestTests(unittest.TestCase):
         )
         self.assertIsNone(drill.last_transaction("redo done"))
         rows = {"public_api.station": 1, "public_api.obs_st": 1440, "public_api.rapid_wind": 28800}
+        rows.update(dict.fromkeys(drill.HISTORY, 4))
         self.assertEqual(drill.compare(rows, dict(rows)), [])
         self.assertEqual(len(drill.compare(rows, {**rows, "public_api.obs_st": 1439})), 1)
-        self.assertEqual(len(drill.compare({}, rows)), 3)
+        self.assertEqual(len(drill.compare({}, rows)), 6)
+        for name in drill.HISTORY:
+            self.assertEqual(drill.compare({**rows, name: 3}, rows), [f"{name}: copy 3 source 4"])
 
     def test_drill_checks_installed_vector_against_the_restored_images_default(self):
         rows = {"public_api.station": 1, "public_api.obs_st": 1440, "public_api.rapid_wind": 28800}
-        for installed, available, expected in (
-            ("0.8.7", "0.8.7", True),
-            ("0.9.0", "0.9.0", True),
-            ("0.8.6", "0.8.7", False),
-            (None, "0.8.7", False),
-            (None, None, False),
+        for installed, available, missing_history, expected in (
+            ("0.8.7", "0.8.7", False, True),
+            ("0.9.0", "0.9.0", False, True),
+            ("0.8.6", "0.8.7", False, False),
+            (None, "0.8.7", False, False),
+            (None, None, False, False),
+            ("0.9.0", "0.9.0", True, False),
         ):
             with self.subTest(installed=installed, available=available):
                 runner = drill.Drill.__new__(drill.Drill)
                 runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
+                runner.editorial_credentials = {"user": "editor-test"}
                 runner.source_host = "recovered-pg-ro"
                 runner.receipt, runner.max_rpo = {}, 93600
                 runner.get_copy = Mock(return_value=None)
@@ -318,28 +324,124 @@ class DatabaseManifestTests(unittest.TestCase):
                 point = drill.now() - dt.timedelta(minutes=5)
                 runner.wait_healthy = Mock(return_value=point)
                 copy = {
-                    "rows": rows,
+                    "rows": dict(rows),
                     "in_recovery": False,
                     "vector": installed,
                     "vector_default": available,
                     "newest_rapid_wind": point,
                 }
                 # Production's version cannot mask a stale restored extension.
-                source = {**copy, "vector": "0.8.7", "vector_default": "0.8.7"}
+                source = {**copy, "rows": dict(rows), "vector": "0.8.7", "vector_default": "0.8.7"}
+                history = dict.fromkeys(drill.HISTORY, 4)
+                restored_history = {**history, "weather.editorial_revision": 4 - missing_history}
                 with (
                     patch.object(
                         drill, "counts", AsyncMock(side_effect=[copy, copy, source])
                     ) as counts,
+                    patch.object(
+                        drill, "history_counts", AsyncMock(side_effect=[restored_history, history])
+                    ) as history_counts,
                     patch.object(drill.ssl, "create_default_context") as tls,
                     patch("builtins.print"),
                 ):
                     self.assertEqual(runner.run(), expected)
                     self.assertEqual(counts.call_args.args[0]["host"], "recovered-pg-ro")
                     self.assertIs(counts.call_args.args[0]["ssl"], tls.return_value)
+                    self.assertNotIn("user", counts.call_args.args[0])
+                    history_calls = history_counts.call_args_list
+                    self.assertEqual(history_calls[0].kwargs, {"standby": False})
+                    self.assertEqual(history_calls[1].kwargs, {"standby": True})
+                    self.assertEqual(history_calls[1].args[0]["host"], "recovered-pg-ro")
+                    self.assertEqual(history_calls[1].args[0]["user"], "editor-test")
+                    self.assertIs(history_calls[1].args[0]["ssl"], tls.return_value)
+                    self.assertEqual(history_calls[0].args[1], point - drill.MARGIN)
+                    self.assertEqual(history_calls[1].args[1], point - drill.MARGIN)
                 self.assertEqual(runner.receipt["vector"], installed)
                 self.assertEqual(runner.receipt["vector_default"], available)
-                self.assertEqual(runner.receipt["vector_matches"], expected)
+                self.assertEqual(
+                    runner.receipt["vector_matches"], bool(available) and installed == available
+                )
                 self.assertEqual(runner.delete.called, expected)
+                self.assertEqual(runner.receipt["rows_match"], not missing_history)
+                self.assertEqual(
+                    runner.receipt["rows"]["weather.editorial_revision"],
+                    {"copy": 4 - missing_history, "source": 4},
+                )
+
+    def test_history_failure_preserves_evidence_and_refuses_primary_service(self):
+        for host in ("recovered-pg-rw", "recovered-pg-ro"):
+            with self.subTest(host=host):
+                runner = drill.Drill.__new__(drill.Drill)
+                runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
+                runner.editorial_credentials = {"user": "editor-test"}
+                runner.source_host = host
+                runner.receipt, runner.max_rpo = {}, 93600
+                runner.get_copy = Mock(return_value=None)
+                runner.create, runner.delete = Mock(), Mock()
+                point = drill.now() - dt.timedelta(minutes=5)
+                runner.wait_healthy = Mock(return_value=point)
+                rows = dict.fromkeys((*drill.WHOLE, *drill.WINDOWED), 1)
+                copy = {"rows": dict(rows), "newest_rapid_wind": point}
+                source = {"rows": dict(rows)}
+                history = dict.fromkeys(drill.HISTORY, 2)
+                with (
+                    patch.object(drill, "counts", AsyncMock(side_effect=[copy, copy, source])),
+                    patch.object(
+                        drill,
+                        "history_counts",
+                        AsyncMock(
+                            side_effect=[
+                                history,
+                                RuntimeError("synthetic private connection detail"),
+                            ]
+                        ),
+                    ) as history_counts,
+                    patch.object(drill.ssl, "create_default_context"),
+                    patch("builtins.print") as output,
+                ):
+                    self.assertFalse(runner.run())
+                self.assertEqual(history_counts.await_count, 1 if host.endswith("-rw") else 2)
+                self.assertEqual(runner.receipt["step"], "read standby history")
+                self.assertEqual(runner.receipt["error"], "RuntimeError")
+                self.assertEqual(runner.receipt["result"], "fail")
+                self.assertEqual(
+                    runner.receipt["history_cutoff"], (point - drill.MARGIN).isoformat()
+                )
+                self.assertEqual(
+                    runner.receipt["rows"]["weather.video"], {"copy": 2, "source": None}
+                )
+                self.assertEqual(
+                    runner.receipt["rows"]["public_api.station"], {"copy": 1, "source": 1}
+                )
+                self.assertNotIn("synthetic private connection detail", str(output.call_args_list))
+                runner.delete.assert_not_called()
+
+    def test_history_counts_are_readonly_through_cutoff_and_require_a_standby(self):
+        cutoff = drill.now() - drill.MARGIN
+        for standby, in_recovery in ((False, False), (True, True), (True, False)):
+            with self.subTest(standby=standby, in_recovery=in_recovery):
+                conn = AsyncMock()
+                transaction = Mock(return_value=AsyncMock())
+                conn.transaction = transaction
+                conn.fetchval.side_effect = ([in_recovery] if standby else []) + [2, 3, 4]
+                client = Mock(connect=AsyncMock(return_value=conn))
+                with patch.dict(sys.modules, {"asyncpg": client}):
+                    if standby and not in_recovery:
+                        with self.assertRaisesRegex(RuntimeError, "not a standby"):
+                            drill.asyncio.run(drill.history_counts({}, cutoff, standby=True))
+                        conn.fetchval.assert_awaited_once_with("SELECT pg_is_in_recovery()")
+                    else:
+                        result = drill.asyncio.run(
+                            drill.history_counts({}, cutoff, standby=standby)
+                        )
+                        self.assertEqual(list(result.values()), [2, 3, 4])
+                        for name, column in drill.HISTORY.items():
+                            conn.fetchval.assert_any_await(
+                                f"SELECT count(*) FROM {name} WHERE {column} <= $1", cutoff
+                            )
+                transaction.assert_called_once_with(isolation="repeatable_read", readonly=True)
+                transaction.return_value.__aexit__.assert_awaited_once()
+                conn.close.assert_awaited_once()
 
     def test_counts_reads_the_available_version_from_the_same_connection(self):
         conn = AsyncMock()
@@ -384,6 +486,25 @@ class DatabaseManifestTests(unittest.TestCase):
             [s["secret"]["name"] for s in pod["volumes"][1]["projected"]["sources"]],
             ["weather-pg-api", "weather-pg-ca"],
         )
+        editorial = next(v for v in pod["volumes"] if v["name"] == "editorial")
+        self.assertEqual(
+            editorial["projected"]["sources"],
+            [
+                {
+                    "secret": {
+                        "name": "weather-pg-editor",
+                        "items": [
+                            {"key": "username", "path": "username"},
+                            {"key": "password", "path": "password"},
+                        ],
+                    }
+                }
+            ],
+        )
+        mount = next(m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "editorial")
+        self.assertTrue(mount["readOnly"])
+        for container in pod["initContainers"]:
+            self.assertNotIn("editorial", [m["name"] for m in container.get("volumeMounts", [])])
 
     def test_role_has_no_unnamed_write_or_read_of_clusters_and_nothing_on_stores(self):
         rbac = list(yaml.safe_load_all((ROOT / "deploy/k8s/restore-drill/rbac.yaml").read_text()))
