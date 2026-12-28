@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .parse import FAMILIES, PARSER_REVISION, Packet, json_text, parse_packet
-from .spool import Receipt, Spool
+from .spool import PendingReceipt, Receipt, Spool
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Public aliases only; serials stay in weather.device.private_id.
@@ -24,6 +24,7 @@ ADMISSION_QUARANTINE = "missing_hub_identity"
 # Connection, transaction-conflict, resource, operator-intervention, lock-timeout and privilege
 # failures are not the receipt's fault: they fail the batch so the spool retries it unchanged.
 SYSTEMIC_CLASSES, SYSTEMIC_CODES = ("08", "40", "53", "57"), ("42501", "55P03")
+MAX_BATCH_RECEIPTS = 128
 
 
 def sqlstate(error: BaseException) -> str | None:
@@ -203,6 +204,7 @@ class Drain:
         self.counts: Counter[str] = Counter()
         self.last_commit_ns: int | None = None
         self.last_error_code: str | None = None
+        self.batch_size = MAX_BATCH_RECEIPTS
 
     def _error(self, error: Exception) -> None:
         self.last_error_code = sqlstate(error) or "UNAVAILABLE"
@@ -211,14 +213,17 @@ class Drain:
     async def once(self) -> int:
         # Counters merge only after the CNPG commit, so retries and rolled-back work never count.
         pending: Counter[str] = Counter()
+        batch: list[PendingReceipt] = []
+        deadline = asyncio.timeout(30)
         try:
-            async with asyncio.timeout(30):
+            async with deadline:
                 if not self.seeded and self.hub_identity is not None:
                     async with self.engine.begin() as db:
                         await seed(db, self.hub_identity, self.device_identities)
                     self.seeded = True
-                batch = await asyncio.to_thread(self.spool.batch)
+                batch = await asyncio.to_thread(self.spool.batch, self.batch_size)
                 if not batch:
+                    self.batch_size = MAX_BATCH_RECEIPTS
                     return 0
                 async with self.engine.begin() as db:
                     for item in batch:
@@ -237,6 +242,12 @@ class Drain:
                             receipt_counts = Counter(committed=new, drain_quarantined=new)
                         pending.update(receipt_counts)
         except Exception as error:
+            if deadline.expired() and batch:
+                # Retry whole receipts in a smaller transaction, never truncate observations.
+                # Retain the smaller size until the backlog clears, or a success would keep
+                # restoring the same oversized batch. Single-receipt/systemic failures retain
+                # raw custody and retry; a deadline alone is not grounds for quarantine.
+                self.batch_size = max(1, len(batch) // 2)
             # Never log exceptions: DB errors may include parameters/raw/private identities.
             self._error(error)
             return 0
