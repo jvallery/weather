@@ -9,12 +9,14 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import astuple, replace
 from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from prometheus_client import REGISTRY
@@ -937,9 +939,65 @@ def test_a_failed_keogram_leaves_its_video_published(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
+async def assert_keogram_metadata_embargo(
+    db: AsyncEngine,
+    segment_id: UUID,
+    segment_end: datetime,
+    embargo: datetime,
+    assets: dict[str, UUID],
+) -> None:
+    """Exercise the installed metadata view's own guards with an injected query clock."""
+    async with db.connect() as connection:
+        await connection.execute(text("SET LOCAL search_path = pg_catalog"))
+        # This fixture has no videos, so the view's LEFT JOIN public_api.videos is
+        # deterministically empty, independent of that view's own clock predicates.
+        videos = await connection.execute(text("SELECT count(*) FROM weather.video"))
+        assert videos.scalar_one() == 0
+        definition = (
+            await connection.execute(text("SELECT pg_get_viewdef('public_api.keograms'::regclass)"))
+        ).scalar_one()
+        fixed, replacements = re.subn(
+            r"(?:pg_catalog\.)?(?:clock_timestamp|now)\(\)",
+            "CAST(:as_of AS timestamptz)",
+            str(definition).rstrip("; \n"),
+        )
+        assert replacements > 0
+        # Deliberately make these three synthetic assets eligible in this read-only
+        # query. Otherwise the nested asset guard could hide a missing metadata guard.
+        # The installed asset predicate has its own fixed-clock boundary test in
+        # test_media_integration.assert_embargo_boundary. No view or row is changed.
+        assert "weather.visible_asset" in fixed
+        fixed = fixed.replace("weather.visible_asset", "weather.media_asset")
+        query = text(
+            "SELECT state,image_asset_id,thumbnail_asset_id,sidecar_asset_id,observed,gaps "
+            f"FROM ({fixed}) AS metadata WHERE id=:id"
+        )
+        segment_guard = segment_end + timedelta(seconds=630)
+        assert segment_guard < embargo
+        pending = [("pending", None, None, None, None, None)]
+        published = [
+            (
+                "published",
+                assets["keogram"],
+                assets["keogram_thumb"],
+                assets["sidecar"],
+                1440,
+                [],
+            )
+        ]
+        for instant, expected in (
+            (segment_guard - timedelta(microseconds=1), []),
+            (segment_guard, pending),
+            (embargo - timedelta(microseconds=1), pending),
+            (embargo, published),
+        ):
+            result = await connection.execute(query, {"id": segment_id, "as_of": instant})
+            assert [tuple(row) for row in result] == expected, instant
+
+
 def test_keogram_publication_uses_its_newest_bin_embargo() -> None:
     # Fixed source times: publication must preserve this guard regardless of when
-    # the test runs. API visibility boundaries are tested in test_media_integration.
+    # the test runs. The installed metadata view is checked with a bound clock below.
     dawn = datetime(2026, 10, 23, 15, tzinfo=UTC)
     newest_upper = dawn + timedelta(seconds=144 + 120)
     cycle = SolarCycle(
@@ -1049,6 +1107,13 @@ def test_keogram_publication_uses_its_newest_bin_embargo() -> None:
                 )
             )[0]
             assert tuple(state) == ("published", 1440, newest_upper, expected)
+            await assert_keogram_metadata_embargo(
+                admin,
+                segment.id,
+                segment.ends_at,
+                expected,
+                {item.role: item.id for item in published},
+            )
         finally:
             for store in buckets.values():
                 await store.aclose()

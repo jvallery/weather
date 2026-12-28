@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import unquote
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from prometheus_client import CollectorRegistry
 from weather.api import build_app
 from weather.media.catalog import (
     LATEST_SOURCES,
+    CatalogResolver,
     download_name,
     latest_representation,
     media_routes,
@@ -199,6 +201,58 @@ def sample(registry: CollectorRegistry, name: str, **labels: str) -> float:
         for item in metric.samples
         if item.name == name and all(item.labels.get(k) == v for k, v in labels.items())
     )
+
+
+def test_an_embargo_denial_is_not_cached_by_the_resolver_or_origin() -> None:
+    eligible = {
+        "class": "video",
+        "sha256": SHA,
+        "extension": "mp4",
+        "bytes": len(DATA),
+        "content_type": "video/mp4",
+    }
+    rows = iter([None, eligible])
+    lookups: list[UUID] = []
+
+    async def execute(statement: Any, params: dict[str, Any] | None = None) -> Any:
+        if params is None:
+            return None  # Read-only transaction and statement-budget setup.
+        assert "FROM public_api.assets" in str(statement)
+        assert params == {"id": ASSET}
+        lookups.append(params["id"])
+        result = Mock()
+        result.mappings.return_value.first.return_value = next(rows)
+        return result
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[None]:
+        yield None
+
+    connection = Mock(execute=AsyncMock(side_effect=execute), begin=transaction)
+
+    @asynccontextmanager
+    async def connect() -> AsyncIterator[Any]:
+        yield connection
+
+    resolver = CatalogResolver(Mock(connect=connect))
+    body = FakeBody()
+    origin = MediaOrigin(
+        media_routes(resolver.asset, resolver.download), body, MediaMetrics(CollectorRegistry())
+    )
+
+    async def check() -> None:
+        # Advance catalog eligibility without waiting or rebuilding either serving object.
+        denied = await call(origin, f"/media/{ASSET}")
+        assert denied.status == 404 and denied.header("etag") is None
+        assert body.opened == []
+        admitted = await call(origin, f"/media/{ASSET}")
+        assert admitted.status == 200 and admitted.body == DATA
+        assert admitted.header("etag") == ETAG
+        assert admitted.header("cache-control") == "no-store, no-transform"
+        assert lookups == [ASSET, ASSET]
+        assert body.opened == [(0, len(DATA) - 1)]
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(
