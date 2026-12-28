@@ -6,11 +6,11 @@ import json
 import os
 import subprocess
 import sys
-import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from weather.telemetry import drain as drain_module
 from weather.telemetry.drain import Drain, reproject, seed
+from weather.telemetry.parse import MAX_DATAGRAM_BYTES
 from weather.telemetry.receiver import AdmissionConfig, Datagram, Receiver
 from weather.telemetry.spool import Receipt, Spool
 
@@ -254,9 +255,17 @@ def test_all_rows_and_raw_quarantine(tmp_path: Path) -> None:
 
 
 def test_many_row_batch_makes_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exercise the real transaction deadline with bounded per-statement latency."""
+    """Expire real transactions at a SQL-work bound, independent of runner speed."""
     original_execute = AsyncConnection.execute
+    original_timeout = asyncio.timeout
     statements = 0
+    deadline: asyncio.Timeout | None = None
+
+    def bounded_work_timeout(delay: float | None) -> asyncio.Timeout:
+        nonlocal statements, deadline
+        statements = 0
+        deadline = original_timeout(delay)
+        return deadline
 
     async def delayed_execute(
         connection: AsyncConnection, statement: Any, *args: Any, **kwargs: Any
@@ -265,8 +274,13 @@ def test_many_row_batch_makes_progress(tmp_path: Path, monkeypatch: pytest.Monke
         sql = str(statement)
         if "FROM weather.device WHERE private_id" in sql or "INSERT INTO weather.obs_st" in sql:
             statements += 1
-            # Model a small DB round trip; do not inject TimeoutError or change the deadline.
-            await asyncio.sleep(0.002)
+            if statements > 1200:
+                # A wall-clock CI reproduction first confirmed repeated 30-second rollbacks.
+                # Keep the regression fast: cancel through the real enclosing timeout after
+                # two receipts' work, rather than raising an exception inside a SAVEPOINT.
+                assert deadline is not None
+                deadline.reschedule(asyncio.get_running_loop().time())
+                await asyncio.Event().wait()
         return await original_execute(connection, statement, *args, **kwargs)
 
     async def check() -> None:
@@ -282,36 +296,117 @@ def test_many_row_batch_makes_progress(tmp_path: Path, monkeypatch: pytest.Monke
                 },
                 separators=(",", ":"),
             ).encode()
-            receipts = [append(spool, raw) for _ in range(32)]
+            receiver = Receiver(AdmissionConfig(7, HUB, DEVICES), spool)
+            receipts = []
+            for _ in range(32):
+                receipt = receiver.accept(Datagram(raw, 7, "192.0.2.1", 50222, RECEIVED_NS))
+                assert receipt is not None
+                receipts.append(receipt)
             later = append(spool, payload())
             drain = seeded(spool, db)
-            measurements = []
+            attempts = []
             with monkeypatch.context() as patch:
+                patch.setattr(
+                    drain_module,
+                    "asyncio",
+                    SimpleNamespace(timeout=bounded_work_timeout, to_thread=asyncio.to_thread),
+                )
                 patch.setattr(AsyncConnection, "execute", delayed_execute)
-                for _ in range(2):
-                    started, before = time.monotonic(), statements
+                for _ in range(8):
                     drained = await drain.once()
-                    measurements.append((drained, time.monotonic() - started, statements - before))
+                    attempts.append(drained)
                     if drained:
                         break
                     assert await counts(db) == (0, 0)
+                    assert drain.counts["committed"] == drain.counts["projected"] == 0
                     assert [item.receipt.id for item in spool.batch()] == [
                         receipt.id for receipt in [*receipts, later]
                     ]
-                assert any(result[0] for result in measurements), measurements
-                while spool.stats()["depth"]:
+                assert attempts[0] == 0 and attempts[-1] > 0, attempts
+                assert drain.counts["drain_errors"] == len(attempts) - 1
+                reduced_size = drain.batch_size
+                # An acknowledgement failure after a reduced batch commits must replay safely.
+                def failed_ack(rows: object) -> None:
+                    raise OSError("synthetic acknowledgement failure")
+
+                with monkeypatch.context() as ack_patch:
+                    ack_patch.setattr(spool, "acknowledge", failed_ack)
+                    assert await drain.once() == 0
+                committed = drain.counts["committed"]
+                assert await drain.once() > 0
+                assert drain.counts["committed"] == committed
+                assert drain.counts["spool_ack_errors"] == 1
+                for _ in range(33):
+                    if not spool.stats()["depth"]:
+                        break
                     assert await drain.once() > 0, drain.last_error_code
+                    assert drain.batch_size == reduced_size
+                assert spool.stats()["depth"] == 0
+                assert await drain.once() == 0
+                assert drain.batch_size == drain_module.MAX_BATCH_RECEIPTS
             assert await counts(db, "obs_st") == (33, 300)
             assert await counts(db) == (33, 1)
             assert drain.counts["committed"] == 33
             assert drain.counts["drain_quarantined"] == 0
             async with db.connect() as c:
                 retained = dict(
-                    (await c.execute(text("SELECT id,raw_bytes FROM weather.telemetry_receipt")))
-                    .tuples()
-                    .all()
+                    (row.id, (row.raw_bytes, row.sha256))
+                    for row in await c.execute(
+                        text("SELECT id,raw_bytes,sha256 FROM weather.telemetry_receipt")
+                    )
                 )
-            assert retained == {receipt.id: receipt.raw for receipt in [*receipts, later]}
+            assert retained == {
+                receipt.id: (receipt.raw, receipt.sha256) for receipt in [*receipts, later]
+            }
+        finally:
+            spool.close()
+            await db.dispose()
+
+    asyncio.run(check())
+
+
+def test_maximum_datagram_of_complete_outage_rows_is_preserved(tmp_path: Path) -> None:
+    async def check() -> None:
+        db = engine("weather_ingest")
+        spool = Spool(tmp_path / "spool", 1 << 20)
+        try:
+            rows: list[list[int | float]] = []
+            raw = b""
+            while True:
+                # A delayed packet containing minute observations, up to the byte admission cap.
+                candidate = [*rows, [1700000000 - len(rows) * 60, *ST_ROW[1:]]]
+                encoded = json.dumps(
+                    json.loads(payload("obs_st", obs=candidate)), separators=(",", ":")
+                ).encode()
+                if len(encoded) > MAX_DATAGRAM_BYTES:
+                    break
+                rows, raw = candidate, encoded
+            assert len(rows) > 1
+            receipt = append(spool, raw)
+            drain = seeded(spool, db)
+            assert await drain.once() == 1, drain.last_error_code
+            assert await counts(db, "obs_st") == (1, len(rows))
+            async with db.connect() as c:
+                stored = (
+                    await c.execute(
+                        text(
+                            'SELECT row_idx,receipt_id,source_ts,"values",quality '
+                            'FROM weather.obs_st ORDER BY row_idx'
+                        )
+                    )
+                ).all()
+                retained = (
+                    await c.execute(
+                        text("SELECT raw_bytes,parse_state FROM weather.telemetry_receipt")
+                    )
+                ).one()
+            assert retained.raw_bytes == raw and retained.parse_state == "parsed"
+            for index, row in enumerate(stored):
+                assert row.row_idx == index and row.receipt_id == receipt.id
+                assert row.source_ts == datetime.fromtimestamp(rows[index][0], UTC)
+                assert row.values["air_temperature"] == 20
+                assert row.quality == {"valid": True, "reason": "valid", "invalid": []}
+            assert drain.counts["drain_quarantined"] == drain.counts["unprojected"] == 0
         finally:
             spool.close()
             await db.dispose()

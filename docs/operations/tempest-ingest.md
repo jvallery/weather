@@ -166,9 +166,36 @@ or delete leaves the row pending and increments the existing drain-error counter
 the next batch retries without requiring a restart. Preserve all quarantine
 files for recovery, including partial copies.
 
-The drain sends up to 128 rows per transaction and acknowledges (deletes) spool rows only after the CNPG commit returns. Each receipt runs in its own SAVEPOINT: a receipt that fails deterministically (parser or data error) is stored raw-only as `parse_state='quarantined'`, `parse_reason='drain_failed'` (or its admission reason, such as `missing_hub_identity`), counted in `weather_telemetry_drain_quarantined_total`, and the batch continues. Connection loss, deadlock or serialization failure, resource exhaustion, statement or lock timeout, and missing privileges (SQLSTATE classes 08, 40, 53, 57, codes 42501 and 55P03) are not the receipt's fault: they fail the whole batch, nothing is acknowledged, and the spool retries it. Counters advance only after the commit.
+The drain sends up to 128 receipts per transaction and acknowledges (deletes) spool rows only after the CNPG commit returns. Each receipt runs in its own SAVEPOINT: a receipt that fails deterministically (parser or data error) is stored raw-only as `parse_state='quarantined'`, `parse_reason='drain_failed'` (or its admission reason, such as `missing_hub_identity`), counted in `weather_telemetry_drain_quarantined_total`, and the batch continues. Connection loss, deadlock or serialization failure, resource exhaustion, statement or lock timeout, and missing privileges (SQLSTATE classes 08, 40, 53, 57, codes 42501 and 55P03) are not the receipt's fault: they fail the whole batch, nothing is acknowledged, and the spool retries it. Counters advance only after the commit.
 
-- `weather_telemetry_drain_errors_total` rising with a growing `weather_telemetry_spool_depth` and `weather_telemetry_drain_lag_seconds`: the database is unreachable or rejecting the ingest role. Leave the receiver running; it retries the same receipt IDs when access returns. Recovery is complete when the spool depth is 0 and the receipt counts in CNPG match.
+### Transaction deadlines and large observation packets
+
+If the drain's 30-second deadline expires after reading a batch, the transaction
+rolls back and the next attempt takes at most half as many receipts (minimum one).
+Further deadline expirations reduce it again. Successful commits keep the reduced
+size until a batch read finds the spool empty; then the maximum returns to 128.
+This lets a backlog of multi-row packets make progress without repeatedly retrying
+the same oversized transaction. The adaptation is process-local and starts fresh
+after a restart.
+
+The existing 4 KiB admission limit is unchanged. Every observation row in an
+admitted packet is still parsed for projection, including delayed multi-row packets;
+the drain never splits or truncates a receipt. Raw bytes and receipt IDs are kept
+through rollback and replay. A deadline alone never quarantines a packet. If even
+one receipt cannot finish, it remains pending: investigate database latency and
+availability rather than deleting data or repeatedly restarting the receiver.
+
+Each expired deadline increments the existing, label-free
+`weather_telemetry_drain_errors_total`. No new quarantine reason or label is added.
+Check that `weather_telemetry_committed_total` resumes advancing, spool depth and
+drain lag fall, and later observations appear publicly. `WeatherTelemetryDrainBehind`
+covers a sustained backlog. An unrelated connection timeout or external cancellation
+does not change the batch size. Roll back the behavior by reverting the image-pin
+commit; retained receipts remain recoverable.
+
+### Drain signals and recovery
+
+- `weather_telemetry_drain_errors_total` rising with a growing `weather_telemetry_spool_depth` and `weather_telemetry_drain_lag_seconds`: the database may be unreachable, rejecting the ingest role, or too slow for the batch's work. Leave the receiver running; it retries the same receipt IDs, using smaller batches after its own deadline expires. Recovery is complete when the spool depth is 0 and the receipt counts in CNPG match.
 - `weather_telemetry_drain_quarantined_total` rising: a code or schema defect rejects some receipts. Their raw bytes are kept and the spool keeps emptying, but their typed rows are missing until the cause is fixed and `reproject` runs (below). Recovered receipts keep `parse_state='quarantined'`, because the ingest role cannot update receipts.
 - `weather_telemetry_unprojected_total` rising: rows have no matching device (Secret serials and `weather.device` disagree) or no valid source time. Raw receipts are kept.
 - After fixing the cause, rebuild typed rows from retained raw bytes inside the receiver pod:
