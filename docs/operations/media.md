@@ -12,7 +12,7 @@ inventories expiry and GC candidates ([scheduled maintenance](#scheduled-media-m
 | Bucket | Classes | Writers | Readers |
 |---|---|---|---|
 | `weather-media` | `video`, `poster`, `keogram`, `still`, `sidecar` | pipeline (media key) | api (read-only key, #20) |
-| `weather-originals` | `original` | pipeline (`weather-originals-s3-writer`, its only key) | none online; custody only |
+| `weather-originals` | `original` | pipeline (`weather-originals-s3-writer-v2`, its only key) | none online; custody only |
 
 Object keys are `<class>/<sha256>.<ext>`, where the hash is computed locally
 from the bytes, never taken from an ETag. Public URLs are same-origin
@@ -242,7 +242,7 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
   database clock, never cached. A withdrawal (above) answers 404 from the
   next request. Every denial is the same 404 with no ETag.
 - **Bytes.** The object key is rebuilt from the row's content address and read
-  from `weather-media` with the read-only key, Secret `weather-media-s3-reader`,
+  from `weather-media` with the read-only key, Secret `weather-media-s3-reader-v2`,
   mounted optionally at `/var/run/weather-garage/weather-media`. Egress is
   NetworkPolicy `api-garage-egress`. Without the Secret the api still starts,
   HEAD answers from the catalog and GET answers 503; restart `deploy/api` after
@@ -278,7 +278,7 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl --context vallery -n weather get secret weather-media-s3-reader` (metadata only); check `store` upstream errors and the traefik-apps route to `s3.vallery.net` |
+| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl --context vallery -n weather get secret weather-media-s3-reader-v2` (metadata only); check `store` upstream errors and the traefik-apps route to `s3.vallery.net` |
 | GET and HEAD 503 | `weather-pg` unreachable or slow | `kubectl --context vallery -n weather get clusters.postgresql.cnpg.io weather-pg` |
 | 404 for a listed asset | Embargo not yet over, or withdrawn | Compare `public_not_before` and `withdrawn` in `weather.media_asset` |
 

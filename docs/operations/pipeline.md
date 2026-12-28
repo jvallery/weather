@@ -391,8 +391,8 @@ before changing the renderer or removing any previously committed blocks.
 | `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 (deployed: 75) | Minutes after the segment boundary by which the paced read must finish, 10–90; the rate rises to meet it |
 | `WEATHER_CLEANUP_*` | dry run | Staging cleanup; see [media operations](media.md#staging-cleanup-and-pressure) |
 
-Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer` and
-`weather-originals-s3-writer`, projected to `/var/run/weather-garage/<bucket>/`) credentials
+Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer-v2` and
+`weather-originals-s3-writer-v2`, projected to `/var/run/weather-garage/<bucket>/`) credentials
 are mounted files. The pipeline holds the only originals key; it does not start without it.
 
 ## Deploying (#49)

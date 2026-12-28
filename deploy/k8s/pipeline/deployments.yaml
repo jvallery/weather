@@ -182,7 +182,7 @@ spec:
           defaultMode: 288
           sources:
           - secret:
-              name: weather-media-s3-writer
+              name: weather-media-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-media/access_key_id
@@ -190,7 +190,7 @@ spec:
                 path: weather-media/secret_access_key
           # The only originals key (#38); no web identity can read weather-originals.
           - secret:
-              name: weather-originals-s3-writer
+              name: weather-originals-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-originals/access_key_id
@@ -383,7 +383,7 @@ spec:
           defaultMode: 288
           sources:
           - secret:
-              name: weather-media-s3-writer
+              name: weather-media-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-media/access_key_id
@@ -391,7 +391,7 @@ spec:
                 path: weather-media/secret_access_key
           # The only originals key (#38); no web identity can read weather-originals.
           - secret:
-              name: weather-originals-s3-writer
+              name: weather-originals-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-originals/access_key_id
@@ -585,7 +585,7 @@ spec:
           defaultMode: 288
           sources:
           - secret:
-              name: weather-media-s3-writer
+              name: weather-media-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-media/access_key_id
@@ -593,7 +593,7 @@ spec:
                 path: weather-media/secret_access_key
           # The only originals key (#38); no web identity can read weather-originals.
           - secret:
-              name: weather-originals-s3-writer
+              name: weather-originals-s3-writer-v2
               items:
               - key: AWS_ACCESS_KEY_ID
                 path: weather-originals/access_key_id
