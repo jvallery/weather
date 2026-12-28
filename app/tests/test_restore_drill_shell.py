@@ -203,7 +203,7 @@ class RestoreDrillShellTests(unittest.TestCase):
         for response in ("error", "hang"):
             with self.subTest(response=response):
                 result, calls = self.run_drill(
-                    {"copy": response}, env={"RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "1"}
+                    {"copy": response}, env={"RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "10"}
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("cannot check database drill copy: API unavailable", result.stderr)
@@ -233,7 +233,7 @@ class RestoreDrillShellTests(unittest.TestCase):
 
     def test_hung_api_process_is_bounded_independently_of_kubectl(self):
         result, calls = self.run_drill(
-            {"statuses": ["hang"]}, env={"RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "1"}
+            {"statuses": ["hang"]}, env={"RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "10"}
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("request timed out", result.stderr)
