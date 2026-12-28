@@ -2,9 +2,10 @@
 
 `app/weather/publish/` turns validated product files into immutable,
 content-addressed Garage objects and commits them to the catalog in one CNPG
-transaction (#18). Migration `0003_publication` owns the tables and views
-below. Live use starts with the pipeline Deployments (#15) and the bucket keys
-(storage-infra#1107); slice 2 launches in #49.
+transaction (#18). Migration `0003_publication` introduced the publication tables
+and views; later migrations extend them. The three pipeline Deployments publish
+media, and the enabled `media-maintenance` Deployment recovers upload intents and
+inventories expiry and GC candidates ([scheduled maintenance](#scheduled-media-maintenance)).
 
 ## Buckets, keys and identities
 
@@ -277,8 +278,8 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl -n weather get secret weather-media-s3-reader`; check `store` upstream errors and the traefik-apps route to `s3.vallery.net` |
-| GET and HEAD 503 | `weather-pg` unreachable or slow | `kubectl cnpg status weather-pg -n weather` |
+| Every GET 503, HEAD 200 | Reader Secret absent, or Garage unreachable | `kubectl --context vallery -n weather get secret weather-media-s3-reader` (metadata only); check `store` upstream errors and the traefik-apps route to `s3.vallery.net` |
+| GET and HEAD 503 | `weather-pg` unreachable or slow | `kubectl --context vallery -n weather get clusters.postgresql.cnpg.io weather-pg` |
 | 404 for a listed asset | Embargo not yet over, or withdrawn | Compare `public_not_before` and `withdrawn` in `weather.media_asset` |
 
 ## Camera publication ownership
@@ -376,16 +377,39 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Pointer `no_preview` for every camera | Pipelines not running (#49), no sealed input, or every frame's timing unknown | `kubectl -n weather get deploy -l app.kubernetes.io/component=pipeline`; `weather_preview_failures_total`; collector metrics |
+| Pointer `no_preview` for every camera | Pipelines stopped, no sealed input, or every frame's timing unknown | `kubectl --context vallery -n weather get deploy -l app.kubernetes.io/component=pipeline`; `weather_preview_failures_total`; collector metrics |
 | Pointer `too_old` | No new eligible frame for 30 min: collectors paused, NAS writes refused, or clock offset | [capture runbook](capture.md); [clock offset](#clock-offset) |
 | Pointer `media_unavailable` | `previews/` missing, stalled, or a file differs from its row | `weather_preview_file_failures_total{reason}`; check the NAS (storage-infra); the next generation recovers by itself |
-| 503 on the pointer | No Ready preview reader or an unavailable catalog | Check the `weather-preview` EndpointSlice and `kubectl cnpg status weather-pg -n weather`. |
-| `weather_preview_failures_total{stage="catalog"}` rising | Database refuses rows: usually its clock is behind the collectors' | [clock offset](#clock-offset) |
+| 503 on the pointer | No Ready preview reader or an unavailable catalog | Check the `weather-preview` EndpointSlice and `kubectl --context vallery -n weather get clusters.postgresql.cnpg.io weather-pg`. |
+| `weather_preview_failures_total{stage="catalog"}` rising | Catalog load/commit, ownership grant or file installation failed; a clock mismatch can refuse rows | Check the fixed exception type, [ownership](#camera-publication-ownership), share health and [clock offset](#clock-offset) |
+| `weather_preview_failures_total{stage="write"}` rising | An immutable generation already contains different bytes | Preserve that generation; the producer skips it and tries the next eligible minute |
 
-**Withdraw** a preview immediately (it would expire within the hour anyway):
-`UPDATE weather.camera_preview SET withdrawn_at = clock_timestamp() WHERE camera_id = '<camera>'
-AND generation >= <first>` as the migrator through `kubectl cnpg psql`. The view denies it on
-the next request; pointer and bytes answer `no_preview` and 404.
+For SQL inspection, select the current primary and use its `postgres` container's
+local `psql`; no `kubectl cnpg` plugin is required. Cluster access must permit pod exec.
+Re-select the primary after a failover. This check reads only catalog metadata:
+
+```sh
+PRIMARY=$(kubectl --context vallery -n weather get clusters.postgresql.cnpg.io weather-pg -o jsonpath='{.status.currentPrimary}')
+[ -n "$PRIMARY" ] && kubectl --context vallery -n weather exec "$PRIMARY" -c postgres -- \
+  psql -X -U postgres -d weather -v ON_ERROR_STOP=1 \
+  -c 'BEGIN READ ONLY; SET LOCAL ROLE weather_migrator; SELECT pg_is_in_recovery(), count(*) AS preview_rows FROM weather.camera_preview; COMMIT;'
+```
+
+`pg_is_in_recovery()` must be false. **Withdraw** a preview immediately (it would
+expire within the hour anyway) only after confirming the camera and first generation.
+Using the same selected primary and `psql` invocation, replace the read-only `-c`
+argument with this transaction, substituting the exact values:
+
+```sql
+BEGIN;
+SET LOCAL ROLE weather_migrator;
+UPDATE weather.camera_preview SET withdrawn_at = clock_timestamp()
+WHERE camera_id = '<camera>' AND generation >= <first>;
+COMMIT;
+```
+
+The view denies withdrawn generations on the next request; their bytes answer 404.
+The pointer answers `no_preview` if no eligible generation remains.
 
 ### Clock offset
 
@@ -413,7 +437,7 @@ no clock adapter.
 |---|---|
 | `weather_preview_age_seconds{camera}` | Now minus the capture lower bound of the newest published preview (`-1` before the first); healthy about 11–12 min |
 | `weather_preview_generations_total{camera}` | Generations published (about one a minute) |
-| `weather_preview_failures_total{camera,stage}` | `scan`, `derive`, `catalog`, `cleanup` |
+| `weather_preview_failures_total{camera,stage}` | `scan`, `derive`, `write` (immutable generation conflict), `catalog` (also exceptions while installing files), `cleanup` |
 | `weather_preview_pointer_total{camera,state}` | Pointer responses by state |
 | `weather_preview_embargo_violations_total{route}` | Rows the view admitted that the request-time re-check refused; always denied, so nothing is served before its embargo. A rare increment at an exact boundary is the two clock reads differing by microseconds; a steady rate means the view and `policy.py` disagree: investigate |
 | `weather_preview_file_failures_total{reason}` | `missing`, `mismatch`, `timeout`, `busy`, `error` |
@@ -427,8 +451,8 @@ Alert rules and the scrape belong to monitoring-stack at #49.
 weather media reconcile
 ```
 
-Run it from a pod with both bucket keys and Garage egress, which today means a
-pipeline pod. It is idempotent and prints counts:
+Run it from a pod with both bucket keys and Garage egress, such as a pipeline pod.
+It is idempotent and prints counts:
 
 - `committed`: a pending intent older than 10 minutes that is still valid (its
   objects read back, it holds the newest fence, its deadline hasn't passed and
@@ -540,12 +564,13 @@ The ConfigMap does not supply the B2 version-retention value. An off-site copy's
 target is not a version-retention guarantee, and must not be substituted for one. The dry-run
 workload can run without this value; that says nothing about readiness to delete media.
 
-**Before enablement:** release an app image containing the entry point; verify the worker
-schema and required Secret/key names exist; confirm database and Garage connectivity;
-and configure the monitoring scrape and failure/freshness alerts. The NetworkPolicy admits
-metrics from `observability`, DNS, CNPG and the existing Garage HTTPS route only. No scrape
-or alert rule is installed by this manifest. Change replicas to one through Git and retain
-all three false flags. This adds no media product, capture cadence or retained media bytes.
+**Re-enablement after a pause:** the workload is enabled at one replica in the root
+kustomization. Before restoring that replica through Git, verify image/schema compatibility,
+required mounts, database and Garage connectivity, and the external monitoring scrape and
+failure/freshness alerts. The NetworkPolicy admits metrics from `observability`, DNS, CNPG
+and the existing Garage HTTPS route only. No scrape or alert rule is installed by this
+manifest. Retain all three false flags. This adds no media product, capture cadence or
+retained media bytes.
 
 **Verify:** inspect the running image and replica count, then scrape `/metrics` from the
 running process. Readiness checks only that listener, not maintenance success. Observe
@@ -676,9 +701,10 @@ cannot inventory is handled by the existing unindexed/orphan rules below.
 
 ## Staging cleanup and pressure
 
-`app/weather/scheduler/cleanup.py` (#19) runs inside each `pipeline-<camera>` pod, the only
-role besides the collectors that mounts staging (as UID 1025 / GID 100, the share owner), and
-each pod mounts only its own camera's `sealed/`, `tmp/`, `render/` and `previews/` subPaths. The
+`app/weather/scheduler/cleanup.py` (#19) runs inside each `pipeline-<camera>` pod
+(as UID 1025 / GID 100, the share owner). Each pipeline pod mounts only its own camera's
+`sealed/`, `tmp/`, `render/` and `previews/` subPaths. Preview readers mount only `previews/`
+read-only ([previews](#previews)); collectors also mount staging. The
 scheduler and the api never mount NFS. Each pass works on its own camera only, holds a
 per-camera advisory lock, and takes every age from the database clock.
 
@@ -918,10 +944,10 @@ share's quota), the same ratio the collectors compute.
 | resume | < 75 % | Urgent and stop hold until occupancy is below 75 % and the last cleanup pass succeeded |
 
 The stop level holds whether or not any cleanup condition is wired or cleanup is enabled:
-the collectors' check is their own, and the pipeline's pause reads only statvfs, so the share
-cannot fill past 97 % by more than in-flight writes. With `keogram` still
-unwired and required, no chunk is released, so input then piles up to the stop mark and capture
-pauses there (gaps, no loss of sealed input) until those features land or Jason waives them.
+the collectors' check is their own, and the pipeline's pause reads only statvfs. The pipeline
+pauses new mezzanine blocks at 97 %. Collectors stop JPEG payload writes at 90 %;
+in-flight writes and finalization can still consume space. Both keogram and hourly
+conditions are registered and required; neither may be waived to release input.
 Pressure changes only what runs first. It never relaxes a condition, so no pinned input is
 ever deleted to make room. Unresolved input older than 48 h is an incident
 (`WeatherStagingChunkPinned`), never authority to delete.
@@ -1083,7 +1109,7 @@ set and grace ≥ max(both) + 7 days. Originals need `WEATHER_HOURLY_ARCHIVE_DEL
 With `WEATHER_GC_ENABLED` false (the default) it only counts candidates but still applies
 the recovery-window guard unless explicit `--dry-run` was requested. Explicit dry runs
 cannot write and may inventory with unknown recovery windows; they do not prove deletion
-safety. The disabled media-maintenance workload schedules explicit dry runs for both buckets;
+safety. The enabled media-maintenance workload schedules explicit dry runs for both buckets;
 metrics `weather_gc_candidates`,
 `weather_gc_deletions_total`, `weather_gc_errors_total{bucket}`, `weather_gc_refusals_total{reason}`.
 
@@ -1183,8 +1209,8 @@ Alert rules and the scrape belong to monitoring-stack at #49.
 
 `deploy/k8s/pipeline/network-policy.yaml` gives pipeline pods DNS, CNPG and
 HTTPS to the traefik-apps pods that serve `s3.vallery.net`, plus metrics
-ingress from `observability`. It is not in the root kustomization. Enable it
-with the pipeline Deployments once the bucket keys exist.
+ingress from `observability`. The pipeline kustomization includes this policy and its
+Deployments, and the root kustomization includes `pipeline`.
 
 ## Integration tests
 

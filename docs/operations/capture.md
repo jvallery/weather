@@ -79,9 +79,10 @@ alters `config_hash`, so chunks before and after are distinguishable.
 ## Staging occupancy plan
 
 Only the pipeline pods' staging cleanup (#19,
-[media operations](media.md#staging-cleanup-and-pressure)) removes sealed chunks, and only
-once their segments have rendered them; until the pipelines run (#49) the share only fills:
-about 200 GB/day at 0.5 Hz (day/night mix), so 70% of the 300 GiB share in roughly 26 h.
+[media operations](media.md#staging-cleanup-and-pressure)) removes sealed chunks, after
+their rendering, keogram, hourly archive and preview obligations are satisfied. It is
+enabled on all three pipelines. If cleanup stops, sealed input and mezzanines accumulate;
+use the linked capacity projection and current free space to estimate the remaining runway.
 Alert `WeatherStagingOccupancyHigh` (monitoring-stack, thresholds 70/85/90%) fires on
 `weather_capture_staging_ratio`.
 Watch `weather_capture_staging_ratio` (or `df` on `/staging` inside a collector). If it

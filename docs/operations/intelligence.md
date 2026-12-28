@@ -70,19 +70,26 @@ requires restoring its route permission first. Search uses its separate embeddin
 
 ## Enable
 
-1. Pin an app digest that carries `weather.ai` and migration `0012_analysis` (the migrate hook applies it).
-2. Run the [live smoke](#live-smoke) against that digest.
-3. Add `- intel` to the root `deploy/k8s/kustomization.yaml` resources in the same `deploy:` commit. It needs Secrets `weather-cortex`, `weather-media-s3-reader`, `weather-pg-worker` and `weather-pg-ca`.
+`intel` is enabled in the root `deploy/k8s/kustomization.yaml` and runs one replica
+with `Recreate`. For an upgrade or re-enablement:
+
+1. Release the app image through the normal build-and-pin flow; the migrate hook applies its migrations.
+2. Run the [live smoke](#live-smoke) against the digest under test.
+3. Keep `intel` in the root resources and its single replica enabled through Git.
 4. Verify that Argo `weather` is Synced and Healthy, the `intel` pod is ready, and `weather_ai_queue_depth` drains. The next published video should turn `complete` or `degraded` on its page.
 
-Videos published while the worker was disabled are still `pending`. Those past their slot are all queued within minutes of the start (100 per scheduler tick) and run one at a time, so descriptions of new videos wait behind that backlog. To disable, remove `- intel` and delete the `intel` Deployment by name; descriptions already published stay.
+Pending heads accumulated while the worker is stopped are eligible for retry when their
+slot is due. They run one at a time, so new descriptions can wait behind a backlog.
+To pause or resume, set the `intel` Deployment's replicas to zero or one through Git;
+descriptions already published stay.
 
 ## Live smoke
 
 `deploy/k8s/intel/smoke-job.yaml` makes one image call with a generated (non-camera) image through the scoped key. It has no database or Garage access, publishes nothing and prints metadata only.
 
 ```sh
-sed -e 's/REPLACE_WITH_DIGEST_UNDER_TEST/<digest>/' -e "s/YYYY-MM-DD/$(date -u -v+1d +%F)/" \
+expiry=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat())')
+sed -e 's/REPLACE_WITH_DIGEST_UNDER_TEST/<digest>/' -e "s/YYYY-MM-DD/$expiry/" \
   deploy/k8s/intel/smoke-job.yaml | kubectl --context vallery apply -f -
 kubectl --context vallery -n weather wait --for=condition=complete job/weather-intel-smoke --timeout=200s
 kubectl --context vallery -n weather logs job/weather-intel-smoke   # {"result": "http_200", ...}

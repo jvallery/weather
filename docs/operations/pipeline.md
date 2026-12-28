@@ -5,8 +5,8 @@ timelapse per civil-twilight segment, and (#38) archives one private native orig
 hour with sanitized comparison stills ([hourly stills](media.md#hourly-originals-and-comparison-stills)): a frozen schedule, a streaming
 observed-exposure renderer, a near-lossless mezzanine, three H.264 renditions,
 posters, a sidecar and validation, published through #18
-([media operations](media.md)). Live use starts at #49 with the cameras (#4),
-the staging PVC and the `weather-media` writer key.
+([media operations](media.md)). The three camera pipelines are enabled in
+`deploy/k8s/pipeline/` and included in the root kustomization.
 
 ## Schedule and segment states
 
@@ -56,10 +56,11 @@ next tick freezes the missing days.
 
 ## Rendering
 
-Recipe v1 (`recipe.py`): synthetic shutter 180° by default (270°/360°
+Recipe v2 (`recipe.py`): synthetic shutter 180° by default (270°/360°
 selectable with `WEATHER_PIPELINE_SHUTTER_DEGREES`; a non-default angle or
 threshold is a new recipe id and a new render directory), minimum exposure
-coverage 0.90 inclusive, slot thresholds 99/90/50.
+coverage 0.25 inclusive, slot thresholds 99/90/50. Started segments retain their
+recorded recipe; v1 uses 0.90 ([exposure recipes](media.md#exposure-recipe-v2-144)).
 
 - **Time.** Segment `[a, b)` with N frames: output frame k is centred at
   `a + (k + ½)(b − a)/N` and shown at PTS `k/60`, all in rational arithmetic.
@@ -68,9 +69,11 @@ coverage 0.90 inclusive, slot thresholds 99/90/50.
   `[max(t − d/2, midpoint to previous, a), min(t + d/2, midpoint to next, b))`
   (d = capture interval). Frame k averages, in linear light (float32, sRGB
   tables), every capture time-weighted by its overlap with the shutter
-  `step·θ/360`. Coverage is that overlap over the intended width; below 0.90
-  the frame is the versioned slate (`flat-srgb-24/v1`) at its own PTS. Time
-  never compresses.
+  `step·θ/360`. Coverage is that overlap over the intended width; below the recipe's threshold
+  the mezzanine frame is the versioned slate (`flat-srgb-24/v1`) at its own PTS.
+  Finalize replaces these slates in published renditions with cross-fades or labelled
+  holds ([gap fill](media.md#gap-fill-in-published-renditions-144)); coverage still records
+  the gaps. Time never compresses.
 - **Intake.** Chunks are read strictly (`read_chunk`: frames plus
   `manifest.jsonl`, each member bound by length and sha256). Frames are keyed
   by #75's canonical grid slot. Per-slot rejects: `settings` (cadence/phase
@@ -326,12 +329,14 @@ Leave existing blocks, bins and published media in place.
   blocks/NNNNN.json, NNNNN.mkv                         durable mezzanine
   out/{native,web,mobile}.mp4, poster*.{jpg,webp}      validated outputs
   result.json                                          prepared publication
-/staging/previews/<camera>/<generation>-<variant>.jpg delayed previews (#39), about 1 h
+/staging/previews/<camera>/<generation>/{large,small}.jpg  immutable preview pair, about 1 h
 ```
 
-The renderer deletes nothing; the preview producer prunes only its own `previews/<camera>/`
-([previews](media.md#previews)). Staging cleanup (#19) runs in the same pod between loops,
-ahead of rendering under pressure ([media operations](media.md#staging-cleanup-and-pressure));
+Preview readers also accept legacy `<generation>-<variant>.jpg` paths until those rows
+expire; producers write generation directories ([previews](media.md#previews)).
+The renderer deletes nothing; the preview producer prunes only its own `previews/<camera>/`.
+Staging cleanup (#19) runs on an independent housekeeping loop in the same pod, including
+during finalize ([media operations](media.md#staging-cleanup-and-pressure));
 it relies on:
 
 - `segment.mezzanine_through` is a slot key: the segment will never read
@@ -429,7 +434,7 @@ it on a workstation.
 | `weather_pipeline_segments_total{camera,state}` | Finalized segments by state |
 | `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |
 | `weather_pipeline_verify_read_bytes_total{camera}`, `weather_pipeline_verify_paced_seconds_total{camera}` | Mezzanine bytes finalize read and hashed while feeding the encoder, and the seconds it waited under `WEATHER_PIPELINE_VERIFY_READ_MIBPS`; `rate()` of the first is the read rate |
-| `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; the segment retries every 10 s |
+| `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; failed segments back off from 10 s, doubling to a 30 min maximum |
 | `weather_pipeline_block_readback_failures_total{camera}` | Finished blocks the staging share returned with other bytes than were written. One that repeats on a node points at its memory, its network path or the share |
 | `weather_pipeline_keograms_total{camera,state}` | Final keogram statuses; compare with segments for expected vs published. `failed` needs the log's stage and type |
 | `weather_pipeline_keogram_missing_bins{camera}` | Gap columns in the last published keogram |
