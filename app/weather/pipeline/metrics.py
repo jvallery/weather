@@ -29,8 +29,8 @@ FRAME_VERIFY_FAILURES = Counter(
 )
 FRAMES_LOST = Counter(
     "weather_pipeline_frames_lost_total",
-    "Captured frames a durable film block or a recorded hourly choice left out for good because"
-    " their bytes failed every allowed check; once per decision",
+    "Slots of a durable film block, or captures of a recorded hourly choice, lost because the"
+    " captured frame's bytes failed every allowed check; once per decision",
     ["camera", "product"],
 )
 LATE = Counter(

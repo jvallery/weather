@@ -723,14 +723,14 @@ verdict at once, because neither decision is made again:
    missing.
 
 Films and stills count their passes separately. An I/O error always defers and uses up no
-pass. A frame defers each product at most once per process, so damage cannot block a segment
-or a slot for ever; a restart forgets the failed passes and allows one more deferral.
+pass. A frame defers each product at most once per process, and a segment's backoff starts
+again after every durable block, so damage cannot block a segment or a slot for ever; a restart forgets the failed passes and allows one more deferral.
 Previews do not use this retry: they choose a new capture on their next tick.
 
 | Metric | Meaning and action |
 | --- | --- |
 | `weather_pipeline_frame_verify_failures_total{camera,product}` | Reads that failed the check, `product` `film` or `still`. An increase while the next metric stays flat is a transient fault that the retry repaired; one that keeps rising points at the node's memory, its network path or the share. |
-| `weather_pipeline_frames_lost_total{camera,product}` | Frames left out for good, counted when the block is durable or the hourly selection is recorded, once per decision. For a film it includes slots judged only by the segment's last block. |
+| `weather_pipeline_frames_lost_total{camera,product}` | Final losses, counted once per decision, when the block is durable or the hourly selection is recorded. For a film it counts the segment's own slots with the verdict `changed`, those judged only by its last block included. A frame captured just after a segment boundary can therefore count once in each of the two films. |
 
 **After a final loss.** A durable block and a recorded selection are not made again, so the
 frame stays out. The rest of the film is unaffected: the slot counts as rejected `changed` in

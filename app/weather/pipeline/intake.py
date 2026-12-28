@@ -54,9 +54,6 @@ class FrameDeferred(OSError):
 Product = Literal["film", "still"]
 # Reads of one frame in one pass before the pass gives up on it.
 READS_PER_PASS = 2
-# How long a failed pass is remembered below the prune floor. It must outlive the hourly backlog
-# (14 days): a forgotten failure would defer the same slot again and again.
-UNVERIFIED_SECONDS = 15 * 86400
 
 
 def instant(text: str) -> Fraction:
@@ -261,10 +258,10 @@ class ChunkIndex:
         # I/O errors and provisional validation failures; a block must not render past them.
         self.unreadable: set[Path] = set()
         self.generation = 0
-        # Frames that failed verification in one whole pass -> their source time. The next pass
-        # that fails is final. A success does not clear an entry, so a frame defers each
-        # product at most once per index lifetime, however its reads alternate.
-        self.unverified: dict[tuple[Product, Path, str], Fraction] = {}
+        # Frames that failed verification in one whole pass; the next pass that fails is final.
+        # Neither a success nor `prune` clears an entry, so a frame defers each product at most
+        # once per index lifetime, however its reads alternate and however old its segment is.
+        self.unverified: set[tuple[Product, Path, str]] = set()
         # Pruned chunk paths -> their window end, so a re-parse is known to be a re-add.
         self.forgotten: dict[Path, Fraction] = {}
         # #146: cumulative seconds the refreshes spent listing sealed hours (NFS metadata:
@@ -349,7 +346,7 @@ class ChunkIndex:
                     drop_cached(candidate.chunk)
         key = (product, candidate.chunk, candidate.member)
         if key not in self.unverified:
-            self.unverified[key] = candidate.time
+            self.unverified.add(key)
             raise FrameDeferred
         raise IntakeError("Frame member changed after sealing")
 
@@ -359,8 +356,6 @@ class ChunkIndex:
         # Bounded: forget re-add markers two days below the floor.
         horizon = before - 2 * 86400
         self.forgotten = {p: end for p, end in self.forgotten.items() if end >= horizon}
-        horizon = before - UNVERIFIED_SECONDS
-        self.unverified = {k: time for k, time in self.unverified.items() if time >= horizon}
 
     def window(self, start: Fraction, end: Fraction) -> Window:
         return select(

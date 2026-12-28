@@ -1253,18 +1253,19 @@ class _FlakyReads:
 
         self.plan = plan
         self.reads: list[int] = []
-        self.dropped: list[Path] = []
+        self.events: list[int | Path] = []  # reads by second, cache drops by path
         real = intake_module.read_frame
 
         def read(candidate: Candidate) -> bytes:
             second = int(candidate.slot) - int(T0.timestamp())
             self.reads.append(second)
+            self.events.append(second)
             if self.plan.get(second):
                 raise self.plan[second].pop(0)
             return real(candidate)
 
         monkeypatch.setattr(intake_module, "read_frame", read)
-        monkeypatch.setattr(intake_module, "drop_cached", self.dropped.append)
+        monkeypatch.setattr(intake_module, "drop_cached", self.events.append)
 
 
 def _mismatches(count: int) -> list[Exception]:
@@ -1302,8 +1303,10 @@ def test_a_frame_that_fails_verification_once_is_read_again_and_rendered(
     before, lost = failures._value.get(), _lost()
     renderer = _renderer(tmp_path, _job(24, 12))
     assert renderer.advance(FAR_FUTURE) == 1
-    # The second read follows at once, after this node's cached pages were dropped.
-    assert reads.reads[5:7] == [5, 5] and len(reads.dropped) == 1
+    # The second read follows at once, after this node's cached pages of the chunk were dropped.
+    (chunk,) = (tmp_path / "sealed" / "skycam_east").rglob("*.tar")
+    assert reads.events[5:8] == [5, chunk, 5]
+    assert sum(isinstance(event, Path) for event in reads.events) == 1
     assert _verdicts(renderer) == ["ok"] * 24
     assert failures._value.get() == before + 1 and _lost() == lost
 
@@ -1411,7 +1414,7 @@ def test_an_io_error_on_a_tail_frame_defers_the_block(
     assert _verdicts(renderer) == ["ok"] * 20
 
 
-def test_a_failed_pass_is_remembered_per_product_until_the_hourly_backlog_has_ended(
+def test_a_failed_pass_is_remembered_per_product_however_old_the_frame_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _corpus(tmp_path, 2)
@@ -1426,13 +1429,70 @@ def test_a_failed_pass_is_remembered_per_product_until_the_hourly_backlog_has_en
     with pytest.raises(FrameDeferred):
         index.read_frame(frame, "still")
     # The chunk leaves memory while its segment or slot backs off; the failed pass stays known.
-    index.prune(start + 14 * 86400)
+    index.prune(start + 60 * 86400)
     assert not index.chunks
     for product in ("film", "still"):
         with pytest.raises(IntakeError):
             index.read_frame(frame, product)
-    index.prune(start + 16 * 86400)
-    assert not index.unverified
+
+
+@pytest.mark.usefixtures("plain_decode")
+def test_losses_are_counted_even_when_the_clean_up_after_the_commit_point_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import render as render_module
+
+    _corpus(tmp_path, 24)
+    _FlakyReads(monkeypatch, {5: _mismatches(99)})
+    renderer = _renderer(tmp_path, _job(24, 12))
+    lost = _lost()
+    with pytest.raises(FrameDeferred):
+        renderer.advance(FAR_FUTURE)
+    link = os.link
+
+    def link_then_fail(source: Path, target: Path) -> None:
+        link(source, target)
+        monkeypatch.setattr(render_module, "fsync_dir", _raise_io_error)
+
+    monkeypatch.setattr(render_module.os, "link", link_then_fail)
+    with pytest.raises(OSError):
+        renderer.advance(FAR_FUTURE)
+    assert _renderer(tmp_path, renderer.job).complete  # durable: a restart counts nothing
+    assert _lost() == lost + 1
+
+
+def test_deferrals_in_different_blocks_never_add_up_to_a_long_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import schedule
+    from weather.pipeline.worker import LOOP_SECONDS, PipelineConfig, Worker
+
+    now = _at("2026-10-23T15:00:00+00:00")
+    row = schedule.SegmentRow(id=uuid.uuid4(), state="processing", job=_job(7200, 600))
+
+    async def active(*_: object) -> list[schedule.SegmentRow]:
+        return [row]
+
+    # Every block defers once and then renders.
+    outcomes = [outcome for _ in range(10) for outcome in (FrameDeferred(), 1, 0)]
+
+    def advance(*_: object, **__: object) -> int:
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(schedule, "active", active)
+    monkeypatch.setattr(SegmentRenderer, "advance", advance)
+    config = PipelineConfig("skycam_east", tmp_path, _expected(), Recipe())
+    worker = Worker(config, None, None, None)  # type: ignore[arg-type]
+    for _ in range(10):
+        asyncio.run(worker.step(now))
+        assert worker.backoff[row.id] == (1, now + timedelta(seconds=LOOP_SECONDS))
+        now += timedelta(seconds=LOOP_SECONDS)
+        asyncio.run(worker.step(now))
+        assert row.id not in worker.backoff
+    assert not outcomes
 
 
 @needs_ffmpeg

@@ -478,9 +478,7 @@ class SegmentRenderer:
             raise
         durable_write(self.blocks_dir / f"{first:05d}.json", canonical(meta))
         os.link(tmp, target)
-        tmp.unlink()
-        fsync_dir(self.blocks_dir)
-        self.metas.append(meta)
+        # Durable now, whatever the clean-up below does: count this decision.
         camera = self.job.camera
         for reason in rejects:
             metrics.REJECTS.labels(camera, reason).inc()
@@ -489,5 +487,8 @@ class SegmentRenderer:
         # The tail's lost slots included, which are not in `rejects`.
         lost = sum(verdict == "changed" for verdict in slots.values())
         metrics.FRAMES_LOST.labels(camera, "film").inc(lost)
+        tmp.unlink()
+        fsync_dir(self.blocks_dir)
+        self.metas.append(meta)
         metrics.LAG.labels(self.job.camera).set(time.time() - float(owned[1]))
         return meta
