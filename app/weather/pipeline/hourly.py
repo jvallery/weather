@@ -36,7 +36,7 @@ from weather.timemodel._instant import epoch_seconds
 
 from . import metrics
 from .ffmpeg import decode_capture
-from .intake import Candidate, ChunkIndex, Expected, IntakeError, read_frame, utc
+from .intake import Candidate, ChunkIndex, Expected, FrameDeferred, IntakeError, utc
 from .output_grant import CameraOutputGrant
 from .render import SEAL_MARGIN
 
@@ -113,7 +113,7 @@ class HourlyArchive:
 
     def _decode(self, candidate: Candidate) -> tuple[bytes, bytes] | str:
         try:
-            data = read_frame(candidate)  # the sealed member, re-verified against its sha256
+            data = self.index.read_frame(candidate, "still")  # re-verified against its sha256
         except IntakeError:
             return "changed"
         rgb = decode_capture(data, self.expected.width, self.expected.height)
@@ -126,7 +126,21 @@ class HourlyArchive:
             # A chunk that may hold the winner failed to read: never decide without it.
             raise OSError("Sealed chunk unreadable; selection deferred")
         candidates = [c for chunk in self.index.chunks.values() for c in chunk.candidates]
-        return choose(candidates, start, self._decode)
+        deferred: list[FrameDeferred] = []
+
+        def decode(candidate: Candidate) -> tuple[bytes, bytes] | str:
+            try:
+                return self._decode(candidate)
+            except FrameDeferred as error:
+                # Go on to the capture that would replace it, so that every damaged capture
+                # before that one shares this deferral.
+                deferred.append(error)
+                return "changed"
+
+        choice = choose(candidates, start, decode)
+        if deferred:
+            raise deferred[0]
+        return choice
 
     async def step(self, now: datetime) -> None:
         candidates = self.due(now, EXPIRY)
@@ -234,7 +248,13 @@ class HourlyArchive:
             ):
                 return
             await catalog.record(connection, camera=self.camera, slot=slot, choice=choice)
+        self._count(choice)
+
+    def _count(self, choice: Choice) -> None:
+        """One committed decision, with the captures it left out for good."""
         metrics.STILL_SLOTS.labels(self.camera, choice.state).inc()
+        lost = choice.rejections.get("changed", 0)
+        metrics.FRAMES_LOST.labels(self.camera, "still").inc(lost)
 
     async def archive(self, slot: HourSlot, choice: Choice, now: datetime) -> None:
         winner = choice.winner
@@ -332,4 +352,4 @@ class HourlyArchive:
                 await self._missing(slot, withdrawn)
                 return
         metrics.STILL_ARCHIVED.labels(self.camera).inc()
-        metrics.STILL_SLOTS.labels(self.camera, choice.state).inc()
+        self._count(choice)

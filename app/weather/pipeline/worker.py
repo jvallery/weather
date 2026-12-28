@@ -489,6 +489,9 @@ class Worker:
                         await schedule.mark_through(
                             self.engine, row.id, utc(released), renderer.recipe.id
                         )
+                    # A durable block is progress: only consecutive failures back off further,
+                    # so deferrals spread over a segment's blocks never add up to a late film.
+                    self.backoff.pop(row.id, None)
                     if renderer.complete or not self.render_allowed():
                         break
                     if time.monotonic() >= budget:

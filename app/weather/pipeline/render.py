@@ -14,13 +14,13 @@ beside its metadata; a crash leaves a `.tmp-*` file that the next run removes.
 Because the mezzanine is intra-only, a resumed block produces the same decoded frames.
 """
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
-import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from fractions import Fraction
@@ -35,7 +35,7 @@ from weather.timemodel import FrameMap
 from . import metrics
 from .exposure import Geometry, overlap
 from .ffmpeg import BlockEncoder, decode_jpeg, validate_block
-from .intake import Candidate, ChunkIndex, Expected, IntakeError, read_frame
+from .intake import Candidate, ChunkIndex, Expected, FrameDeferred, IntakeError, drop_cached
 from .light import to_linear, to_srgb
 from .recipe import MAX_BLOCK, SLATE_RGB, Recipe
 
@@ -136,17 +136,6 @@ class BlockReadbackError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("Mezzanine block differs when read back from the staging share")
-
-
-def drop_cached(path: Path) -> None:
-    """Drop this node's cached pages of an fsynced file, so the next read comes from the server."""
-    if sys.platform != "linux":
-        return  # macOS has no posix_fadvise; the pipeline runs on Linux.
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-    finally:
-        os.close(fd)
 
 
 def stored_sha256(path: Path) -> str:
@@ -285,6 +274,17 @@ class SegmentRenderer:
                 self.after_block(span[1])
         return count
 
+    def _read(self, candidate: Candidate, rest: Iterable[Candidate]) -> bytes:
+        """One frame's verified bytes. When it defers the block, the block's other frames are
+        read once too, so that all its damaged frames share this one deferral."""
+        try:
+            return self.index.read_frame(candidate, "film")
+        except FrameDeferred:
+            for other in rest:
+                with contextlib.suppress(FrameDeferred, IntakeError):
+                    self.index.read_frame(other, "film")
+            raise
+
     def render_block(self, first: int, last: int) -> dict[str, Any]:
         g, expected = self.geometry, self.expected
         owned = g.owned(first, last)
@@ -299,7 +299,11 @@ class SegmentRenderer:
         self.index.refresh(lo, tail_end)
         window = self.index.window(lo, hi)
         own = self.index.window(*owned)
+        tail = self.index.window(g.end, tail_end) if final else None
+        judged = [c for c in tail.frames if c.slot < g.end] if tail is not None else []
         slots: dict[str, str] = {}
+        # Counted once the block is durable: a deferred or failed block decides nothing.
+        rejects: list[str] = []
         if self.index.unreadable:
             # A chunk that could hold this block's frames failed to read: never make a block
             # durable without it. The next loop retries.
@@ -307,7 +311,7 @@ class SegmentRenderer:
         for slot, (source_time, reason) in window.rejected.items():
             if owned[0] <= source_time < owned[1]:
                 slots[micros(slot)] = reason
-                metrics.REJECTS.labels(self.job.camera, reason).inc()
+                rejects.append(reason)
         width = g.width
         threshold = self.recipe.min_exposure_coverage
         accumulators: dict[int, _Accumulator] = {}
@@ -338,7 +342,6 @@ class SegmentRenderer:
                         "sha256": hashlib.sha256(pixels).hexdigest(),
                     }
                 )
-                metrics.FRAMES.labels(self.job.camera, "gap" if slate else "rendered").inc()
                 state["next"] += 1
 
         def contribute(
@@ -368,13 +371,14 @@ class SegmentRenderer:
         try:
             previous: Fraction | None = None
             pending: tuple[Candidate, bytes] | None = None
-            for candidate in [*window.frames, None]:
+            for position, candidate in enumerate([*window.frames, None], 1):
                 decoded: tuple[Candidate, bytes] | None = None
                 if candidate is not None:
                     verdict: str | None = None
                     rgb: bytes | None = None
                     try:
-                        rgb = decode_jpeg(read_frame(candidate), expected.width, expected.height)
+                        data = self._read(candidate, [*window.frames[position:], *judged])
+                        rgb = decode_jpeg(data, expected.width, expected.height)
                     except IntakeError:
                         verdict = "changed"
                     is_owned = owned[0] <= candidate.time < owned[1]
@@ -382,7 +386,7 @@ class SegmentRenderer:
                         verdict = verdict or "decode"
                         if is_owned:
                             slots[micros(candidate.slot)] = verdict
-                            metrics.REJECTS.labels(self.job.camera, verdict).inc()
+                            rejects.append(verdict)
                         continue
                     decoded = (candidate, rgb)
                     if is_owned:
@@ -407,8 +411,7 @@ class SegmentRenderer:
                 pending = decoded
             emit_through(None)
             encoder.close()
-            if final:
-                tail = self.index.window(g.end, tail_end)
+            if tail is not None:
 
                 def judge(slot: Fraction, verdict: str) -> None:
                     # Another attempt for the slot may already be accepted: never downgrade it.
@@ -418,11 +421,10 @@ class SegmentRenderer:
                 for slot, (_, reason) in tail.rejected.items():
                     if slot < g.end:
                         judge(slot, reason)
-                for candidate in tail.frames:
-                    if candidate.slot >= g.end:
-                        continue
+                for position, candidate in enumerate(judged, 1):
                     try:
-                        good = decode_jpeg(read_frame(candidate), expected.width, expected.height)
+                        data = self._read(candidate, judged[position:])
+                        good = decode_jpeg(data, expected.width, expected.height)
                         judge(candidate.slot, "ok" if good is not None else "decode")
                     except IntakeError:
                         judge(candidate.slot, "changed")
@@ -476,6 +478,15 @@ class SegmentRenderer:
             raise
         durable_write(self.blocks_dir / f"{first:05d}.json", canonical(meta))
         os.link(tmp, target)
+        # Durable now, whatever the clean-up below does: count this decision.
+        camera = self.job.camera
+        for reason in rejects:
+            metrics.REJECTS.labels(camera, reason).inc()
+        for frame in frames_meta:
+            metrics.FRAMES.labels(camera, "gap" if frame["slate"] else "rendered").inc()
+        # The tail's lost slots included, which are not in `rejects`.
+        lost = sum(verdict == "changed" for verdict in slots.values())
+        metrics.FRAMES_LOST.labels(camera, "film").inc(lost)
         tmp.unlink()
         fsync_dir(self.blocks_dir)
         self.metas.append(meta)

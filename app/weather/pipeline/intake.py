@@ -8,9 +8,11 @@ slot (`slot_at_utc`, #75). A slot's best attempt wins: verified > plausible > lo
 and never remove a sealed frame. Payload bytes stay on the share until a block needs them.
 """
 
+import contextlib
 import hashlib
 import logging
 import os
+import sys
 import tarfile
 import time
 from collections.abc import Iterable
@@ -18,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from weather.capture.chunks import read_chunk
 from weather.timemodel._instant import epoch_seconds
@@ -35,6 +37,23 @@ REJECTS = ("settings", "unknown_timing", "geometry", "stale", "changed", "decode
 
 class IntakeError(ValueError):
     """A frame's bytes no longer match the sealed manifest."""
+
+
+class FrameDeferred(OSError):
+    """A frame failed verification in one pass only. The caller must decide nothing without it:
+    like any I/O error it defers the block or the hourly choice to a later loop."""
+
+    # The worker logs `stage` as the failure's detail.
+    stage = "frame_verify"
+
+    def __init__(self) -> None:
+        super().__init__("Sealed frame failed verification; deferred")
+
+
+# Which decision a frame is read for; also a metric label.
+Product = Literal["film", "still"]
+# Reads of one frame in one pass before the pass gives up on it.
+READS_PER_PASS = 2
 
 
 def instant(text: str) -> Fraction:
@@ -204,6 +223,17 @@ def read_frame(candidate: Candidate) -> bytes:
     return data
 
 
+def drop_cached(path: Path) -> None:
+    """Drop this node's cached pages of an fsynced file, so the next read comes from the server."""
+    if sys.platform != "linux":
+        return  # macOS has no posix_fadvise; the pipeline runs on Linux.
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
 @dataclass
 class Window:
     """Best candidate per slot plus the slots whose every attempt was rejected."""
@@ -228,6 +258,10 @@ class ChunkIndex:
         # I/O errors and provisional validation failures; a block must not render past them.
         self.unreadable: set[Path] = set()
         self.generation = 0
+        # Frames that failed verification in one whole pass; the next pass that fails is final.
+        # Neither a success nor `prune` clears an entry, so a frame defers each product at most
+        # once per index lifetime, however its reads alternate and however old its segment is.
+        self.unverified: set[tuple[Product, Path, str]] = set()
         # Pruned chunk paths -> their window end, so a re-parse is known to be a re-add.
         self.forgotten: dict[Path, Fraction] = {}
         # #146: cumulative seconds the refreshes spent listing sealed hours (NFS metadata:
@@ -295,6 +329,26 @@ class ChunkIndex:
                 self.chunks[path] = chunk
                 added.append(chunk)
         return added
+
+    def read_frame(self, candidate: Candidate, product: Product) -> bytes:
+        """`read_frame` with a bounded retry, for decisions that are never made again.
+
+        A pass reads a mismatching frame twice, the second time from the server instead of this
+        node's page cache. The first pass that fails raises `FrameDeferred`; a later one raises
+        `IntakeError`, the final verdict `changed`. An OSError propagates and uses up nothing."""
+        for _ in range(READS_PER_PASS):
+            try:
+                return read_frame(candidate)
+            except IntakeError:
+                metrics.FRAME_VERIFY_FAILURES.labels(self.expected.camera, product).inc()
+                # Best effort: a share that fails here fails the next read too.
+                with contextlib.suppress(OSError):
+                    drop_cached(candidate.chunk)
+        key = (product, candidate.chunk, candidate.member)
+        if key not in self.unverified:
+            self.unverified.add(key)
+            raise FrameDeferred
+        raise IntakeError("Frame member changed after sealing")
 
     def prune(self, before: Fraction) -> None:
         for path in [p for p, chunk in self.chunks.items() if chunk.window[1] < before]:

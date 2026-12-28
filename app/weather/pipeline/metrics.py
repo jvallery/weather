@@ -21,6 +21,18 @@ INVALID_CHUNKS = Counter(
     "Sealed chunks rejected after validation failed on two refreshes; once per index lifetime",
     ["camera"],
 )
+FRAME_VERIFY_FAILURES = Counter(
+    "weather_pipeline_frame_verify_failures_total",
+    "Reads of a sealed frame whose bytes failed the length or hash check, by product (film,"
+    " still); every one but the last allowed is followed by another read",
+    ["camera", "product"],
+)
+FRAMES_LOST = Counter(
+    "weather_pipeline_frames_lost_total",
+    "Slots of a durable film block, or captures of a recorded hourly choice, lost because the"
+    " captured frame's bytes failed every allowed check; once per decision",
+    ["camera", "product"],
+)
 LATE = Counter(
     "weather_pipeline_late_frames_total",
     "Frames sealed after their block was already durable; not integrated",
@@ -151,6 +163,9 @@ def zero_pipeline(camera: str) -> None:
     POSTER_WITHDRAWN.labels(camera)
     READBACK_FAILURES.labels(camera)
     INVALID_CHUNKS.labels(camera)
+    for product in ("film", "still"):
+        FRAME_VERIFY_FAILURES.labels(camera, product)
+        FRAMES_LOST.labels(camera, product)
     for result in ("rendered", "gap", "interpolated", "held"):
         FRAMES.labels(camera, result)
     for state in STILL_STATES:
