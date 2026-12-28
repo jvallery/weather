@@ -537,7 +537,19 @@ def test_block_size_and_kill_resume_give_identical_decoded_frames(tmp_path: Path
     assert resumed.rendered == 49
     resumed.advance(FAR_FUTURE)
     assert _decoded(resumed) == expected
-    assert [m["frames"] for m in resumed.metas] != []
+    assert [frame for meta in resumed.metas for frame in meta["frames"]] == [
+        frame for meta in reference.metas for frame in meta["frames"]
+    ]
+    assert [(meta["first"], meta["last"]) for meta in resumed.metas] == [
+        (0, 49),
+        (49, 62),
+        (62, 75),
+        (75, 88),
+        (88, 101),
+        (101, 114),
+        (114, 120),
+    ]
+    assert not list(resumed.blocks_dir.glob(".tmp-*"))
 
 
 @needs_ffmpeg
@@ -606,6 +618,107 @@ class _RawBlock:
         self._file.close()
 
     abort = close
+
+
+@pytest.fixture
+def raw_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the real commit protocol without a codec process or capture corpus."""
+    from weather.pipeline import render as render_module
+
+    monkeypatch.setattr(render_module, "BlockEncoder", _RawBlock)
+
+    def validate(path: Path, count: int) -> None:
+        assert path.stat().st_size == count * W * H * 3
+
+    monkeypatch.setattr(render_module, "validate_block", validate)
+
+
+@pytest.mark.usefixtures("raw_blocks")
+def test_existing_durable_block_and_metadata_are_never_replaced(tmp_path: Path) -> None:
+    renderer = _renderer(tmp_path, _job(24, 12), block=6)
+    assert renderer.advance(FAR_FUTURE, limit=1) == 1
+    before = {p.name: p.read_bytes() for p in renderer.blocks_dir.iterdir()}
+    metas = list(renderer.metas)
+    through = renderer.released_through()
+    # A stale reader may try the same range with different pixels and provenance.
+    renderer.slate = bytes([123]) * (W * H * 3)
+    renderer.recipe = replace(renderer.recipe, encoder="different encoder")
+    with pytest.raises(FileExistsError, match="Durable block already exists"):
+        renderer.render_block(0, 6)
+    assert {p.name: p.read_bytes() for p in renderer.blocks_dir.iterdir()} == before
+    assert renderer.metas == metas
+    assert renderer.released_through() == through
+
+
+@pytest.mark.usefixtures("raw_blocks")
+def test_block_link_refuses_a_target_appearing_after_the_absence_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import render as render_module
+
+    renderer = _renderer(tmp_path, _job(24, 12), block=6)
+    target = renderer.blocks_dir / "00000.mkv"
+    durable_write = render_module.durable_write
+
+    def competing_commit(path: Path, data: bytes) -> None:
+        durable_write(path, data)
+        target.write_bytes(b"already committed by another writer")
+
+    monkeypatch.setattr(render_module, "durable_write", competing_commit)
+    with pytest.raises(FileExistsError):
+        renderer.advance(FAR_FUTURE, limit=1)
+    assert target.read_bytes() == b"already committed by another writer"
+    assert renderer.metas == []
+    assert renderer.released_through() is None
+
+
+@pytest.mark.usefixtures("raw_blocks")
+@pytest.mark.parametrize("linked", [False, True], ids=["metadata-only", "block-linked"])
+def test_restart_uses_the_block_link_as_commit_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    from weather.pipeline import render as render_module
+
+    renderer = _renderer(tmp_path, _job(24, 12), block=6)
+    assert renderer.advance(FAR_FUTURE, limit=1) == 1
+    first = {p.name: p.read_bytes() for p in renderer.blocks_dir.iterdir()}
+    through = renderer.released_through()
+    link = os.link
+
+    class Killed(BaseException):
+        pass
+
+    def kill_at_link(source: Path, target: Path) -> None:
+        if linked:
+            link(source, target)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(render_module.os, "link", kill_at_link)
+        with pytest.raises(Killed):
+            renderer.advance(FAR_FUTURE, limit=1)
+    pending = renderer.blocks_dir / "00006.json"
+    assert pending.exists()
+    assert (renderer.blocks_dir / "00006.mkv").exists() is linked
+    assert renderer.rendered == 6 and renderer.released_through() == through
+    assert list(renderer.blocks_dir.glob(".tmp-*"))
+
+    resumed = _renderer(tmp_path, renderer.job, block=6)
+    assert resumed.rendered == (12 if linked else 6)
+    assert not list(resumed.blocks_dir.glob(".tmp-*"))
+    # A metadata-only block must be rebuilt, not mistaken for released input.
+    resumed.slate = bytes([123]) * (W * H * 3)
+    assert resumed.advance(FAR_FUTURE) == (0 if linked else 1)
+    assert resumed.complete and resumed.released_through() == resumed.geometry.end
+    assert {name: (resumed.blocks_dir / name).read_bytes() for name in first} == first
+    expected = (renderer.slate if linked else resumed.slate) * 6
+    assert (resumed.blocks_dir / "00006.mkv").read_bytes() == expected
+    persisted = json.loads(pending.read_text())
+    assert persisted["mkv_sha256"] == hashlib.sha256(expected).hexdigest()
+    frame_hash = hashlib.sha256(renderer.slate if linked else resumed.slate).hexdigest()
+    assert [frame["sha256"] for frame in persisted["frames"]] == [frame_hash] * 6
+    assert [frame["sha256"] for frame in resumed.metas[-1]["frames"]] == [frame_hash] * 6
+    assert [(meta["first"], meta["last"]) for meta in resumed.metas] == [(0, 6), (6, 12)]
 
 
 def test_block_read_back_with_other_bytes_is_discarded_and_rendered_again(
@@ -925,8 +1038,14 @@ def test_pipeline_deployments_run_with_only_their_inputs() -> None:
         assert spec["automountServiceAccountToken"] is False
         container = spec["containers"][0]
         assert container["securityContext"]["readOnlyRootFilesystem"] is True
-        assert container["command"][:3] == ["weather", "pipeline", "run"]
-        # Staging cleanup (#19) ships as a dry run.
+        assert container["command"] == [
+            "weather",
+            "pipeline",
+            "run",
+            "--camera",
+            deployment["metadata"]["name"].removeprefix("pipeline-").replace("-", "_"),
+        ]
+        # Staging cleanup is enabled for every camera.
         env = {e["name"]: e.get("value") for e in container["env"]}
         assert env["WEATHER_CLEANUP_ENABLED"] == "true"
         assert not any(name.startswith(("WEATHER_GC_", "WEATHER_RETENTION")) for name in env)

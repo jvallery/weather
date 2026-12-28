@@ -6,6 +6,7 @@ Run only through scripts/ci_integration.sh in the CI validation image.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 from collections.abc import Iterator
@@ -23,7 +24,7 @@ from weather.db import jobs
 from weather.db.models import metadata
 from weather.pipeline import metrics, schedule, synthetic
 from weather.pipeline.intake import Candidate, Expected
-from weather.pipeline.keogram import Region, Sample, column
+from weather.pipeline.keogram import Region, Sample, assemble, column
 from weather.pipeline.keogram_publish import Due, Keograms, due, load_bins, write_bins
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.summary import AggregateWeather
@@ -271,7 +272,10 @@ def test_schedule_across_the_fall_dst_change_is_contiguous() -> None:
 def test_tick_keys_are_deterministic_and_idempotent() -> None:
     async def check() -> None:
         worker = engine("weather_worker")
-        now = datetime.now(UTC).replace(microsecond=0)
+        # Always exercise a boundary; a wall-clock tick can land between dawn and dusk
+        # and make every assertion about finalize/deadline jobs vacuous.
+        cycle = solar_cycle(date(2026, 12, 21), SITE)
+        now = cycle.dusk + timedelta(minutes=5)
         today = day_for(now).local_date
         try:
             async with worker.begin() as connection:
@@ -280,25 +284,27 @@ def test_tick_keys_are_deterministic_and_idempotent() -> None:
                     SITE,
                     [solar_cycle(today + timedelta(days=n), SITE) for n in (-1, 0, 1)],
                 )
+            snapshots = []
             for _ in range(2):
                 async with worker.begin() as connection:
                     await schedule.periodic(connection, now)
-            keys = [
-                r.idempotency_key
-                for r in await rows(worker, "SELECT idempotency_key FROM weather.job ORDER BY 1")
-            ]
-            assert f"schedule:{today.isoformat()}" in keys
-            assert len(keys) == len(set(keys))
-            boundaries = await rows(
-                worker,
-                "SELECT DISTINCT ends_at FROM weather.segment WHERE ends_at "
-                "BETWEEN CAST(:lo AS timestamptz) AND CAST(:hi AS timestamptz)",
-                lo=now - schedule.LOOKBACK,
-                hi=now + schedule.HOUR,
+                snapshots.append(await rows(worker, "SELECT * FROM weather.job ORDER BY id"))
+            assert snapshots[0] == snapshots[1]
+            keys = [r.idempotency_key for r in snapshots[1]]
+            assert sorted(keys) == sorted(
+                [
+                    "schedule:2026-12-21",
+                    f"finalize:{schedule.hour_key(cycle.dusk)}",
+                    f"deadline:{schedule.hour_key(cycle.dusk)}",
+                ]
             )
-            for boundary in boundaries:
-                assert f"finalize:{schedule.hour_key(boundary.ends_at)}" in keys
-                assert f"deadline:{schedule.hour_key(boundary.ends_at)}" in keys
+            by_key = {r.idempotency_key: r for r in snapshots[1]}
+            assert by_key[f"finalize:{schedule.hour_key(cycle.dusk)}"].not_before == (
+                cycle.dusk + timedelta(seconds=30)
+            )
+            assert by_key[f"deadline:{schedule.hour_key(cycle.dusk)}"].not_before == (
+                cycle.dusk + timedelta(hours=2)
+            )
         finally:
             await worker.dispose()
 
@@ -931,11 +937,11 @@ def test_a_failed_keogram_leaves_its_video_published(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
-def test_a_fresh_keogram_is_embargoed_from_its_newest_bin(tmp_path: Path) -> None:
-    now = datetime.now(UTC).replace(microsecond=0)
-    # The segment ended 700 s ago (past its end + 630 s guard), and its newest capture's upper
-    # bound is 120 s past the end, so now lies inside that bound's own 630 s embargo.
-    dawn = now - timedelta(seconds=700 + 144)
+def test_keogram_publication_uses_its_newest_bin_embargo() -> None:
+    # Fixed source times: publication must preserve this guard regardless of when
+    # the test runs. API visibility boundaries are tested in test_media_integration.
+    dawn = datetime(2026, 10, 23, 15, tzinfo=UTC)
+    newest_upper = dawn + timedelta(seconds=144 + 120)
     cycle = SolarCycle(
         cycle_date=day_for(dawn).local_date,
         dawn=dawn,
@@ -948,7 +954,7 @@ def test_a_fresh_keogram_is_embargoed_from_its_newest_bin(tmp_path: Path) -> Non
     )
 
     async def check() -> None:
-        admin, worker_db, api = engine(), engine("weather_worker"), engine("weather_api")
+        admin, worker_db = engine(), engine("weather_worker")
         buckets = stores()
         try:
             async with worker_db.begin() as connection:
@@ -971,7 +977,7 @@ def test_a_fresh_keogram_is_embargoed_from_its_newest_bin(tmp_path: Path) -> Non
             )
             start = int(segment.starts_at.timestamp()) * 1_000_000
             # Every 0.1 s bin observed; the newest capture's upper bound is after the end.
-            upper_last = int(segment.ends_at.timestamp()) * 1_000_000 + 120_000_000
+            upper_last = int(newest_upper.timestamp()) * 1_000_000
             samples = [
                 Sample(
                     b,
@@ -993,52 +999,61 @@ def test_a_fresh_keogram_is_embargoed_from_its_newest_bin(tmp_path: Path) -> Non
             keograms = Keograms(
                 worker_db, Publisher(worker_db, buckets), REGION, asyncio.get_running_loop()
             )
-            await keograms.sweep("skycam_east", now)
+            # Exercise publication itself. The scheduler and public views have
+            # separate clock contracts; neither decides these stored timestamps.
+            pending = await due(worker_db, "skycam_east")
+            assert len(pending) == 1 and pending[0].segment_id == segment.id
+            expected = datetime(2026, 10, 23, 15, 14, 54, tzinfo=UTC)
+            assert await keograms.finish(pending[0]) == ("published", None, expected)
             published = await rows(
                 admin,
-                "SELECT m.id,m.class,m.public_not_before FROM weather.publication p "
+                "SELECT m.id,m.class AS asset_class,m.public_not_before,m.bytes,m.sha256,"
+                "m.object_key,m.sidecar,pa.role,p.public_not_before AS publication_embargo "
+                "FROM weather.publication p "
                 "JOIN weather.publication_asset pa ON pa.publication_id=p.id "
                 "JOIN weather.media_asset m ON m.id=pa.asset_id WHERE p.product='keogram'",
             )
-            expected = segment.ends_at + timedelta(seconds=120 + 630)
-            assert segment.ends_at + timedelta(seconds=630) < datetime.now(UTC) < expected
             assert len(published) == 3
-            assert all(item.public_not_before == expected for item in published)
+            assert len({item.id for item in published}) == 3
+            assert {(item.role, item.asset_class) for item in published} == {
+                ("keogram", "keogram"),
+                ("keogram_thumb", "keogram"),
+                ("sidecar", "sidecar"),
+            }
+            assembled = assemble(samples, H)
+            expected_images = {"keogram": assembled.png, "keogram_thumb": assembled.thumbnail}
+            for item in published:
+                assert item.public_not_before == item.publication_embargo == expected
+                size, digest, data = await buckets[MEDIA_BUCKET].read(item.object_key, keep=True)
+                assert data is not None
+                assert size == item.bytes == len(data)
+                assert digest == item.sha256 == hashlib.sha256(data).hexdigest()
+                if item.role == "sidecar":
+                    assert data == bytes(item.sidecar)
+                    document = json.loads(data)
+                    assert document["public_not_before"] == expected.isoformat()
+                    assert document["coverage"] == {
+                        "observed": 1440,
+                        "missing": 0,
+                        "fraction": 1.0,
+                        "gaps": [],
+                    }
+                else:
+                    assert data == expected_images[item.role]
             state = (
                 await rows(
-                    admin, "SELECT state,observed FROM weather.keogram WHERE segment_id=:id",
+                    admin,
+                    "SELECT state,observed,capture_upper_bound,public_not_before "
+                    "FROM weather.keogram WHERE segment_id=:id",
                     id=segment.id,
                 )
             )[0]
-            assert (state.state, state.observed) == ("published", 1440)
-            async with api.connect() as connection:
-                visible = list(
-                    await connection.execute(
-                        text(
-                            "SELECT id FROM public_api.assets WHERE id = ANY(CAST(:ids AS uuid[]))"
-                        ),
-                        {"ids": [item.id for item in published]},
-                    )
-                )
-                listed = list(
-                    await connection.execute(
-                        text(
-                            "SELECT state,image_asset_id,thumbnail_asset_id,observed,gaps "
-                            "FROM public_api.keograms WHERE id=:id"
-                        ),
-                        {"id": segment.id},
-                    )
-                )
-            # Past the segment's own guard the row lists, but as pending with no file or
-            # metadata until the newest bin's embargo lapses.
-            assert visible == []
-            assert [tuple(row) for row in listed] == [("pending", None, None, None, None)]
+            assert tuple(state) == ("published", 1440, newest_upper, expected)
         finally:
             for store in buckets.values():
                 await store.aclose()
             await admin.dispose()
             await worker_db.dispose()
-            await api.dispose()
 
     asyncio.run(check())
 
