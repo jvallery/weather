@@ -144,6 +144,7 @@ async def call(
     headers: Iterable[tuple[str, str]] = (),
     *,
     disconnect_after: int | None = None,
+    disconnect_on_complete: bool = False,
     stall_after: int | None = None,
     trickle: float = 0.0,
 ) -> Result:
@@ -171,6 +172,8 @@ async def call(
         result.body += message.get("body", b"")
         if not message.get("more_body", False):
             result.complete = True
+            if disconnect_on_complete:
+                gone.set()
         if disconnect_after is not None and len(result.body) >= disconnect_after:
             gone.set()
 
@@ -783,6 +786,121 @@ def test_latest_row_carries_the_capture_bound() -> None:
         assert "now() - interval '14 days'" in LATEST_SOURCES[kind][1]
     still = LATEST_SOURCES["still"][1]
     assert "now() - interval '2 days'" in still and "local_date >= current_date - 3" in still
+
+
+@pytest.mark.parametrize(
+    ("method", "headers", "identity", "status"),
+    [
+        ("GET", [], ASSET, 200),
+        ("GET", [("range", "bytes=2-8")], ASSET, 206),
+        ("HEAD", [], ASSET, 200),
+        ("GET", [], UUID(int=0), 404),
+        ("GET", [], BROKEN, 503),
+    ],
+)
+def test_completed_response_disconnect_does_not_cancel_cleanup(
+    method: str, headers: list[tuple[str, str]], identity: UUID, status: int,
+) -> None:
+    class SlowCloseBody(FakeBody):
+        cancelled = False
+        finished = False
+
+        @asynccontextmanager
+        async def open(
+            self, representation: Representation, first: int, last: int,
+        ) -> AsyncIterator[AsyncIterator[bytes]]:
+            async with super().open(representation, first, last) as chunks:
+                try:
+                    yield chunks
+                finally:
+                    try:
+                        # Uvicorn reports disconnect after the final body, while
+                        # the upstream response is still being closed.
+                        for _ in range(5):
+                            await asyncio.sleep(0)
+                        self.finished = True
+                    except asyncio.CancelledError:
+                        self.cancelled = True
+                        raise
+
+    body = SlowCloseBody()
+    origin, _, registry = origin_for(body)
+    result = asyncio.run(call(
+        origin, f"/media/{identity}", method, headers, disconnect_on_complete=True,
+    ))
+    assert result.status == status and result.complete
+    assert sample(registry, "weather_media_cancels_total", reason="disconnect") == 0
+    assert not body.cancelled
+    assert body.finished == (method == "GET" and status in {200, 206})
+    if status in {200, 206} and method == "GET":
+        assert result.body == (DATA[2:9] if status == 206 else DATA)
+    assert sample(registry, "weather_media_requests_total", status=str(status)) == 1
+    assert sample(registry, "weather_media_streams") == 0
+    assert origin._active == 0
+
+
+def test_disconnect_before_final_send_returns_is_still_early() -> None:
+    async def scenario() -> None:
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        body = FakeBody()
+        origin, _, registry = origin_for(body)
+
+        async def receive() -> dict[str, Any]:
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+
+        await asyncio.wait_for(origin(
+            {"path": f"/media/{ASSET}", "method": "GET", "headers": []}, receive, send,
+        ), 1)
+        assert cancelled.is_set() and len(body.closed) == 1
+        assert sample(registry, "weather_media_cancels_total", reason="disconnect") == 1
+        assert sample(registry, "weather_media_requests_total", status="200") == 1
+        assert sample(registry, "weather_media_streams") == 0
+
+    asyncio.run(scenario())
+
+
+def test_disconnect_during_catalog_cancels_lookup_once() -> None:
+    async def scenario() -> None:
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        class BlockedResolver(Resolver):
+            async def asset(self, identity: UUID) -> Representation | None:
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+                return MEDIA
+
+        origin, _, registry = origin_for(resolver=BlockedResolver())
+        messages: list[Any] = []
+
+        async def receive() -> dict[str, Any]:
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            messages.append(message)
+
+        path = f"/media/{ASSET}"
+        await asyncio.wait_for(origin(
+            {"path": path, "method": "GET", "headers": []}, receive, send,
+        ), 1)
+        assert cancelled.is_set() and not messages
+        assert sample(registry, "weather_media_cancels_total", reason="disconnect") == 1
+        assert sample(registry, "weather_media_requests_total", status="499") == 1
+        assert sample(registry, "weather_media_streams") == 0
+
+    asyncio.run(scenario())
 
 
 def test_breach_is_counted_before_the_first_body_send() -> None:

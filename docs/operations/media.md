@@ -295,6 +295,13 @@ but does not bridge a 30-second store restart.
 A disconnect cancels catalog/open/backoff work as well as streaming. Cancellation
 stops retries immediately; upstream close runs shielded to completion, even if the
 request's deadline expires while waiting for close.
+Only a disconnect before the final response body is successfully sent counts in
+`weather_media_cancels_total{reason="disconnect"}`. ASGI also reports disconnect
+after a completed response; that notification neither increments the counter nor
+cancels upstream cleanup. This applies to full and ranged GETs, HEAD and error
+responses. Compare the disconnect counter with `weather_media_ttfb_seconds_count`
+(responses that sent media bytes) over the same interval and route: normal completed
+traffic must not produce one disconnect per response.
 
 403, 404, unexpected statuses, invalid length/range/encoding and integrity failures
 are never retried. HEAD still uses only the catalog. Once headers have been sent,
