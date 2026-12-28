@@ -706,6 +706,40 @@ conditions. If it can read that chunk successfully, it may eventually delete it 
 conditions pass even though the renderer omitted its frames. Invalid input that cleanup
 cannot inventory is handled by the existing unindexed/orphan rules below.
 
+### Frames that fail verification
+
+`read_frame` checks each frame's length and SHA-256 against the sealed manifest when a film
+block or an hourly choice uses it. A mismatch, or a missing or unreadable member, is not a
+verdict at once, because neither decision is made again:
+
+1. The frame is read a second time immediately, after this node's cached pages of the chunk
+   are dropped, so that the bytes come from the share.
+2. If that fails too, the block or the hourly choice is deferred to a later loop through the
+   usual backoff (`error=FrameDeferred`, `detail=frame_verify` in a segment's retry event).
+   The same pass also reads the block's other frames, or the captures before the hourly
+   fallback, so that all the damaged ones known by then share one deferral.
+3. If the next pass fails its two reads as well, the verdict `changed` is final: the film goes
+   on without the frame, and the hourly choice takes the next capture or records the slot
+   missing.
+
+Films and stills count their passes separately. An I/O error always defers and uses up no
+pass. A frame defers each product at most once per process, so damage cannot block a segment
+or a slot for ever; a restart forgets the failed passes and allows one more deferral.
+Previews do not use this retry: they choose a new capture on their next tick.
+
+| Metric | Meaning and action |
+| --- | --- |
+| `weather_pipeline_frame_verify_failures_total{camera,product}` | Reads that failed the check, `product` `film` or `still`. An increase while the next metric stays flat is a transient fault that the retry repaired; one that keeps rising points at the node's memory, its network path or the share. |
+| `weather_pipeline_frames_lost_total{camera,product}` | Frames left out for good, counted when the block is durable or the hourly selection is recorded, once per decision. For a film it includes slots judged only by the segment's last block. |
+
+**After a final loss.** A durable block and a recorded selection are not made again, so the
+frame stays out. The rest of the film is unaffected: the slot counts as rejected `changed` in
+the render result and lowers slot coverage. The chunk is not quarantined, and cleanup deletes
+it under the usual conditions. Look for the cause, not the frame: compare the time with
+`weather_pipeline_block_readback_failures_total`, `weather_pipeline_invalid_chunks_total` and
+the other cameras. Losses on one camera only point at its chunks or its pipeline's node;
+losses on all three point at the share.
+
 ## Staging cleanup and pressure
 
 `app/weather/scheduler/cleanup.py` (#19) runs inside each `pipeline-<camera>` pod
@@ -734,7 +768,8 @@ Measured 2026-10-26 on the 300 GiB `weather-staging` share (NAS Volume 2), three
 **Restarts and pass scheduling (#146).**
 - **The chunk index reads headers and the manifest only** (`read_chunk(hash_frames=False)`).
   `read_frame` re-verifies each frame's SHA-256 when it uses it, so a corrupt body becomes a
-  per-slot `changed` reject instead of rejecting its whole chunk. Before, a restart re-hashed
+  per-slot `changed` reject, after [a bounded retry](#frames-that-fail-verification), instead
+  of rejecting its whole chunk. Before, a restart re-hashed
   every staged frame (about one hour-directory a minute over NFS, about 40 minutes for 41 h
   of backlog), and rendering and cleanup waited the whole time.
 - **A due cleanup pass runs as a background task,** one at a time. The render loop only

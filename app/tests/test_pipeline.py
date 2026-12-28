@@ -38,6 +38,7 @@ from weather.pipeline.intake import (
     Candidate,
     ChunkIndex,
     Expected,
+    FrameDeferred,
     IntakeError,
     instant,
     read_frame,
@@ -1222,11 +1223,11 @@ def test_unavailable_video_needs_no_assets_but_others_do() -> None:
 def test_an_io_error_aborts_the_block_for_retry_instead_of_a_changed_hole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from weather.pipeline import render as render_module
+    from weather.pipeline import intake as intake_module
 
     _corpus(tmp_path, 120)
     renderer = _renderer(tmp_path, _job(120, 60))
-    real = render_module.read_frame
+    real = intake_module.read_frame
     calls = {"n": 0}
 
     def flaky(candidate: Candidate) -> bytes:
@@ -1235,13 +1236,203 @@ def test_an_io_error_aborts_the_block_for_retry_instead_of_a_changed_hole(
             raise OSError(5, "Input/output error")
         return real(candidate)
 
-    monkeypatch.setattr(render_module, "read_frame", flaky)
+    monkeypatch.setattr(intake_module, "read_frame", flaky)
     with pytest.raises(OSError):
         renderer.advance(FAR_FUTURE)
     assert renderer.metas == [] and not list(renderer.blocks_dir.glob(".tmp-*"))
     renderer.advance(FAR_FUTURE)
     verdicts = {v for meta in renderer.metas for v in meta["slots"].values()}
     assert verdicts == {"ok"}
+
+
+class _FlakyReads:
+    """`read_frame` whose next reads of chosen slots (seconds after T0) fail as listed."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, plan: dict[int, list[Exception]]) -> None:
+        from weather.pipeline import intake as intake_module
+
+        self.plan = plan
+        self.reads: list[int] = []
+        self.dropped: list[Path] = []
+        real = intake_module.read_frame
+
+        def read(candidate: Candidate) -> bytes:
+            second = int(candidate.slot) - int(T0.timestamp())
+            self.reads.append(second)
+            if self.plan.get(second):
+                raise self.plan[second].pop(0)
+            return real(candidate)
+
+        monkeypatch.setattr(intake_module, "read_frame", read)
+        monkeypatch.setattr(intake_module, "drop_cached", self.dropped.append)
+
+
+def _mismatches(count: int) -> list[Exception]:
+    return [IntakeError("Frame member changed after sealing") for _ in range(count)]
+
+
+def _lost(product: str = "film") -> float:
+    return metrics.FRAMES_LOST.labels("skycam_east", product)._value.get()
+
+
+def _verdicts(renderer: SegmentRenderer) -> list[str]:
+    return [v for meta in renderer.metas for v in meta["slots"].values()]
+
+
+@pytest.fixture
+def plain_decode(
+    decode_once: None, raw_blocks: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import render as render_module
+
+    monkeypatch.setattr(
+        render_module,
+        "decode_jpeg",
+        lambda data, width, height: Image.open(io.BytesIO(data)).convert("RGB").tobytes(),
+    )
+
+
+@pytest.mark.usefixtures("plain_decode")
+def test_a_frame_that_fails_verification_once_is_read_again_and_rendered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _corpus(tmp_path, 24)
+    reads = _FlakyReads(monkeypatch, {5: _mismatches(1)})
+    failures = metrics.FRAME_VERIFY_FAILURES.labels("skycam_east", "film")
+    before, lost = failures._value.get(), _lost()
+    renderer = _renderer(tmp_path, _job(24, 12))
+    assert renderer.advance(FAR_FUTURE) == 1
+    # The second read follows at once, after this node's cached pages were dropped.
+    assert reads.reads[5:7] == [5, 5] and len(reads.dropped) == 1
+    assert _verdicts(renderer) == ["ok"] * 24
+    assert failures._value.get() == before + 1 and _lost() == lost
+
+
+@pytest.mark.usefixtures("plain_decode")
+def test_a_frame_that_fails_a_whole_pass_defers_the_block_and_is_then_rendered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _corpus(tmp_path, 24)
+    # An I/O error in between uses up nothing.
+    plan = {5: [*_mismatches(2), OSError(5, "Input/output error")]}
+    _FlakyReads(monkeypatch, plan)
+    renderer = _renderer(tmp_path, _job(24, 12))
+    lost = _lost()
+    for error in (FrameDeferred, OSError):
+        with pytest.raises(error):
+            renderer.advance(FAR_FUTURE)
+        assert renderer.metas == [] and not list(renderer.blocks_dir.iterdir())
+    assert renderer.advance(FAR_FUTURE) == 1
+    assert _verdicts(renderer) == ["ok"] * 24 and _lost() == lost
+
+
+@pytest.mark.usefixtures("plain_decode")
+def test_damaged_frames_share_one_deferral_and_are_counted_once_when_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import render as render_module
+
+    _corpus(tmp_path, 24)
+    damaged = (3, 4, 17)
+    reads = _FlakyReads(monkeypatch, {second: _mismatches(99) for second in damaged})
+    renderer = _renderer(tmp_path, _job(24, 12))
+    rejects = metrics.REJECTS.labels("skycam_east", "changed")
+    outputs = [metrics.FRAMES.labels("skycam_east", r) for r in ("rendered", "gap")]
+    lost, rejected = _lost(), rejects._value.get()
+    frames = sum(c._value.get() for c in outputs)
+    with pytest.raises(FrameDeferred):
+        renderer.advance(FAR_FUTURE)
+    # A final verdict in a block that then fails to commit is not counted either.
+    with monkeypatch.context() as patch:
+        patch.setattr(render_module, "validate_block", _raise_io_error)
+        with pytest.raises(OSError):
+            renderer.advance(FAR_FUTURE)
+    assert (_lost(), rejects._value.get()) == (lost, rejected)
+    assert sum(c._value.get() for c in outputs) == frames
+    assert renderer.advance(FAR_FUTURE) == 1 and renderer.complete
+    verdicts = _verdicts(renderer)
+    assert [s for s, verdict in enumerate(verdicts) if verdict == "changed"] == list(damaged)
+    assert (_lost(), rejects._value.get()) == (lost + 3, rejected + 3)
+    assert sum(c._value.get() for c in outputs) == frames + 12
+    assert all(reads.reads.count(second) == 6 for second in damaged)  # two in each pass
+
+
+def _raise_io_error(*_: object) -> None:
+    raise OSError(5, "Input/output error")
+
+
+@pytest.mark.usefixtures("plain_decode")
+@pytest.mark.parametrize("failed_reads", [1, 2, 99])
+def test_a_tail_frame_is_read_again_before_its_slot_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_reads: int
+) -> None:
+    # Slot 19, just before b = 20, was captured 0.2 s after b: only the tail judges it.
+    late = synthetic.Frame(
+        int(T0.timestamp() + 19) * NS,
+        synthetic.jpeg(synthetic.sky(W, H, 9)),
+        offset_ns=1_200_000_000,
+    )
+    synthetic.write_chunks(
+        tmp_path, "skycam_east", [*_frames_at(T0, range(19)), late], geometry=(W, H)
+    )
+    _FlakyReads(monkeypatch, {19: _mismatches(failed_reads)})
+    renderer = _renderer(tmp_path, _job(20, 10))
+    lost = _lost()
+    if failed_reads > 1:
+        with pytest.raises(FrameDeferred):
+            renderer.advance(FAR_FUTURE)
+        assert renderer.metas == [] and _lost() == lost
+    assert renderer.advance(FAR_FUTURE) == 1 and renderer.complete
+    final = failed_reads == 99
+    assert _verdicts(renderer) == ["ok"] * 19 + ["changed" if final else "ok"]
+    assert _lost() == lost + int(final)
+
+
+@pytest.mark.usefixtures("plain_decode")
+def test_an_io_error_on_a_tail_frame_defers_the_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    late = synthetic.Frame(
+        int(T0.timestamp() + 19) * NS,
+        synthetic.jpeg(synthetic.sky(W, H, 9)),
+        offset_ns=1_200_000_000,
+    )
+    synthetic.write_chunks(
+        tmp_path, "skycam_east", [*_frames_at(T0, range(19)), late], geometry=(W, H)
+    )
+    errors: list[Exception] = [OSError(5, "Input/output error") for _ in range(3)]
+    _FlakyReads(monkeypatch, {19: errors})
+    renderer = _renderer(tmp_path, _job(20, 10))
+    for _ in range(3):
+        with pytest.raises(OSError):
+            renderer.advance(FAR_FUTURE)
+        assert renderer.metas == []
+    assert renderer.advance(FAR_FUTURE) == 1
+    assert _verdicts(renderer) == ["ok"] * 20
+
+
+def test_a_failed_pass_is_remembered_per_product_until_the_hourly_backlog_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _corpus(tmp_path, 2)
+    _FlakyReads(monkeypatch, {1: _mismatches(99)})
+    index = ChunkIndex(tmp_path, _expected())
+    start = instant("2026-10-23T15:00:00Z")
+    index.refresh(start, start + 60)
+    frame = index.window(start, start + 60).frames[1]
+    with pytest.raises(FrameDeferred):
+        index.read_frame(frame, "film")
+    # The hourly choice is another decision: it gets passes of its own.
+    with pytest.raises(FrameDeferred):
+        index.read_frame(frame, "still")
+    # The chunk leaves memory while its segment or slot backs off; the failed pass stays known.
+    index.prune(start + 14 * 86400)
+    assert not index.chunks
+    for product in ("film", "still"):
+        with pytest.raises(IntakeError):
+            index.read_frame(frame, product)
+    index.prune(start + 16 * 86400)
+    assert not index.unverified
 
 
 @needs_ffmpeg

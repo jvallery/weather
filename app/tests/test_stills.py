@@ -20,8 +20,9 @@ from PIL import Image
 from weather.api import build_app
 from weather.api.registry import PublicError
 from weather.api.stills import StillQuery, assemble, parse_query, slots
+from weather.pipeline import metrics, synthetic
 from weather.pipeline.hourly import HourlyArchive
-from weather.pipeline.intake import Candidate, Expected
+from weather.pipeline.intake import Candidate, ChunkIndex, Expected, FrameDeferred, IntakeError
 from weather.stills.policy import POLICY, choose
 from weather.stills.sanitize import SIZES, derive, metadata
 from weather.timemodel import hour_slots
@@ -440,3 +441,91 @@ def test_hourly_decode_retries_timeouts_and_stderr_but_rejects_real_failures(
         ffmpeg.decode_capture(b"", 2, 1)
     # The renderer keeps its per-slot reject for the same cases.
     assert ffmpeg.decode_jpeg(b"", 2, 1) is None
+
+
+# Captures that fail verification (#38 choices are final) ----------------------------------------
+
+
+def _hourly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan: dict[int, list[Exception]]
+) -> tuple[HourlyArchive, list[int]]:
+    """Captures at -2, 0 and +4 s around the half hour; `plan` lists each one's failing reads."""
+    from weather.pipeline import hourly as hourly_module
+    from weather.pipeline import intake as intake_module
+
+    image = synthetic.jpeg(synthetic.sky(32, 16, 1))
+    frames = [synthetic.Frame((ANCHOR + s) * synthetic.NS, image) for s in (-2, 0, 4)]
+    synthetic.write_chunks(tmp_path, "skycam_east", frames, geometry=(32, 16), cadence_ms=2000)
+    expected = Expected("skycam_east", 2000, 0, 32, 16)
+    real = intake_module.read_frame
+    reads: list[int] = []
+
+    def read(candidate: Candidate) -> bytes:
+        offset = int(candidate.slot) - ANCHOR
+        reads.append(offset)
+        if plan.get(offset):
+            raise plan[offset].pop(0)
+        return real(candidate)
+
+    monkeypatch.setattr(intake_module, "read_frame", read)
+    monkeypatch.setattr(hourly_module, "decode_capture", lambda *_: b"rgb")
+    index = ChunkIndex(tmp_path, expected)
+    archive = HourlyArchive("skycam_east", None, None, index, expected)  # type: ignore[arg-type]
+    return archive, reads
+
+
+def _changed(count: int) -> list[Exception]:
+    return [IntakeError("Frame member changed after sealing") for _ in range(count)]
+
+
+HOUR_SLOT = datetime.fromtimestamp(SLOT, UTC)
+
+
+def test_the_best_capture_survives_one_failed_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive, reads = _hourly(tmp_path, monkeypatch, {0: _changed(1)})
+    choice = archive.select(HOUR_SLOT)
+    assert choice.winner is not None and int(choice.winner.slot) == ANCHOR
+    assert reads == [0, 0] and choice.rejections == {}
+
+
+def test_a_failed_pass_or_an_io_error_defers_the_hourly_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = {0: [*_changed(2), OSError(5, "Input/output error")]}
+    archive, _ = _hourly(tmp_path, monkeypatch, plan)
+    for error in (FrameDeferred, OSError):
+        with pytest.raises(error):
+            archive.select(HOUR_SLOT)
+    choice = archive.select(HOUR_SLOT)
+    assert choice.winner is not None and int(choice.winner.slot) == ANCHOR
+
+
+@pytest.mark.parametrize("damaged", [(0, -2), (0, -2, 4)], ids=["fallback", "missing"])
+def test_lasting_damage_ends_in_one_deferral_and_counts_once_when_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: tuple[int, ...]
+) -> None:
+    plan = {offset: _changed(99) for offset in damaged}
+    archive, reads = _hourly(tmp_path, monkeypatch, plan)
+    lost = metrics.FRAMES_LOST.labels("skycam_east", "still")
+    before = lost._value.get()
+    recorded = []
+
+    async def record(slot: object, choice: Any, now: datetime) -> None:
+        recorded.append(choice)
+        if len(recorded) == 1:
+            raise OSError("commit failed")
+        archive._count(choice)
+
+    monkeypatch.setattr(archive, "archive", record)
+    now = HOUR_SLOT + timedelta(hours=2)
+    for expected in (0, 0, 1):  # deferred, then final but not committed, then committed
+        assert len(recorded) == expected and lost._value.get() == before
+        asyncio.run(archive._attempt(HOUR_SLOT, now))
+    assert lost._value.get() == before + len(damaged)
+    assert HOUR_SLOT not in archive.backoff
+    choice = recorded[-1]
+    assert choice.rejections == {"changed": len(damaged)}
+    assert choice.state == ("missing" if len(damaged) == 3 else "on_target")
+    assert all(reads.count(offset) == 6 for offset in damaged)
