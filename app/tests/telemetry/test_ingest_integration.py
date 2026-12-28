@@ -365,7 +365,9 @@ def test_many_row_batch_makes_progress(tmp_path: Path, monkeypatch: pytest.Monke
     asyncio.run(check())
 
 
-def test_maximum_datagram_of_complete_outage_rows_is_preserved(tmp_path: Path) -> None:
+def test_maximum_datagram_of_complete_outage_rows_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def check() -> None:
         db = engine("weather_ingest")
         spool = Spool(tmp_path / "spool", 1 << 20)
@@ -384,6 +386,39 @@ def test_maximum_datagram_of_complete_outage_rows_is_preserved(tmp_path: Path) -
             assert len(rows) > 1
             receipt = append(spool, raw)
             drain = seeded(spool, db)
+            original_execute = AsyncConnection.execute
+            deadlines: list[asyncio.Timeout] = []
+            inserted = 0
+
+            def capture_timeout(delay: float | None) -> asyncio.Timeout:
+                deadlines.append(asyncio.timeout(delay))
+                return deadlines[-1]
+
+            async def interrupt_partial_projection(
+                connection: AsyncConnection, statement: Any, *args: Any, **kwargs: Any
+            ) -> Any:
+                nonlocal inserted
+                result = await original_execute(connection, statement, *args, **kwargs)
+                if "INSERT INTO weather.obs_st" in str(statement):
+                    inserted += 1
+                    if inserted == 2:
+                        deadlines[-1].reschedule(asyncio.get_running_loop().time())
+                        await asyncio.Event().wait()
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    drain_module,
+                    "asyncio",
+                    SimpleNamespace(timeout=capture_timeout, to_thread=asyncio.to_thread),
+                )
+                patch.setattr(AsyncConnection, "execute", interrupt_partial_projection)
+                assert await drain.once() == 0
+            assert inserted == 2 and deadlines[-1].expired()
+            assert await counts(db, "obs_st") == (0, 0)
+            assert [item.receipt for item in spool.batch()] == [receipt]
+            assert drain.counts["committed"] == drain.counts["projected"] == 0
+            assert drain.batch_size == 1
             assert await drain.once() == 1, drain.last_error_code
             assert await counts(db, "obs_st") == (1, len(rows))
             async with db.connect() as c:
@@ -407,6 +442,7 @@ def test_maximum_datagram_of_complete_outage_rows_is_preserved(tmp_path: Path) -
                 assert row.values["air_temperature"] == 20
                 assert row.quality == {"valid": True, "reason": "valid", "invalid": []}
             assert drain.counts["drain_quarantined"] == drain.counts["unprojected"] == 0
+            assert spool.stats()["depth"] == 0
         finally:
             spool.close()
             await db.dispose()

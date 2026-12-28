@@ -170,8 +170,10 @@ The drain sends up to 128 receipts per transaction and acknowledges (deletes) sp
 
 ### Transaction deadlines and large observation packets
 
-If the drain's 30-second deadline expires after reading a batch, the transaction
-rolls back and the next attempt takes at most half as many receipts (minimum one).
+If the drain's 30-second deadline expires after reading a batch, nothing is
+acknowledged and the next attempt takes at most half as many receipts (minimum one).
+Uncommitted work rolls back; if the commit outcome is uncertain, replay uses the
+same receipt IDs and deduplicates any work that did commit.
 Further deadline expirations reduce it again. Successful commits keep the reduced
 size until a batch read finds the spool empty; then the maximum returns to 128.
 This lets a backlog of multi-row packets make progress without repeatedly retrying
