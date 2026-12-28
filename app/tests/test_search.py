@@ -425,15 +425,22 @@ def test_strict_predicates_return_fewer_hits_never_loosened() -> None:
     assert run(make(reader, FakeEmbedder()).search(request(**JULY, predicates=[dry]))).hits == []
 
 
-def test_withdrawal_during_a_request_drops_on_rehydration() -> None:
+@pytest.mark.parametrize("semantic", [False, True], ids=["lexical", "hybrid"])
+def test_withdrawal_during_a_request_drops_on_rehydration(semantic: bool) -> None:
     reader = FakeReader()
     clear = next(d for d in reader.docs if NAMES[d["id"]] == "clear")
+    service = make(reader, FakeEmbedder() if semantic else None)
+    query = request(query="clear sunny sky" if semantic else "clear sky")
+    before = run(service.search(query))
+    assert before.mode == ("hybrid_exact" if semantic else "lexical")
+    assert "clear" in names(before)
 
     def withdraw() -> None:
         clear["visibility"] = "withdrawn"
 
     reader.before_hydrate = withdraw
-    result = run(make(reader, FakeEmbedder()).search(request(query="clear sunny sky")))
+    result = run(service.search(query))
+    assert result.mode == before.mode
     assert "clear" not in names(result)
     assert result.count == len(result.hits) and [h.rank for h in result.hits] == list(
         range(1, len(result.hits) + 1)
@@ -534,6 +541,64 @@ def test_a_second_text_search_behind_the_slot_is_labelled_embedding_busy(
     second = run(scenario())
     assert second.mode == "lexical" and second.degraded_reason == "embedding_busy"
     assert names(second)  # lexical results are still served
+
+
+def test_embedding_timeout_holds_local_slot_through_cleanup_and_preserves_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import weather.api.search as search_module
+
+    monkeypatch.setattr(search_module, "EMBED_SECONDS", 0.05)
+
+    async def scenario() -> None:
+        cleaning, release = asyncio.Event(), asyncio.Event()
+        reader = FakeReader()
+        calls = 0
+
+        async def handler(req: httpx2.Request) -> httpx2.Response:
+            nonlocal calls
+            calls += 1
+            assert reader.open == 0
+            if calls == 1:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    # Cancellation reached the local transport, but cleanup is not done.
+                    # This makes no claim about termination at the remote model server.
+                    cleaning.set()
+                    await release.wait()
+            return httpx2.Response(200, json=body([QUERIES["clear"][1]]))
+
+        embedder = client(handler)
+        service = make(reader, embedder)
+        filtered = request(query="puddles", cameras=["frontyard_1"], **JULY)
+        first = asyncio.create_task(service.search(filtered))
+        try:
+            await cleaning.wait()
+            # A held model slot must not prevent numeric SQL work.
+            numeric = await service.search(request(cameras=["backyard_1"], **JULY))
+            assert numeric.mode == "numeric" and names(numeric) == ["obstructed", "rain_back"]
+            second = await service.search(filtered)
+            assert second.mode == "lexical" and second.degraded_reason == "embedding_busy"
+            assert names(second) == ["rain_front"]
+            assert calls == 1 and not first.done()
+            release.set()
+            timed_out = await first
+            assert timed_out.mode == "lexical"
+            assert timed_out.degraded_reason == "embedding_unavailable"
+            assert names(timed_out) == ["rain_front"]
+            assert service.metrics.embedding_failures.labels("timeout")._value.get() == 1
+            # Both admission slots recover after local cleanup.
+            recovered = await service.search(request(query="clear sunny sky"))
+            assert recovered.mode == "hybrid_exact" and names(recovered)[0] == "clear"
+            assert calls == 2 and reader.open == 0
+        finally:
+            release.set()
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            await embedder.aclose()
+
+    run(asyncio.wait_for(scenario(), timeout=5))
 
 
 def body(vectors: list[list[float]], **extra: Any) -> dict[str, Any]:
@@ -935,7 +1000,9 @@ COVERED = {
     "SI-18": "test_sql_failure_or_deadline_is_unavailable_never_empty_success",
     "SI-19": "test_lexical_is_plain_english_and_never_operators_or_sql",
     "SI-20": "test_no_lexical_terms_is_semantic_only_or_empty_never_browse",
+    "SI-21": "test_withdrawal_during_a_request_drops_on_rehydration",
     "SI-22": "test_exhausted_sql_budget_is_unavailable_and_the_pool_recovers",
+    "SI-24": "test_embedding_timeout_holds_local_slot_through_cleanup_and_preserves_fallback",
 }
 
 
@@ -945,11 +1012,9 @@ def test_search_integrity_vectors_map_to_tests() -> None:
     assert obsolete == {"SI-15", "SI-16", "SI-23"}
     ids = [c["id"] for c in cases["cases"]]
     assert len(ids) == len(set(ids))
-    # These contract requirements have no qualifying test yet. Keep the gaps explicit;
-    # a new vector must acquire coverage rather than silently passing a subset check.
-    uncovered = {"SI-21", "SI-24"}
-    assert set(COVERED).isdisjoint(obsolete | uncovered)
-    assert set(COVERED) | uncovered == set(ids) - obsolete
+    # A new vector must acquire coverage rather than silently passing a subset check.
+    assert set(COVERED).isdisjoint(obsolete)
+    assert set(COVERED) == set(ids) - obsolete
     definitions = {
         node.name
         for name in ("test_search.py", "test_search_integration.py")
