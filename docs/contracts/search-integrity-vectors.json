@@ -135,9 +135,10 @@
     },
     {
       "id": "SI-21",
-      "name": "lexical-policy-revision",
-      "given": "Database image or dictionary changes lexical output",
-      "expected": "Retain old policy inventory; qualify and rebuild under new lexical revision before activation, with current-eligibility checks"
+      "name": "lexical-current-eligibility",
+      "given": "A public document matches a lexical query, then is withdrawn between ranking and hydration",
+      "expected": "Drop the withdrawn document before returning hits, including lexical-only fallback; never return its stale text",
+      "superseded": "The lexical-policy inventory and qualify/rebuild/activate lifecycle were superseded by the October 24 simplification P10 (commit c465721, docs/decisions/2026-10-24-simplification.md; issues #26 and #25). docs/architecture.md Search is authoritative: fixed PostgreSQL FTS with current eligibility, no shadow generations. This case retains the eligibility duty; SI-19 covers plain English semantics. It does not qualify dictionary or database-image changes."
     },
     {
       "id": "SI-22",
@@ -154,9 +155,10 @@
     },
     {
       "id": "SI-24",
-      "name": "replica-and-timeout-occupancy",
-      "given": "Replica rollout or caller timeout occurs with queued SQL and remote embedding still running",
-      "expected": "Do not multiply deployment limits or release uncertain backend occupancy; preserve separate SQL/model admission and bounded degraded fallback"
+      "name": "local-model-timeout-occupancy",
+      "given": "A query embedding times out while its local transport is still cleaning up, and another numeric or text search is admitted",
+      "expected": "Keep the local model slot until local cleanup finishes; take no query DB connection during embedding; allow admitted numeric work and bounded, filtered lexical fallback labelled embedding_busy or embedding_unavailable; recover local admission after cleanup",
+      "superseded": "The deployment-global replica budget and proof of remote termination were superseded by the October 24 simplification P10 (commit c465721, docs/decisions/2026-10-24-simplification.md; issues #26 and #25). docs/architecture.md Search specifies per-client edge admission plus in-process limits. This case tests local cleanup, not remote backend termination or cross-replica occupancy; SI-22 retains SQL timeout and pool-recovery duties."
     }
   ]
 }
