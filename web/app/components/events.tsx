@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 import { Link } from "./unit-link";
 import { CAMERA_LABELS, localDate, localTime, shortDateTime, shortTime } from "../lib/format";
+import { instant, iso } from "../lib/time-map";
 import type { Timelapse, WeatherEvent } from "../lib/weather-api";
 
 export const ORIGIN_LABELS = { measured: "Measured", visual: "AI · from video", synthesis: "AI · inferred", manual: "Manual note" } as const;
@@ -29,9 +30,12 @@ export function EventTime({ event }: { event: WeatherEvent }) {
 }
 /** The instant a bookmark seeks to: the start of the event's overlap with this recording, or null. */
 export function bookmarkInstant(event: WeatherEvent, video: Pick<Timelapse, "source_interval">): string | null {
-  const start = Math.max(Date.parse(event.source_interval.start), Date.parse(video.source_interval.start));
-  const end = Math.min(Date.parse(event.source_interval.end), Date.parse(video.source_interval.end));
-  return Number.isFinite(start) && Number.isFinite(end) && start < end ? new Date(start).toISOString() : null;
+  const eventStart = instant(event.source_interval.start), eventEnd = instant(event.source_interval.end);
+  const videoStart = instant(video.source_interval.start), videoEnd = instant(video.source_interval.end);
+  if (eventStart === null || eventEnd === null || videoStart === null || videoEnd === null) return null;
+  const start = eventStart > videoStart ? eventStart : videoStart;
+  const end = eventEnd < videoEnd ? eventEnd : videoEnd;
+  return start < end ? iso(start) : null;
 }
 function videoLinks(event: WeatherEvent) {
   return event.videos.map((video) => video.state === "available" && video.cycle_date && video.segment && video.seek
