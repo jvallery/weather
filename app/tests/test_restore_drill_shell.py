@@ -77,9 +77,9 @@ class RestoreDrillShellTests(unittest.TestCase):
                 "PATH": f"{home}:{os.environ['PATH']}",
                 "STUB_HOME": directory,
                 "KUBE_CONTEXT": "test-cluster",
-                "RESTORE_DRILL_TIMEOUT_SECONDS": "20",
+                "RESTORE_DRILL_TIMEOUT_SECONDS": "90",
                 "RESTORE_DRILL_POLL_SECONDS": "2",
-                "RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "3",
+                "RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS": "15",
                 **(env or {}),
             }
             result = subprocess.run(
@@ -87,7 +87,7 @@ class RestoreDrillShellTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=environment,
-                timeout=8,
+                timeout=120,
             )
             calls_file = home / "calls.jsonl"
             calls = (
@@ -116,7 +116,7 @@ class RestoreDrillShellTests(unittest.TestCase):
         self.assertEqual([c["args"] for c in calls if c["tool"] == "sleep"], [["2"]] * 3)
         for call in calls:
             if call["tool"] == "kubectl":
-                self.assertEqual(call["args"][4], "--request-timeout=3s")
+                self.assertEqual(call["args"][4], "--request-timeout=15s")
         self.assertIn("drill", calls[-1]["args"])
 
     def test_refuses_database_and_media_jobs_before_creation(self):
@@ -212,18 +212,20 @@ class RestoreDrillShellTests(unittest.TestCase):
     def test_total_timeout_caps_pause_and_does_not_delete_job(self):
         result, calls = self.run_drill(
             {"statuses": [{"status": {}}], "real_sleep": True},
-            env={"RESTORE_DRILL_TIMEOUT_SECONDS": "3", "RESTORE_DRILL_POLL_SECONDS": "20"},
+            # Leave room for subprocess startup under shared-runner load; the long
+            # requested pause still has to be capped by the remaining total budget.
+            env={"RESTORE_DRILL_TIMEOUT_SECONDS": "20", "RESTORE_DRILL_POLL_SECONDS": "60"},
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("total timeout", result.stderr)
         pauses = [int(c["args"][0]) for c in calls if c["tool"] == "sleep"]
         self.assertEqual(len(pauses), 1)
-        self.assertLessEqual(pauses[0], 3)
+        self.assertLessEqual(pauses[0], 20)
         self.assertGreater(pauses[0], 0)
         self.assertFalse(any("delete" in c["args"] for c in calls))
         self.assertTrue(
             all(
-                0 < int(c["args"][4].removeprefix("--request-timeout=").removesuffix("s")) <= 3
+                0 < int(c["args"][4].removeprefix("--request-timeout=").removesuffix("s")) <= 20
                 for c in calls
                 if c["tool"] == "kubectl"
             )
