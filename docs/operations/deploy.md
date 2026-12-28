@@ -104,6 +104,21 @@ a change whose steady pods, one run of each Job and CronJob and the largest roll
 quota. The namespace sets no CPU limit in its quota or defaults: a limit throttles the pipelines
 while the node has idle cores (#434). CPU requests set each pod's share under contention.
 
+Pipeline memory requests reserve the larger of the median working set and half the peak basis,
+rounded up to 64Mi. Use 5-minute maxima over 14 days, with at least 7 days of samples for the
+median; the peak basis includes any recorded OOM level. The pipelines may burst above their
+requests and are earlier eviction candidates under memory pressure. Check existing limits against
+1.15 times both peak anonymous memory (RSS) and the recorded OOM level, and investigate any
+recent OOM kill. Working-set proximity alone does not prove a limit is too low: reclaimable file
+cache counts in the working set. A request reduction must leave a limit of at least the peak
+basis times 1.15, rounded up to 64Mi.
+
+Release pipeline request increases one Deployment at a time, outside film finalization. Immediately
+before each step, verify that node allocatable memory minus all non-terminated pod requests covers
+the increase for its `Recreate` rollout. Never displace another service to make room. After each
+step, check the new pod is Ready without restarts, preview capture timestamps advance, collectors
+are undisturbed, and no service was preempted or evicted. Revert that step if the writer stays Pending.
+
 The three production database volumes request 60 GiB, the receiver spool 1 GiB,
 and the static NFS staging claim 300 GiB: 361 GiB of PVC requests. The database
 drill adds one 20 GiB claim, for 381 GiB against the 500 GiB quota, leaving 119 GiB.
