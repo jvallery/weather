@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -86,3 +87,90 @@ def test_beat_touches_heartbeat_file_and_sets_gauge(
 def test_beat_without_file_only_sets_gauge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "HEARTBEAT_FILE", "")
     runner.beat()
+
+
+@pytest.mark.parametrize("failure", ["tick", "outbox"])
+def test_periodic_failure_rolls_back_and_keeps_dispatching_and_running_jobs(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    now = datetime(2026, 1, 2, 12, tzinfo=UTC)
+    moments = [100.0, 129.0, 130.0, 159.0, 160.0, 190.0]
+    lap = 0
+    ticks: list[float] = []
+    dispatches: list[float] = []
+    transactions: list[str] = []
+    connection = object()
+
+    class Clock:
+        @staticmethod
+        def now(tz: object) -> datetime:
+            return now
+
+    class Engine:
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[object]:
+            transactions.append("begin")
+            try:
+                yield connection
+            except RuntimeError:
+                transactions.append("rollback")
+                raise
+            else:
+                transactions.append("commit")
+
+    async def tick(c: object, moment: datetime) -> None:
+        assert c is connection and moment == now
+        ticks.append(moments[lap])
+        if failure == "tick" and len(ticks) == 1:
+            raise RuntimeError("synthetic tick failure")
+
+    async def dispatch(c: object, routes: Registry) -> None:
+        assert c is connection
+        dispatches.append(moments[lap])
+        if failure == "outbox" and len(dispatches) == 1:
+            raise RuntimeError("synthetic outbox failure")
+
+    async def check() -> None:
+        nonlocal lap
+        stop = asyncio.Event()
+        routes = Registry()
+        routes.register("test.job", AsyncMock())
+        job = jobs.Job(uuid4(), "test.job", {}, now + timedelta(hours=1), 1)
+        engine = Engine()
+
+        async def run(e: object, r: Registry, claimed: jobs.Job) -> None:
+            nonlocal lap
+            assert e is engine and r is routes and claimed is job
+            lap += 1
+            if lap == len(moments):
+                stop.set()
+
+        claim = AsyncMock(return_value=job)
+        execute = AsyncMock(side_effect=run)
+        tick_failed, outbox_failed, alive = Mock(), Mock(), Mock()
+        monkeypatch.setattr(runner, "datetime", Clock)
+        monkeypatch.setattr(runner.time, "monotonic", lambda: moments[min(lap, len(moments) - 1)])
+        monkeypatch.setattr(runner, "beat", Mock())
+        monkeypatch.setattr(runner, "tick", tick)
+        monkeypatch.setattr(runner, "dispatch", dispatch)
+        monkeypatch.setattr(runner, "claim_job", claim)
+        monkeypatch.setattr(runner, "_run_job", execute)
+        monkeypatch.setattr(runner, "TICK_FAILED", tick_failed)
+        monkeypatch.setattr(runner, "OUTBOX_FAILED", outbox_failed)
+        monkeypatch.setattr(runner, "ALIVE", alive)
+        await runner.serve(engine, routes, stop)  # type: ignore[arg-type]
+        assert lap == len(moments)
+        assert claim.await_count == execute.await_count == len(moments)
+        assert all(
+            call.args == (engine, routes.kinds()) and call.kwargs == {"expire": True}
+            for call in claim.await_args_list
+        )
+        assert ticks == ([100.0, 130.0, 190.0] if failure == "tick" else [100.0, 160.0])
+        assert dispatches == (moments if failure == "tick" else [100.0, 130.0, 159.0, 160.0, 190.0])
+        assert tick_failed.inc.call_count == (1 if failure == "tick" else 0)
+        assert outbox_failed.inc.call_count == (1 if failure == "outbox" else 0)
+        assert transactions.count("rollback") == 1
+        assert transactions.count("commit") == len(ticks) + len(dispatches) - 1
+        assert alive.set.call_args_list == [((1,), {})] * len(moments)
+
+    asyncio.run(check())
