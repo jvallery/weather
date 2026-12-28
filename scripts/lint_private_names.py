@@ -73,8 +73,6 @@ ALLOWED = (
     # Copies of the reusable workflows name their source; so does the shared Renovate policy.
     (".github/workflows/", "private repository"),
     ("renovate.json", "private repository"),
-    # One comment, removed with the next change of the cluster manifest.
-    ("deploy/k8s/database/cluster.yaml", "private repository"),
 )
 # The one manifest line that has to give the network attachment its real name.
 ATTACHMENT = re.compile(r"^\s+k8s\.v1\.cni\.cncf\.io/networks: \S+$")
