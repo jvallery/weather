@@ -109,14 +109,14 @@ spec:
           # limit: at 4 cores that work was throttled in 99% of its periods while the node had idle
           # cores. The request is kept below the usual 14-day peak x 1.15 on purpose: that would
           # reserve 4.6 cores or more all day for two windows of about 40 minutes.
-          # weather#430: memory request is the larger of the 14-day median working set (1.97 GiB) and
-          # half the 14-day peak (7.55 GiB), rounded up to 64Mi: 3904Mi. The limit is that peak
-          # x 1.15, rounded up to 64Mi (8896Mi), so a finalize can use free memory above the request
-          # without an OOM kill; above its request the pod is an earlier eviction candidate under
-          # node memory pressure.
+          # Reserve the larger of the 14-day median working set and half the peak basis,
+          # rounded up to 64Mi. Recheck the floor as demand changes; see the capacity envelope
+          # in docs/operations/deploy.md. Keep the existing burst limit, checked against peak
+          # anonymous memory and any recorded OOM level with 15% headroom. Above its request
+          # the pod remains an earlier eviction candidate under node memory pressure.
           requests:
             cpu: 2500m
-            memory: 3904Mi
+            memory: 4416Mi
           limits:
             memory: 8896Mi
         securityContext:
