@@ -134,6 +134,11 @@ spec:
           periodSeconds: 20
           timeoutSeconds: 5
           failureThreshold: 6
+        # Keep serving while ingress withdraws the terminating endpoint.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 10
         volumeMounts:
         - name: tmp
           mountPath: /tmp
@@ -219,7 +224,8 @@ spec:
             path: access_key_id
           - key: AWS_SECRET_ACCESS_KEY
             path: secret_access_key
-      terminationGracePeriodSeconds: 30
+      # Includes the 10 s endpoint-withdrawal pause, then 110 s for media and cleanup.
+      terminationGracePeriodSeconds: 120
 ---
 apiVersion: v1
 kind: Service
