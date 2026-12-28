@@ -85,14 +85,17 @@ of the cited interval, or null), snippet, camera, media revision, poster and the
 
 ## Enabling
 
-Search wiring lives in the kustomize component `deploy/k8s/search`: the `weather-cortex` key
+Application search wiring lives in the kustomize component `deploy/k8s/search`: the `weather-cortex` key
 mounted read-only at `/var/run/weather-cortex` in `api` only, `WEATHER_CORTEX_BASE_URL`
-(`https://cortex.vallery.net/v1`), NetworkPolicy `api-cortex-egress`, and IngressRoute
-`weather-search` with Middlewares `weather-search-rate-limit` (30/min, burst 10) and
-`weather-search-in-flight` (2), both keyed on `Cf-Connecting-Ip`. The component is enabled
+and NetworkPolicy `api-cortex-egress`. The component is enabled
 under `components: - search` in `deploy/k8s/kustomization.yaml`. The migrate hook applies
 the search schema before the workloads roll. Without the key or URL the API still serves
 `numeric` and `lexical` search.
+
+The live search route and middleware are maintained outside this repository. They must
+retain per-client limits of 30/min, burst 10, and 2 in-flight requests, both keyed on
+`Cf-Connecting-Ip`. `web/e2e/ingress-contract.yaml` supplies the browser fixture's simulation
+of those limits; it does not configure or verify the live edge.
 
 ## Profile change
 
@@ -131,8 +134,10 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9000/metrics').read().decode())" \
   | grep -E '^weather_search_'
 kubectl --context vallery -n weather get networkpolicy api-cortex-egress
-kubectl --context vallery -n weather get ingressroute weather-search
 ```
+
+Verify the live search route and its per-client limits with the externally maintained edge
+configuration. Passing the fixture tests alone does not establish live routing or enforcement.
 
 ## Failure modes
 

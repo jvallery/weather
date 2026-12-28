@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-/** CI-only local equivalent of deploy/k8s's IngressRoutes (#21): the same routes, priorities and
- * Middlewares, from fixture-ingress.json (rendered from deploy/k8s by scripts/fixture_ingress.py;
+/** CI-only simulation of the public ingress contract: routes, priorities and
+ * Middlewares from fixture-ingress.json (rendered from ingress-contract.yaml by scripts/fixture_ingress.py;
  * a unit test keeps them equal). Security headers, per-visitor rate limits (token buckets keyed on
  * Cf-Connecting-Ip) and in-flight limits behave as Traefik's; a refused request is a 429.
  * Fixture deviations, by design: a request without Cf-Connecting-Ip is not limited (Cloudflare
- * always sets it in production; the browser suite sends none), and the cross-namespace editor
+ * always sets it in production; the browser suite sends none), and the external editor
  * auth Middlewares listed under `excluded` are not run. */
 import { readFileSync } from "node:fs";
 import { createServer, request } from "node:http";

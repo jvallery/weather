@@ -217,8 +217,10 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
 - **Routes.** `/media/{asset_id}` serves any row of `public_api.assets`;
   `/downloads/{video_id}/native` serves a listed video's native rendition as
   an attachment named `weather-<camera>-<cycle-date>-<segment>-native.mp4`.
-  `deploy/k8s/ingress.yaml` sends both prefixes to `api` with the per-visitor
-  rate limit and `weather-media-in-flight` (40 open requests per visitor: a page of images loads at once; 6 refused most of the Now page and the calendar, 2026-10-27).
+  The externally maintained live edge sends both prefixes to `api` with the per-visitor
+  rate limit and a media in-flight limit of 40 open requests per visitor (a page of images loads at once; 6 refused most of the Now page and the calendar, 2026-10-27).
+  The browser fixture simulates these limits from `web/e2e/ingress-contract.yaml`;
+  live routing and limit checks belong to the external edge configuration.
 - **Fair use.** A pod serves 48 streams, at most 32 of them to one visitor (`Cf-Connecting-Ip`; more is a 429, `weather_media_denials_total{reason="client_limit"}`). A client that takes less than 16 KiB/s over 60 s of waiting for it is cut off (`weather_media_cancels_total{reason="slow"}`), like one that stops reading for 60 s (`stalled`); a player continues with a new range. `overload` denials mean that several visitors filled the pod.
 - **Sidecars.** The api reads a sidecar whole (at most 1 MiB) before it answers. One on the
   [public schedule](time-model.md#public-schedule) is served as stored. An older one is rewritten
@@ -363,8 +365,9 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
   Both use the same catalog eligibility checks. Readers accept the original
   `<generation>-<variant>.jpg` and the generation directory `<generation>/<variant>.jpg`.
   Confirm both running readers support the directory form before enabling a producer that
-  records it. Retain a compatible reader while any such rows are eligible. IngressRoute `weather` sends
-  `/api/v1/cameras/<camera>/preview` and `/media/previews/` to it (priority 110). Bytes reuse
+  records it. Retain a compatible reader while any such rows are eligible. The externally maintained
+  live edge sends `/api/v1/cameras/<camera>/preview` and `/media/previews/` to the readers
+  (priority 110). Bytes reuse
   `origin.py`: every denial is the identical 404, responses are `no-store`, no 304.
   `api` has no NFS volume and never imports the preview routes, so a NAS outage cannot touch
   `/api/v1/weather/current`.

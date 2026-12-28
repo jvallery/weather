@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""#21: the e2e fixture ingress applies exactly deploy/k8s's routes and Middlewares."""
+"""The browser fixture preserves the application's public edge behavior contract."""
 
 import json
 import runpy
@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_the_fixture_ingress_table_equals_what_deploy_k8s_renders() -> None:
+def test_the_fixture_ingress_table_equals_the_public_contract() -> None:
     module = runpy.run_path(str(ROOT / "scripts/fixture_ingress.py"))
     rendered = module["render"]()
     assert json.loads((ROOT / "web/e2e/fixture-ingress.json").read_text()) == rendered
@@ -21,9 +21,9 @@ def test_the_fixture_ingress_table_equals_what_deploy_k8s_renders() -> None:
         for route in rendered["routes"]
         if not any("rate-limit" in name for name in route["middlewares"])
     ]
-    assets = "Host(`weather.vallery.net`) && (PathPrefix(`/assets/`) || PathPrefix(`/fonts/`))"
+    assets = "Host(`weather.example.test`) && (PathPrefix(`/assets/`) || PathPrefix(`/fonts/`))"
     assert unlimited == [assets]
     assert rendered["excluded"] == [
-        "network-infra/ak-forwardauth",
-        "network-infra/apps-strip-auth-headers",
+        "external/auth-header-strip",
+        "external/editor-forward-auth",
     ]

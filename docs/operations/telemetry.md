@@ -4,7 +4,7 @@ The slice-1 alert rules in jvallery/monitoring-stack link here. Each section nam
 
 ## Public probe
 
-`WeatherPublicProbeDown`: blackbox job `weather-probes`, `component="edge"`, failed to load `https://weather.vallery.net/` over TLS. Check the Argo Application and the web and api pods first, then the route: the IngressRoutes in `deploy/k8s/ingress.yaml`, traefik-apps and the Cloudflare tunnel (network-infra). [Deploy](deploy.md#rollback-and-recovery) covers rollback; [public launch](public-launch.md) covers the edge checks.
+`WeatherPublicProbeDown`: blackbox job `weather-probes`, `component="edge"`, failed to load `https://weather.vallery.net/` over TLS. Check the Argo Application and the web and api pods first, then have the externally maintained live edge routes, proxy and public tunnel checked. This repository's browser ingress fixture simulates the public routing contract; passing it does not establish live edge health. [Deploy](deploy.md#rollback-and-recovery) covers rollback; [public launch](public-launch.md) covers the edge checks.
 
 ## Current conditions
 

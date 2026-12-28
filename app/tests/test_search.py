@@ -968,13 +968,19 @@ def test_cortex_key_is_read_only_in_the_api_and_search_has_per_client_edge_limit
     assert policy["spec"]["policyTypes"] == ["Egress"]
     ports = {p["port"] for rule in policy["spec"]["egress"] for p in rule["ports"]}
     assert ports == {53, 8443}
-    ingress = list(yaml.safe_load_all((search / "ingress.yaml").read_text()))
-    middlewares = {m["metadata"]["name"]: m["spec"] for m in ingress if m["kind"] == "Middleware"}
+    ingress = list(yaml.safe_load_all((ROOT / "web/e2e/ingress-contract.yaml").read_text()))
+    middlewares = {
+        m["metadata"]["name"]: m["spec"]
+        for m in ingress
+        if m["kind"] == "Middleware" and m["metadata"]["name"].startswith("weather-search-")
+    }
     for spec in middlewares.values():
         (limit,) = spec.values()
         assert limit["sourceCriterion"] == {"requestHeaderName": "Cf-Connecting-Ip"}
     assert set(middlewares) == {"weather-search-rate-limit", "weather-search-in-flight"}
-    (route,) = next(m for m in ingress if m["kind"] == "IngressRoute")["spec"]["routes"]
+    (route,) = next(
+        m for m in ingress if m["kind"] == "IngressRoute" and m["metadata"]["name"] == "search"
+    )["spec"]["routes"]
     assert "Path(`/api/v1/search`)" in route["match"] and route["priority"] > 100
     assert [m["name"] for m in route["middlewares"]][:2] == sorted(middlewares, reverse=True)
 

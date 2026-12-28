@@ -995,7 +995,9 @@ def test_weather_preview_is_the_only_public_pod_on_staging_and_reads_previews_on
     assert sources == {"traefik-apps": [8000], "observability": [9000]}
     route = next(
         r
-        for r in _documents("deploy/k8s/ingress.yaml")[-1]["spec"]["routes"]
+        for doc in _documents("web/e2e/ingress-contract.yaml")
+        if doc["kind"] == "IngressRoute"
+        for r in doc["spec"]["routes"]
         if r["services"][0]["name"] == "weather-preview"
     )
     assert "/media/previews/" in route["match"] and "/preview$" in route["match"]

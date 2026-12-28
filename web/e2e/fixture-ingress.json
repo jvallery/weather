@@ -1,7 +1,7 @@
 {
  "excluded": [
-  "network-infra/ak-forwardauth",
-  "network-infra/apps-strip-auth-headers"
+  "external/auth-header-strip",
+  "external/editor-forward-auth"
  ],
  "middlewares": {
   "weather-in-flight": {
@@ -48,7 +48,7 @@
  },
  "routes": [
   {
-   "match": "Host(`weather.vallery.net`) && PathPrefix(`/api/v1/operator`)",
+   "match": "Host(`weather.example.test`) && PathPrefix(`/api/v1/operator`)",
    "middlewares": [
     "weather-security-headers",
     "weather-rate-limit"
@@ -57,7 +57,7 @@
    "upstream": "api"
   },
   {
-   "match": "Host(`weather.vallery.net`) && PathPrefix(`/editor`)",
+   "match": "Host(`weather.example.test`) && PathPrefix(`/editor`)",
    "middlewares": [
     "weather-security-headers",
     "weather-rate-limit"
@@ -66,7 +66,7 @@
    "upstream": "web"
   },
   {
-   "match": "Host(`weather.vallery.net`) && (PathRegexp(`^/api/v1/cameras/[a-z0-9_]+/preview$`) || PathPrefix(`/media/previews/`))",
+   "match": "Host(`weather.example.test`) && (PathRegexp(`^/api/v1/cameras/[a-z0-9_]+/preview$`) || PathPrefix(`/media/previews/`))",
    "middlewares": [
     "weather-rate-limit",
     "weather-media-in-flight",
@@ -76,7 +76,7 @@
    "upstream": "api"
   },
   {
-   "match": "Host(`weather.vallery.net`) && Path(`/api/v1/search`)",
+   "match": "Host(`weather.example.test`) && Path(`/api/v1/search`)",
    "middlewares": [
     "weather-search-rate-limit",
     "weather-search-in-flight",
@@ -86,7 +86,7 @@
    "upstream": "api"
   },
   {
-   "match": "Host(`weather.vallery.net`) && (PathPrefix(`/media/`) || PathPrefix(`/downloads/`))",
+   "match": "Host(`weather.example.test`) && (PathPrefix(`/media/`) || PathPrefix(`/downloads/`))",
    "middlewares": [
     "weather-rate-limit",
     "weather-media-in-flight",
@@ -96,7 +96,7 @@
    "upstream": "api"
   },
   {
-   "match": "Host(`weather.vallery.net`) && PathPrefix(`/api/`)",
+   "match": "Host(`weather.example.test`) && PathPrefix(`/api/`)",
    "middlewares": [
     "weather-rate-limit",
     "weather-in-flight",
@@ -106,7 +106,7 @@
    "upstream": "api"
   },
   {
-   "match": "Host(`weather.vallery.net`) && (PathPrefix(`/assets/`) || PathPrefix(`/fonts/`))",
+   "match": "Host(`weather.example.test`) && (PathPrefix(`/assets/`) || PathPrefix(`/fonts/`))",
    "middlewares": [
     "weather-security-headers"
    ],
@@ -114,7 +114,7 @@
    "upstream": "web"
   },
   {
-   "match": "Host(`weather.vallery.net`)",
+   "match": "Host(`weather.example.test`)",
    "middlewares": [
     "weather-rate-limit",
     "weather-in-flight",
