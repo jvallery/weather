@@ -25,17 +25,14 @@ spec:
   # Changing this rolls all 3 instances (replicas first, then one switchover). The app auto-syncs
   # main, so take a fresh on-demand Backup before merging a change to it.
   priorityClassName: estate-production
-  # Estate CNPG default for quorum-sync clusters (the operator is owned by
-  # jvallery/estate-platform): the primary
-  # isolation check is off. In CNPG 1.30 it kills a primary when one API GET
-  # misses a hard-coded 500 ms AND any member is unreachable, so a planned
-  # worker stop plus API latency failed over cortex-rag on 2026-11-05. With
-  # one required synchronous standby an isolated primary cannot commit, so RPO 0 holds
-  # without it. The check is read at probe time: changing it rolls nothing.
+  # Enable the primary isolation check alongside Lease renewal: if renewal fails
+  # beyond its deadline and a peer is unreachable, the primary stops itself.
+  # Synchronous replication alone does not fence an isolated primary that can
+  # still reach a standby. Changing this check does not restart instances.
   probes:
     liveness:
       isolationCheck:
-        enabled: false
+        enabled: true
         requestTimeout: 1000
         connectionTimeout: 1000
   bootstrap:
