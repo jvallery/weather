@@ -82,6 +82,47 @@ test("a stale pre-seek report never moves time back; the sought position, a nati
   element.currentTime = 40; fireEvent.timeUpdate(element); expect(onTime).toHaveBeenLastCalledWith(30);
   fireEvent.play(element); fireEvent.timeUpdate(element); expect(onTime).toHaveBeenLastCalledWith(40);
 });
+test.each(["before", "after"])("a seek requested %s a quality switch survives it when no metadata was known yet", (order) => {
+  const ready = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(0);
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const onTime = vi.fn(), video = published(), seek = { seconds: 13.6083, serial: 1, tolerance: 0.0093 };
+  const view = render(<VideoPlayer video={video} seek={order === "before" ? seek : null} onTime={onTime} quality="auto" />);
+  const element = view.container.querySelector("video")!;
+  Object.defineProperty(element, "duration", { configurable: true, value: 60 });
+  view.rerender(<VideoPlayer video={video} seek={order === "before" ? seek : null} onTime={onTime} quality="native" />);
+  view.rerender(<VideoPlayer video={video} seek={seek} onTime={onTime} quality="native" />);
+  // A report from the emptied player is not a position.
+  fireEvent.timeUpdate(element); expect(onTime).not.toHaveBeenCalled();
+  ready.mockReturnValue(1); fireEvent.loadedMetadata(element);
+  expect(element.currentTime).toBeCloseTo(13.6083, 6);
+  fireEvent.seeked(element); expect(onTime).toHaveBeenLastCalledWith(element.currentTime);
+  // The seek is spent: a later switch keeps where the player is by then.
+  element.currentTime = 20; fireEvent.seeking(element); fireEvent.seeked(element);
+  view.rerender(<VideoPlayer video={video} seek={seek} onTime={onTime} quality="mobile" />);
+  element.currentTime = 0; fireEvent.loadedMetadata(element);
+  expect(element.currentTime).toBe(20);
+});
+test("a quality switch during a seek goes to the sought position, and playback resumes there", () => {
+  vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const onTime = vi.fn(), video = published(), seek = { seconds: 13.6083, serial: 1, tolerance: 0.0093 };
+  const view = render(<VideoPlayer video={video} onTime={onTime} quality="auto" />);
+  const element = view.container.querySelector("video")!;
+  Object.defineProperty(element, "duration", { configurable: true, value: 60 });
+  Object.defineProperty(element, "paused", { configurable: true, value: false });
+  view.rerender(<VideoPlayer video={video} seek={seek} onTime={onTime} quality="auto" />);
+  element.currentTime = 0.5; // the player still reads its old position
+  Object.defineProperty(element, "seeking", { configurable: true, value: true });
+  view.rerender(<VideoPlayer video={video} seek={seek} onTime={onTime} quality="native" />);
+  Object.defineProperty(element, "seeking", { configurable: true, value: false });
+  element.currentTime = 0; fireEvent.timeUpdate(element); expect(onTime).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+  fireEvent.loadedMetadata(element);
+  expect(element.currentTime).toBeCloseTo(13.6083, 6); expect(play).toHaveBeenCalledOnce();
+  // A film that already plays fires no second play event: its first report may be past the sought frame.
+  element.currentTime = 13.7; fireEvent.seeked(element); expect(onTime).toHaveBeenLastCalledWith(13.7);
+});
 test("a partial-coverage recording plays with a visible coverage label", () => {
   const video = { ...published(), state: "partial" as const };
   const view = render(<VideoPlayer video={video} coverageLabel="Partial coverage · 62.5% of the source interval was captured; this recording has gaps." />);

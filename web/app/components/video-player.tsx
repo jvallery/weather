@@ -6,6 +6,8 @@ import { playable, type Timelapse } from "../lib/weather-api";
  * as the sought position: the controller passes half a frame's display window. */
 export type SeekRequest = { seconds: number; serial: number; tolerance?: number };
 type SeekTarget = { seconds: number; tolerance: number };
+/** Half a frame's display window at 60 frames per second, and a millisecond for a player that rounds. */
+const HALF_FRAME = 1 / 120 + 0.001;
 type FrameCallback = (now: number, metadata: { mediaTime: number }) => void;
 type FrameVideo = HTMLVideoElement & { requestVideoFrameCallback?: (callback: FrameCallback) => number; cancelVideoFrameCallback?: (handle: number) => void };
 const MOBILE = "(max-width: 767px)";
@@ -45,10 +47,12 @@ export function PlayerPanel({ video, quality, onQuality, coverageLabel = null, m
  */
 export function VideoPlayer({ video, seek = null, onTime, coverageLabel = null, quality: controlled }: { video: Timelapse; seek?: SeekRequest | null; onTime?: (seconds: number) => void; coverageLabel?: string | null; quality?: Quality }) {
   const player = useRef<FrameVideo>(null);
-  const resume = useRef<{ time: number; playing: boolean } | null>(null);
+  // Playback to take up again once the rendition a quality switch loads has its metadata.
+  const resume = useRef(false);
   const report = useRef(onTime);
   useEffect(() => { report.current = onTime; }, [onTime]);
-  // A seek before metadata is known applies once it is; a later seek moves the loaded player.
+  // Where the player goes once metadata is known: a seek requested before that, or the place a quality
+  // switch keeps, whichever came last. A seek with metadata known moves the player at once.
   // The seek is applied in the same commit as the request (a layout effect), so no player report can
   // run between the controller moving its cursor and the player starting the seek.
   const pendingSeek = useRef<SeekTarget | null>(null);
@@ -68,6 +72,8 @@ export function VideoPlayer({ video, seek = null, onTime, coverageLabel = null, 
     else pendingSeek.current = request;
   }, [seek]);
   const deliver = (seconds: number) => {
+    // Without metadata the player is at zero, which is no position while it has somewhere to go.
+    if (pendingSeek.current) return;
     const sought = target.current;
     if (sought) { if (Math.abs(seconds - sought.seconds) > sought.tolerance) return; target.current = null; }
     report.current?.(seconds);
@@ -78,15 +84,17 @@ export function VideoPlayer({ video, seek = null, onTime, coverageLabel = null, 
   // queries (server and client render the same markup, and it works without JavaScript). A later
   // viewport change never swaps media: a post-hydration swap downloaded both renditions on phones.
   // <source> children are not re-selected on their own, so only a quality change reloads; the
-  // playhead (or a still-pending earlier switch's) is kept across it.
+  // playhead (or the place it is still on its way to) is kept across it.
   const selected = useRef(quality);
   useEffect(() => {
     if (selected.current === quality) return;
     selected.current = quality;
     const element = player.current;
-    if (element && element.readyState >= 1) resume.current = { time: element.currentTime, playing: !element.paused };
-    else resume.current ||= { time: element?.currentTime || 0, playing: !!element && !element.paused };
-    element?.load();
+    if (!element) return;
+    // load() pauses the player, so a second switch before metadata must not forget that it was playing.
+    resume.current = !element.paused || (element.readyState < 1 && resume.current);
+    pendingSeek.current ??= (element.seeking ? target.current : null) ?? { seconds: element.currentTime, tolerance: HALF_FRAME };
+    element.load();
   }, [quality]);
   // While playing, report each presented frame's media time (timeupdate is only ~4 Hz).
   const frameLoop = useRef<number | null>(null);
@@ -114,16 +122,12 @@ export function VideoPlayer({ video, seek = null, onTime, coverageLabel = null, 
       onPause={() => { stopLoop(); time(); }} onSeeking={seeking} onSeeked={time} onTimeUpdate={time} onEnded={time}
       onLoadedMetadata={() => {
         const element = player.current;
-        if (element && pendingSeek.current !== null && !resume.current) {
-          apply(element, pendingSeek.current);
-          pendingSeek.current = null;
-        }
-        if (element && resume.current) {
-          target.current = null;
-          element.currentTime = Math.min(resume.current.time, Math.max(0, element.duration - 0.001));
-          if (resume.current.playing) void element.play().catch(() => setResumeMessage("Press Play to resume at the same point."));
-          resume.current = null;
-        }
+        if (!element) return;
+        if (pendingSeek.current) { apply(element, pendingSeek.current); pendingSeek.current = null; }
+        if (resume.current) void element.play().catch(() => setResumeMessage("Press Play to resume at the same point."));
+        resume.current = false;
+        // As with Play: a playing film's first report may already be past the sought frame.
+        if (!element.paused) target.current = null;
       }}>
       {sources.map((item) => <source key={item.role} src={source(item.role)} media={item.media} />)}
       Your browser cannot play this recording. Use the native download.

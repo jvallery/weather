@@ -59,7 +59,8 @@ asset whose URL is not a same-origin `/media/<uuid>` is dropped, an unknown stat
 partial-coverage products with the full media set receive a native player; a partial product shows
 a visible coverage label (slot coverage from the sidecar). Unavailable or withdrawn products keep
 their text and source interval but expose no player or poster. The player never autoplays; quality
-changes retain the playhead and pause other players. Native downloads and the JSON sidecar stay on
+changes retain the playhead, or the linked moment while the film is still loading, and pause other
+players. Native downloads and the JSON sidecar stay on
 the same origin. Today shows, per camera and segment, the newest catalog entry's state, poster link
 and keogram, or "pending" when nothing has been published. The day page reads
 `/api/v1/keograms?cycle_date=` (#37) and shows each published keogram's thumbnail with a bin

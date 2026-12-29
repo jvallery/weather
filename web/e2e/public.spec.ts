@@ -596,6 +596,35 @@ test("a copied ?t= link restores camera, segment and cursor in a fresh context",
   agree(await linked(fresh), "2026-10-31T12:30:00Z");
   await context.close();
 });
+for (const playing of [false, true]) test(`a ?t= link survives a quality switch before the film's metadata${playing ? ", and plays on from there" : ""}`, async ({ page, request }) => {
+  await request.post(`${API}/__control`, { data: { holdMedia: true } });
+  // The held film also holds the load event. 15:20Z is frame 816 of 3,600.
+  await page.goto(`${EAST_DAY}?t=2026-10-31T15:20:00Z`, { waitUntil: "commit" });
+  await expect(page.locator("#cursor-readout")).toHaveAttribute("data-frame", "816");
+  const video = page.locator("video"), quality = page.getByLabel("Playback quality");
+  for (const choice of ["native", "mobile"]) {
+    expect(await video.evaluate((element: HTMLVideoElement) => element.readyState)).toBe(0);
+    await quality.selectOption(choice);
+  }
+  if (playing) await video.evaluate((element: HTMLVideoElement) => { void element.play(); });
+  await request.post(`${API}/__control`, { data: {} });
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  if (playing) {
+    await expect.poll(async () => (await linked(page)).time).toBeGreaterThan(816.5 / 60 + 0.2);
+    // A start from zero needs 13 s to come this far, more than the poll allows.
+    await video.evaluate((element: HTMLVideoElement) => element.pause());
+    await expect.poll(async () => { const state = await linked(page); return Math.abs(state.time - (state.frame + 0.5) / 60) <= 1 / 60; }).toBe(true);
+  } else {
+    await expect.poll(async () => (await linked(page)).time).toBeCloseTo(816.5 / 60, 2);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.seeking)).toBe(false);
+    expect((await linked(page)).utc).toBe("2026-10-31T15:20:00Z");
+  }
+  // A switch with the film loaded keeps the place too.
+  const before = await linked(page);
+  await quality.selectOption("web");
+  await expect.poll(async () => Math.abs((await linked(page)).time - before.time)).toBeLessThanOrEqual(1 / 60);
+  await expect.poll(async () => (await linked(page)).frame).toBe(before.frame);
+});
 plotTest("keyboard-only seek, a text summary, axe on the linked page, one player and bounded points on mobile", async ({ page, request }) => {
   await page.setViewportSize({ width: 320, height: 900 });
   const points: number[] = [];

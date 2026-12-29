@@ -242,7 +242,12 @@ createServer(async (req, res) => {
   if (url.pathname.startsWith("/media/")) {
     const found = asset(url.pathname.slice("/media/".length));
     if (!found) return json(res, { code: "not_found" }, 404);
-    if (found.mime === "video/mp4") videoRequests.add(url.pathname);
+    if (found.mime === "video/mp4") {
+      videoRequests.add(url.pathname);
+      // Control `holdMedia`: the player gets no byte of any film, so no metadata, until the next /__control.
+      while (state.holdMedia && !res.destroyed) await delay(25);
+      if (res.destroyed) return;
+    }
     return found.sidecar ? json(res, found.sidecar) : file(req, res, found.path, found.mime);
   }
   if (url.pathname.startsWith("/downloads/")) {
