@@ -39,6 +39,14 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
+      # Writes kept data, so it stays off nodes marked for temporary heavy writes.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: storage.vallery.net/heavy-scratch
+                operator: DoesNotExist
       containers:
       - name: media-maintenance
         image: weather-app
