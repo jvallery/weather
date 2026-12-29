@@ -24,12 +24,12 @@ BUCKETS = ("weather-media", "weather-originals")
 
 
 async def _cleanup(camera: str, dry_run: bool) -> dict[str, int]:
-    from weather.pipeline.worker import PipelineConfig
+    from weather.pipeline.worker import DATABASE_ANSWER_SECONDS, PipelineConfig
 
     from .cleanup import Cleanup, CleanupSettings, SqlCatalog
 
     config = PipelineConfig.from_environment(camera)
-    engine = create_database_engine()
+    engine = create_database_engine(command_timeout=DATABASE_ANSWER_SECONDS)
     try:
         await wait_for_database(engine)
         cleanup = Cleanup(

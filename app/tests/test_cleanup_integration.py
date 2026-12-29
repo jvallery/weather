@@ -12,7 +12,7 @@ import json
 import os
 import secrets
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -35,6 +35,7 @@ from weather.scheduler.cleanup import (
     Cleanup,
     CleanupSettings,
     Deletion,
+    DurabilityUnconfirmed,
     Mode,
     SqlCatalog,
     remove,
@@ -1545,5 +1546,138 @@ def test_gc_lost_reservation_commit_acknowledgement_never_sends_delete(
             for store in buckets.values():
                 await store.aclose()
             await worker.dispose()
+
+    asyncio.run(check())
+
+
+@asynccontextmanager
+async def absent_standby() -> AsyncIterator[None]:
+    """Commits that ask for it wait for a standby that does not exist. The suite's own server
+    starts with synchronous_commit=off, so its other sessions do not wait."""
+    db = engine()
+    server = await db.connect()
+    await server.execution_options(isolation_level="AUTOCOMMIT")
+
+    async def policy(value: str) -> None:
+        await server.execute(text(f"ALTER SYSTEM SET synchronous_standby_names = '{value}'"))
+        await server.execute(text("SELECT pg_reload_conf()"))
+
+    async def waits() -> bool:
+        probe = synchronous(0.5)
+        try:
+            async with probe.begin() as connection:
+                await connection.execute(text("SET LOCAL synchronous_commit TO 'on'"))
+                await connection.execute(text("SELECT pg_logical_emit_message(true,'probe','x')"))
+        except TimeoutError:
+            return True
+        finally:
+            await probe.dispose()
+        return False
+
+    try:
+        await policy("ANY 1 (absent)")
+        async with asyncio.timeout(20):
+            while not await waits():
+                await asyncio.sleep(0.1)
+        yield
+    finally:
+        await policy("")
+        try:
+            async with asyncio.timeout(20):
+                while await waits():
+                    await asyncio.sleep(0.1)
+        finally:
+            await server.close()
+            await db.dispose()
+
+
+def synchronous(answer: float) -> AsyncEngine:
+    """The worker's role with a limit on each answer, as the pipelines have."""
+    return create_async_engine(
+        engine("weather_worker").url,
+        pool_size=5,
+        max_overflow=0,
+        connect_args={"command_timeout": answer},
+    )
+
+
+async def cancel_replication_wait() -> None:
+    """End one wait on the server, which then reports that COMMIT as a success."""
+    async with asyncio.timeout(20):
+        while not await _cancelled():
+            await asyncio.sleep(0.05)
+
+
+async def _cancelled() -> bool:
+    db = engine()
+    try:
+        return bool(
+            await rows(
+                db,
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity "
+                "WHERE wait_event='SyncRep' AND usename='weather_worker'",
+            )
+        )
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.parametrize("cause", ["timeout", "cancelled"])
+def test_no_file_goes_on_a_decision_that_no_standby_acknowledged(
+    tmp_path: Path, cause: str
+) -> None:
+    async def check() -> None:
+        db = synchronous(1 if cause == "timeout" else 30)
+        catalog = SqlCatalog(db)
+        start = int((NOW - timedelta(hours=9)).timestamp()) * NS
+        target = tmp_path / "tmp" / CAMERA / f"{start}_{start + 60 * NS}__deadpod-abc-3.tar"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x" * 100)
+        old = (NOW - timedelta(hours=8)).timestamp()
+        os.utime(target, (old, old))
+        removed: list[Path] = []
+
+        def remover(staging: Path, deletion: Deletion) -> bool:
+            removed.append(staging / deletion.name)
+            return remove(staging, deletion)
+
+        cleanup = Cleanup(
+            CAMERA, tmp_path, catalog, CleanupSettings(enabled=True), lag=LAG,
+            expected=(2000, 0, W, H), remover=remover,
+        )
+
+        async def interrupted() -> None:
+            if cause == "timeout":
+                with pytest.raises(TimeoutError):
+                    await cleanup.run()
+                return
+            attempt = asyncio.create_task(cleanup.run())
+            await cancel_replication_wait()
+            with pytest.raises(DurabilityUnconfirmed):
+                await attempt
+
+        try:
+            async with absent_standby():
+                await interrupted()
+                # Committed here and nowhere else: the next pass reads it as pending.
+                async with asyncio.timeout(20):
+                    while not (pending := await catalog.pending(CAMERA)):
+                        await asyncio.sleep(0.05)
+                [decision] = pending
+                for _ in range(2):
+                    await interrupted()
+                    assert await catalog.pending(CAMERA) == [decision]
+                assert target.exists() and not removed
+            report = await cleanup.run()
+            assert report["resumed"] == report["deleted_tmp"] == 1
+            assert removed == [target] and not target.exists()
+            [audit] = await rows(db, "SELECT id,unlinked_at FROM weather.staging_deletion")
+            assert audit.id == decision.id and audit.unlinked_at is not None
+            assert "resumed" not in await cleanup.run() and removed == [target]
+            # Neither a finished decision nor one that a failover dropped is confirmed.
+            assert await catalog.durable([audit.id, UUID(int=1)]) == set()
+        finally:
+            with suppress(TimeoutError):
+                await db.dispose()
 
     asyncio.run(check())

@@ -27,10 +27,12 @@ the rule evaluates a wired condition regardless. The default is `required`.
 
 Every deletion is two-phase and idempotent: a `staging_deletion` row (name, hash, size,
 reason) commits first, then the file is unlinked and `unlinked_at` set. A crash in between is
-retried by the next pass; a file that is already gone is a no-op; a chunk whose manifest hash
-or size no longer matches its row is never deleted. Files without a catalog row (unreadable or
-invalid chunks, unknown names) are never touched by that rule. With `WEATHER_CLEANUP_ENABLED`
-false (the default) a pass inventories, evaluates and exports metrics but deletes nothing.
+retried by the next pass, once a standby has acknowledged a commit that follows the decision: a
+row that is only visible may still vanish in a failover (`SqlCatalog.durable`). A file that is
+already gone is a no-op; a chunk whose manifest hash or size no longer matches its row is never
+deleted. Files without a catalog row (unreadable or invalid chunks, unknown names) are never
+touched by that rule. With `WEATHER_CLEANUP_ENABLED` false (the default) a pass inventories,
+evaluates and exports metrics but deletes nothing.
 
 Two stale sweeps run behind their own switch, `WEATHER_CLEANUP_STALE_ENABLED` (default false:
 they are evaluated, logged and exported, and nothing is deleted):
@@ -73,6 +75,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Protocol, cast
 from uuid import UUID
 
+from asyncpg import PostgresWarning  # type: ignore[import-untyped]
 from prometheus_client import Counter, Gauge
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -164,7 +167,7 @@ DELETIONS = Counter(
 FAILURES = Counter(
     "weather_staging_cleanup_failures_total",
     "Cleanup failures by stage (scan, identity, unlink, unsafe_target, stale_refused,"
-    " statvfs, pass)",
+    " statvfs, durability, pass)",
     ["camera", "stage"],
 )
 LAST_SUCCESS = Gauge(
@@ -724,12 +727,41 @@ class Catalog(Protocol):
         refresh_seconds: int,
     ) -> dict[UUID, Facts]: ...
     async def pending(self, camera: str) -> list[Deletion]: ...
+    async def durable(self, ids: Sequence[UUID]) -> set[UUID]: ...
     async def decide(self, deletion: Deletion) -> Deletion | None: ...
     async def unlinked(self, deletion: Deletion) -> None: ...
     async def renders(
         self, camera: str, keys: Sequence[tuple[date, str, int]]
     ) -> dict[tuple[date, str, int], RenderState]: ...
     async def oldest_unfinalized(self, camera: str, now: datetime) -> float: ...
+
+
+class DurabilityUnconfirmed(RuntimeError):
+    """A commit took effect locally, but no standby is known to have it."""
+
+
+@contextlib.asynccontextmanager
+async def _replicated(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    """A writing transaction that returns only once its commit is acknowledged under the cluster's
+    synchronous replication. PostgreSQL reports a commit whose replication wait was cancelled as
+    a success with a warning, so any warning means that the commit is not confirmed."""
+    warnings: list[object] = []
+
+    def notice(_connection: object, message: object) -> None:
+        if isinstance(message, PostgresWarning):
+            warnings.append(message)
+
+    async with engine.connect() as connection:
+        driver = cast(Any, (await connection.get_raw_connection()).driver_connection)
+        driver.add_log_listener(notice)
+        try:
+            async with connection.begin():
+                await connection.execute(text("SET LOCAL synchronous_commit TO 'on'"))
+                yield connection
+        finally:
+            driver.remove_log_listener(notice)
+        if warnings:
+            raise DurabilityUnconfirmed("Commit not confirmed by a standby")
 
 
 class SqlCatalog:
@@ -913,9 +945,25 @@ class SqlCatalog:
                 for r in rows
             ]
 
+    async def durable(self, ids: Sequence[UUID]) -> set[UUID]:
+        """The pending decisions that survive a failover. A decision whose commit timed out is
+        visible, yet perhaps on no standby. This writes the same rows again (no value changes):
+        a standby that acknowledges this commit also has every earlier one, the decisions
+        included. A SELECT would wait for nothing. Raises if the commit is not acknowledged."""
+        async with _replicated(self.engine) as connection:
+            rows = await connection.execute(
+                text("""
+                UPDATE weather.staging_deletion SET unlinked_at=NULL
+                WHERE id = ANY(CAST(:ids AS uuid[])) AND unlinked_at IS NULL RETURNING id
+            """),
+                {"ids": list(ids)},
+            )
+            found = set(rows.scalars())
+        return found
+
     async def decide(self, deletion: Deletion) -> Deletion | None:
         """Write the audit row (and resolve the chunk row) before anything is unlinked."""
-        async with self.engine.begin() as connection:
+        async with _replicated(self.engine) as connection:
             found = (
                 await connection.execute(
                     text("""
@@ -1640,6 +1688,38 @@ class Cleanup:
         report.add(f"deleted_{deletion.kind}")
         report.add("deleted_bytes", deletion.bytes)
 
+    async def _replayable(self, report: Report) -> list[Deletion]:
+        """The pending decisions, without those that a failover has dropped. Those a retry may
+        act on are first made durable, all in one commit; if that fails, so does the pass."""
+        pending = await self.catalog.pending(self.camera)
+        # The stale sweeps refuse the others in any case, so they need no write.
+        acting = {
+            d.id
+            for d in pending
+            if d.id is not None
+            and (
+                not d.stale
+                or (self.settings.stale_enabled and d.stale_sha256 and d.stale_parent_sha256)
+            )
+        }
+        if not acting:
+            return pending
+        try:
+            durable = await self.catalog.durable(list(acting))
+        except Exception as error:
+            FAILURES.labels(self.camera, "durability").inc()
+            LOG.warning(
+                "Pending staging deletions not confirmed durable, files kept (%s, %d, %s)",
+                self.camera,
+                len(acting),
+                type(error).__name__,
+            )
+            raise
+        if lost := acting - durable:
+            # Nothing acts on a dropped decision; the rules below may decide on its file afresh.
+            report.add("decision_absent", len(lost))
+        return [d for d in pending if d.id not in lost]
+
     async def _same(self, row: ChunkRow, report: Report) -> bool:
         """Re-identify a chunk before deciding: a changed file is never deleted."""
         try:
@@ -1667,7 +1747,7 @@ class Cleanup:
         # 1. Resume ordinary cleanup. Stale retries must qualify again in step 7.
         sweep = _Sweep(settings.stale_max_per_pass)
         if apply:
-            for deletion in await self.catalog.pending(camera):
+            for deletion in await self._replayable(report):
                 if deletion.stale:
                     sweep.pending[deletion.name] = deletion
                     continue
