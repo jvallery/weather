@@ -44,7 +44,7 @@ jobs:
       # reads the production PostgreSQL version from it. A new directory counts as code until it is listed here.
       manifests: >-
         deploy/acceptance/**/*.yaml deploy/maintenance/*.yaml deploy/k8s/application.yaml
-        deploy/k8s/guardrails.yaml deploy/k8s/namespace.yaml
+        deploy/k8s/estate-generator-retention.yaml deploy/k8s/guardrails.yaml deploy/k8s/namespace.yaml
         deploy/k8s/network-policy.yaml deploy/k8s/node-recovery-fence-owner-read.yaml
         deploy/k8s/serviceaccounts.yaml deploy/k8s/media-maintenance/*.yaml
         deploy/k8s/capture/*.yaml deploy/k8s/intel/*.yaml deploy/k8s/migrate/*.yaml deploy/k8s/pipeline/*.yaml
@@ -67,7 +67,7 @@ jobs:
     with:
       manifests: >-
         app/** deploy/acceptance/** deploy/maintenance/** deploy/k8s/*/** version-register.json
-        deploy/k8s/application.yaml deploy/k8s/guardrails.yaml
+        deploy/k8s/application.yaml deploy/k8s/estate-generator-retention.yaml deploy/k8s/guardrails.yaml
         deploy/k8s/namespace.yaml deploy/k8s/network-policy.yaml
         deploy/k8s/node-recovery-fence-owner-read.yaml deploy/k8s/serviceaccounts.yaml
       runner: weather-ci-aggregate
