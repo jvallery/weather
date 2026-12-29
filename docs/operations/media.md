@@ -1013,8 +1013,8 @@ Mezzanine bytes per released input byte are not yet measured; the throughput Job
 reason) commits first, then the unlink, then `unlinked_at`. Before acting, the name is
 re-validated against its class pattern and camera (also a CHECK in the table) and no path
 component may be a symlink. The pass counts each refused unsafe row (`unsafe_target`).
-The next pass retries interrupted deletions under their original rules. A missing file needs
-no unlink. The chunk check compares the manifest sha256 and size before the decision and
+The next pass retries interrupted deletions under their original rules, once they are known to
+be [replicated](#deletion-decisions-and-replication). A missing file needs no unlink. The chunk check compares the manifest sha256 and size before the decision and
 again before the unlink. It keeps the chunk if either differs. The chunk rule skips files
 without a catalog row (unreadable, invalid, another camera's, unknown names).
 `weather_staging_unindexed_files` counts them, and
@@ -1138,7 +1138,7 @@ instruction.
 | `weather_staging_abandoned_render_dirs{camera}`, `weather_staging_abandoned_render_bytes{camera}` | Abandoned render directories still present (in grace, due, or waiting for the switch) |
 | `weather_staging_orphan_files{camera}`, `weather_staging_orphan_bytes{camera}` | Orphan files past the orphan age still present |
 | `weather_staging_stale_cleanup_enabled{camera}` | 1 when the stale sweeps delete |
-| `weather_staging_cleanup_failures_total{camera,stage}` | `scan`, `identity`, `unlink`, `unsafe_target`, `stale_refused`, `statvfs`, `pass`. A `statvfs` failure also logs `staging_statvfs_failed` (camera, `error` type, `errno` name; `TimeoutError` with no errno is the 30 s wait), at most once per camera per 5 minutes: `{namespace="weather"} \|= "staging_statvfs_failed"` in Loki |
+| `weather_staging_cleanup_failures_total{camera,stage}` | `scan`, `identity`, `unlink`, `unsafe_target`, `stale_refused`, `statvfs`, `durability` ([pending decisions not replicated](#deletion-decisions-and-replication)), `pass`. A `statvfs` failure also logs `staging_statvfs_failed` (camera, `error` type, `errno` name; `TimeoutError` with no errno is the 30 s wait), at most once per camera per 5 minutes: `{namespace="weather"} \|= "staging_statvfs_failed"` in Loki |
 | `weather_staging_cleanup_last_success_timestamp_seconds{camera}`, `weather_staging_cleanup_enabled{camera}` | Pass freshness and mode |
 
 Metrics: `weather_pipeline_index_ready_seconds{camera}` (start until the first loop that had
@@ -1149,6 +1149,37 @@ whole first loop, finalize included), `weather_pipeline_first_loop_phase_seconds
 also logged as `phase_*` fields on the `index_ready` line), `weather_pipeline_first_refresh_seconds{camera,part}`
 (the refresh split into `listing`, the sealed-hour scandir, and `headers`, chunk parsing, #146) and `weather_staging_cleanup_pass_seconds{camera}` (the last
 complete pass; target under 600 s).
+
+### Deletion decisions and replication
+
+A commit waits until a standby has it. When that wait ends early (no standby answers within the
+60 s limit, or the wait is cancelled on the server), the decision is visible on the primary but
+perhaps nowhere else, and a failover could drop it. A file removed on such a decision would be
+missing without a record. Both commits involved therefore count only when a standby has
+acknowledged them, and PostgreSQL's warning that a wait was cancelled counts as a failure:
+
+- **A new decision** that is not acknowledged ends the pass before its file is touched.
+- **Pending decisions** are first written again, unchanged, in one commit for the whole pass. A
+  standby that acknowledges that commit also has every earlier one. Only then may a retry act, and
+  every check of the retry still applies. No pending decision, a dry run, or stale decisions while
+  their switch is off: no write.
+- **A decision that a failover dropped** is not acted on (`decision_absent` in the pass report). Its
+  file is judged again by the normal rules.
+
+This is as strong as the cluster's own setting (`dataDurability: required`, any one standby, see
+[database](database.md)). It changes no replication setting.
+
+*Signal.* `weather_staging_cleanup_failures_total{stage="durability"}` (and `pass`) rises once per
+pass, the log says `Pending staging deletions not confirmed durable, files kept`, and
+`weather_staging_cleanup_last_success_timestamp_seconds` stands still, so `WeatherStagingCleanupStale`
+fires after 30 minutes. A new decision that is not acknowledged counts under `pass` only.
+
+*Recovery.* Restore a streaming standby ([database](database.md)); the next pass then finishes the
+pending deletions by itself. Until then staging grows; collection stops at 90 %. Never
+clear a pending row, remove its file by hand or relax replication to get cleanup going.
+
+*Rollback.* Revert the image pin. There is no migration, and pending rows keep their meaning. The
+older image retries pending rows without this check, so first see that a standby is streaming.
 
 ## Object lifecycle
 

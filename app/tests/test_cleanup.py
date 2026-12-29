@@ -368,6 +368,10 @@ class FakeCatalog:
         self.unlinked_names: set[str] = set()
         self.render_states: dict[tuple[date, str, int], RenderState] = {}
         self.busy = False
+        # Decisions that are visible, though no standby is known to have them.
+        self.unreplicated: set[str] = set()
+        self.standby = True
+        self.barriers: list[set[uuid.UUID]] = []
 
     @contextlib.asynccontextmanager
     async def locked(self, camera: str) -> AsyncIterator[bool]:
@@ -421,6 +425,22 @@ class FakeCatalog:
     async def pending(self, camera: str) -> list[Deletion]:
         return [d for d in self.deletions.values() if d.name not in self.unlinked_names]
 
+    async def durable(self, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+        self.barriers.append(set(ids))
+        if not self.standby:
+            raise TimeoutError
+        self.unreplicated.clear()
+        return {d.id for d in await self.pending(CAMERA) if d.id is not None and d.id in ids}
+
+    def fail_over(self) -> None:
+        """The primary is lost, and with it every decision that no standby has."""
+        for name in self.unreplicated:
+            del self.deletions[name]
+            if name in self.rows:
+                self.rows[name].state = "present"
+        self.unreplicated.clear()
+        self.standby = True
+
     async def decide(self, deletion: Deletion) -> Deletion | None:
         if deletion.name in self.deletions:
             return None
@@ -430,6 +450,9 @@ class FakeCatalog:
             stored = self.rows[deletion.name]
             assert stored.state == "present"
             stored.state = "deleted"
+        if not self.standby:
+            self.unreplicated.add(deletion.name)
+            raise TimeoutError
         return decided
 
     async def unlinked(self, deletion: Deletion) -> None:
@@ -1873,3 +1896,168 @@ def test_staging_bytes_follow_unlink_outcome(tmp_path: Path, outcome: str) -> No
             assert {
                 k: cleanup_module.BYTES.labels(CAMERA, k)._value.get() for k in expected
             } == expected
+
+
+# A decision that is visible but perhaps on no standby --------------------------------------
+
+
+def uncertain(
+    staging: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> tuple[FakeCatalog, Path, dict[str, Any], list[str]]:
+    """One pass whose decision for `kind` timed out in COMMIT, and every later file action."""
+    actions: list[str] = []
+    for name in ("remove", "_claim", "_finish_claim"):
+        real = getattr(cleanup_module, name)
+
+        def act(*args: Any, real: Any = real, name: str = name) -> Any:
+            actions.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(cleanup_module, name, act)
+    now = at(60 * 24 * 5)
+    catalog = FakeCatalog(now)
+    options: dict[str, Any] = {}
+    if kind == "chunk":
+        catalog.segments = [SegmentSpan(at(-60), at(600), None, True)]
+        [target] = synthetic.write_chunks(
+            staging, CAMERA, frames(T0, range(0, 60, 2)), geometry=(W, H), cadence_ms=2000
+        )
+    elif kind == "stale_render":
+        options["stale_enabled"] = True
+        target = render_tree(
+            staging / "render" / CAMERA, "2026-10-23_daytime_r1-v1", now - timedelta(days=3)
+        )
+    else:
+        options["stale_enabled"] = True
+        target = staging / "tmp" / CAMERA / "stray"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"junk")
+        aged(target, now - timedelta(days=3))
+    catalog.standby = False
+    with pytest.raises(TimeoutError):
+        run(cleaner(staging, catalog, options).run())
+    assert len(catalog.unreplicated) == len(catalog.deletions) == 1
+    assert target.exists() and not actions and not catalog.barriers
+    return catalog, target, options, actions
+
+
+def cleaner(staging: Path, catalog: FakeCatalog, options: dict[str, Any]) -> Cleanup:
+    cleanup = make(staging, catalog, **options)
+    cleanup.remover = cleanup_module.remove  # the recorded one; the default was bound at import
+    return cleanup
+
+
+def failures(stage: str) -> float:
+    return cleanup_module.FAILURES.labels(CAMERA, stage)._value.get()
+
+
+KINDS = pytest.mark.parametrize("kind", ["chunk", "stale_file", "stale_render"])
+
+
+@KINDS
+def test_a_visible_decision_removes_nothing_until_a_standby_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    catalog, target, options, actions = uncertain(tmp_path, monkeypatch, kind)
+    [decision] = catalog.deletions.values()
+    success = cleanup_module.LAST_SUCCESS.labels(CAMERA)
+    success.set(1)
+    for attempt in (1, 2):
+        before = failures("durability")
+        cleanup = cleaner(tmp_path, catalog, options)
+        with pytest.raises(TimeoutError):
+            run(cleanup.run())
+        assert failures("durability") == before + 1
+        assert not cleanup.healthy and success._value.get() == 1
+        assert target.exists() and not actions and not catalog.unlinked_names
+        assert not list(target.parent.glob(".cleanup-*"))
+        assert catalog.barriers == [{decision.id}] * attempt
+    catalog.standby = True
+    report = run(cleaner(tmp_path, catalog, options).run())
+    assert report["resumed"] == 1 and "decision_absent" not in report
+    assert actions == (["remove"] if kind == "chunk" else ["_claim", "_finish_claim"])
+    assert not target.exists() and catalog.unlinked_names == {decision.name}
+    assert catalog.deletions == {decision.name: decision}
+    assert success._value.get() > 1
+    # Finished once: later passes neither act nor write.
+    assert "resumed" not in run(cleaner(tmp_path, catalog, options).run())
+    assert len(actions) <= 2 and len(catalog.barriers) == 3
+
+
+@KINDS
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_decision_lost_in_a_failover_is_decided_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, when: str
+) -> None:
+    catalog, target, options, actions = uncertain(tmp_path, monkeypatch, kind)
+    [lost] = catalog.deletions.values()
+    if when == "before":
+        catalog.fail_over()
+    else:  # between the read of the pending rows and the barrier
+        durable = catalog.durable
+
+        async def fail_over_first(ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+            catalog.fail_over()
+            return await durable(ids)
+
+        monkeypatch.setattr(catalog, "durable", fail_over_first)
+    report = run(cleaner(tmp_path, catalog, options).run())
+    assert report.get("decision_absent", 0) == (when == "during") and "resumed" not in report
+    [decision] = catalog.deletions.values()
+    assert decision.id != lost.id and replace(decision, id=lost.id) == lost
+    assert not target.exists() and catalog.unlinked_names == {lost.name}
+    assert len(actions) == (1 if kind == "chunk" else 2)
+
+
+@KINDS
+def test_a_changed_or_missing_target_stays_guarded_after_the_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    catalog, target, options, _ = uncertain(tmp_path, monkeypatch, kind)
+    catalog.standby = True
+    file = target / "blocks" / "00000.mkv" if kind == "stale_render" else target
+    assert file.is_file()
+    file.write_bytes(b"successor")
+    report = run(cleaner(tmp_path, catalog, options).run())
+    assert report["identity_mismatch" if kind == "chunk" else "stale_refused"] == 1
+    assert file.read_bytes() == b"successor" and not catalog.unlinked_names
+
+
+def test_dry_runs_and_switched_off_sweeps_write_no_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for kind in ("chunk", "stale_file"):
+        staging = tmp_path / kind
+        with monkeypatch.context() as patch:
+            catalog, target, options, actions = uncertain(staging, patch, kind)
+            run(cleaner(staging, catalog, options).run(dry_run=True))
+            run(cleaner(staging, catalog, options | {"enabled": False}).run())
+            if kind == "stale_file":
+                report = run(cleaner(staging, catalog, {}).run())
+                assert report["stale_refused"] == 1
+                # A decision without its proofs is refused in any case.
+                [row] = catalog.deletions.values()
+                catalog.deletions[row.name] = replace(
+                    row, stale_sha256=None, stale_parent_sha256=None
+                )
+                report = run(cleaner(staging, catalog, options).run())
+                assert report["stale_refused"] == 1
+            assert target.exists() and not actions and not catalog.barriers
+
+
+def test_one_barrier_covers_all_pending_decisions(tmp_path: Path) -> None:
+    paths = corpus(tmp_path)
+    catalog = FakeCatalog(at(24 * 60))
+    catalog.segments = [SegmentSpan(at(-60), at(600), None, False)]
+    run(make(tmp_path, catalog).run())
+    for stored in list(catalog.rows.values()):
+        run(catalog.decide(  # type: ignore[arg-type]
+            Deletion(kind="chunk", camera=CAMERA, name=stored.row.name, bytes=stored.row.bytes,
+                     reason="p3", chunk_id=stored.row.id, sha256=stored.row.manifest_sha256)
+        ))
+    paths[0].unlink()  # removed, but its `unlinked_at` was not recorded
+    assert not catalog.barriers
+    report = run(make(tmp_path, catalog).run())
+    assert report["resumed"] == report["deleted_chunk"] == len(paths)
+    assert catalog.barriers == [{d.id for d in catalog.deletions.values()}]
+    assert not sealed(tmp_path)
