@@ -485,9 +485,9 @@
   {
     "ecosystem": "npm",
     "name": "@react-router/dev",
-    "version": "8.5.0",
+    "version": "8.5.5",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fdev/8.5.0"
+    "source": "https://registry.npmjs.org/%40react-router%2Fdev/8.5.5"
   },
   {
     "ecosystem": "npm",
@@ -495,13 +495,6 @@
     "version": "8.5.5",
     "license": "MIT",
     "source": "https://registry.npmjs.org/%40react-router%2Fexpress/8.5.5"
-  },
-  {
-    "ecosystem": "npm",
-    "name": "@react-router/node",
-    "version": "8.5.0",
-    "license": "MIT",
-    "source": "https://registry.npmjs.org/%40react-router%2Fnode/8.5.0"
   },
   {
     "ecosystem": "npm",
@@ -530,13 +523,6 @@
     "version": "1.34.22",
     "license": "MIT",
     "source": "https://registry.npmjs.org/%40redocly%2Fopenapi-core/1.34.22"
-  },
-  {
-    "ecosystem": "npm",
-    "name": "@remix-run/node-fetch-server",
-    "version": "0.14.2",
-    "license": "MIT",
-    "source": "https://registry.npmjs.org/%40remix-run%2Fnode-fetch-server/0.14.2"
   },
   {
     "ecosystem": "npm",
@@ -2532,6 +2518,13 @@
     "version": "2.0.0",
     "license": "ISC",
     "source": "https://registry.npmjs.org/siginfo/2.0.0"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "signal-exit",
+    "version": "4.1.0",
+    "license": "ISC",
+    "source": "https://registry.npmjs.org/signal-exit/4.1.0"
   },
   {
     "ecosystem": "npm",
