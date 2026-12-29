@@ -1,10 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json. A changed lockfile changes the license inventory, so each update branch renews it.",
+  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json. A changed lockfile changes the license inventory and the Python export, so each update branch renews both. The uv constraint is the version that CI uses (scripts/bootstrap_ci.py).",
   "enabledManagers": [
-    "npm"
+    "npm",
+    "pep621"
   ],
+  "constraints": {
+    "uv": "0.13.5"
+  },
   "includePaths": [
+    "pyproject.toml",
     "web/package.json",
     "web/pnpm-lock.yaml"
   ],
@@ -12,7 +17,11 @@
     "commands": [
       "python3 scripts/license_inventory.py --update"
     ],
+    "installTools": {
+      "uv": {}
+    },
     "fileFilters": [
+      "requirements.lock",
       "supply-chain/licenses.json"
     ],
     "executionMode": "branch"
@@ -30,6 +39,13 @@
         "devDependencies",
         "engines",
         "packageManager"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Python packages get security updates only, for direct and lockfile-only packages; vulnerabilityAlerts enables them.",
+      "matchManagers": [
+        "pep621"
       ],
       "enabled": false
     }
