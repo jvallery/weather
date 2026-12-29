@@ -45,6 +45,19 @@
       "enabled": false
     },
     {
+      "description": "The react-router packages move together, the development package included: with different versions, pnpm cannot lock again (ERR_PNPM_PEER_DEP_ISSUES).",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "react-router",
+        "@react-router/**"
+      ],
+      "enabled": true,
+      "groupName": "react-router",
+      "groupSlug": "react-router"
+    },
+    {
       "description": "Python packages get security updates only, for direct and lockfile-only packages; vulnerabilityAlerts enables them.",
       "matchManagers": [
         "pep621"
