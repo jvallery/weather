@@ -47,7 +47,14 @@ spec:
       terminationGracePeriodSeconds: 60
       # weather#285: keep the three camera pipelines on different Proxmox hosts when there is room.
       # Soft, so a single-replica Recreate pod is never left Pending by the spread alone.
+      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
       affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: storage.vallery.net/heavy-scratch
+                operator: DoesNotExist
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - weight: 100
@@ -248,7 +255,14 @@ spec:
       terminationGracePeriodSeconds: 60
       # weather#285: keep the three camera pipelines on different Proxmox hosts when there is room.
       # Soft, so a single-replica Recreate pod is never left Pending by the spread alone.
+      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
       affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: storage.vallery.net/heavy-scratch
+                operator: DoesNotExist
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - weight: 100
@@ -449,7 +463,14 @@ spec:
       terminationGracePeriodSeconds: 60
       # weather#285: keep the three camera pipelines on different Proxmox hosts when there is room.
       # Soft, so a single-replica Recreate pod is never left Pending by the spread alone.
+      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
       affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: storage.vallery.net/heavy-scratch
+                operator: DoesNotExist
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - weight: 100
