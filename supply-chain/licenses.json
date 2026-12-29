@@ -667,16 +667,16 @@
   {
     "ecosystem": "npm",
     "name": "@tanstack/query-core",
-    "version": "5.108.9",
+    "version": "5.109.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.108.9"
+    "source": "https://registry.npmjs.org/%40tanstack%2Fquery-core/5.109.0"
   },
   {
     "ecosystem": "npm",
     "name": "@tanstack/react-query",
-    "version": "5.108.9",
+    "version": "5.109.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.108.9"
+    "source": "https://registry.npmjs.org/%40tanstack%2Freact-query/5.109.0"
   },
   {
     "ecosystem": "npm",
