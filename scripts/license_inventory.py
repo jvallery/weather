@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Check an inventory covering every version in all lockfiles, including optional platforms.
 
-Regenerate with --update after reviewing changed upstream license metadata.
+Regenerate with --update after reviewing changed upstream license metadata. --update first
+renews requirements.lock from uv.lock: the update bot may run only this one command.
 --manifest checks a standalone synthetic license policy fixture.
 """
 
 import argparse
 import json
 import re
+import subprocess
 import tomllib
 import urllib.parse
 import urllib.request
@@ -42,6 +44,13 @@ CLASSIFIERS = {
     "BSD License": "BSD-3-Clause",
     "Python Software Foundation License": "PSF-2.0",
 }
+
+
+def export_requirements() -> None:
+    # Keep the options equal to the comparison in scripts/ci.sh.
+    command = "uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet"
+    export = subprocess.run(command.split(), cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    (ROOT / "requirements.lock").write_bytes(export)
 
 
 def closure() -> set[tuple[str, str, str]]:
@@ -110,6 +119,7 @@ def main() -> None:
     target = ROOT / "supply-chain/licenses.json"
     expected = closure() if not args.manifest else None
     if args.update:
+        export_requirements()
         previous = json.loads(target.read_text()) if target.exists() else []
         cached = {
             (x["ecosystem"], x["name"], x["version"]): x

@@ -3068,9 +3068,9 @@
   {
     "ecosystem": "pypi",
     "name": "opentelemetry-api",
-    "version": "1.45.1",
+    "version": "1.45.2",
     "license": "Apache-2.0",
-    "source": "https://pypi.org/pypi/opentelemetry-api/1.45.1/json"
+    "source": "https://pypi.org/pypi/opentelemetry-api/1.45.2/json"
   },
   {
     "ecosystem": "pypi",
@@ -3131,9 +3131,9 @@
   {
     "ecosystem": "pypi",
     "name": "pytest",
-    "version": "9.0.2",
+    "version": "9.0.3",
     "license": "MIT",
-    "source": "https://pypi.org/pypi/pytest/9.0.2/json"
+    "source": "https://pypi.org/pypi/pytest/9.0.3/json"
   },
   {
     "ecosystem": "pypi",

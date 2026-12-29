@@ -58,7 +58,11 @@ retry alone does not identify the cause.
 The Python production requirements are generated from the lock with
 `uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > requirements.lock`.
 After changing locks, review upstream metadata and run
-`uv run python scripts/license_inventory.py --update`. The inventory includes every package version
+`uv run python scripts/license_inventory.py --update`, which writes that export and the license inventory.
+Lock with the uv version that CI uses (`scripts/bootstrap_ci.py`): another version can rewrite metadata of
+unrelated packages. The `constraints` in `renovate.json` repeat that version and the one in `.python-version`; move them together.
+The update bot proposes only security updates for Python packages, the ones that are only in `uv.lock`
+included, and its branch renews `uv.lock`, `requirements.lock` and the inventory. The inventory includes every package version
 in the uv and pnpm locks, including optional platform packages and package-manager dependencies.
 `--manifest path.json` checks a synthetic license fixture without changing the inventory.
 MPL-2.0 is allowed for build/check dependencies (pathspec and tooling); no MPL source is imported into
