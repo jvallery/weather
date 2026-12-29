@@ -126,6 +126,8 @@ export function VideoPlayer({ video, seek = null, onTime, coverageLabel = null, 
         if (pendingSeek.current) { apply(element, pendingSeek.current); pendingSeek.current = null; }
         if (resume.current) void element.play().catch(() => setResumeMessage("Press Play to resume at the same point."));
         resume.current = false;
+        // As with Play: a playing film's first report may already be past the sought frame.
+        if (!element.paused) target.current = null;
       }}>
       {sources.map((item) => <source key={item.role} src={source(item.role)} media={item.media} />)}
       Your browser cannot play this recording. Use the native download.

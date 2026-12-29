@@ -120,6 +120,8 @@ test("a quality switch during a seek goes to the sought position, and playback r
   expect(play).not.toHaveBeenCalled();
   fireEvent.loadedMetadata(element);
   expect(element.currentTime).toBeCloseTo(13.6083, 6); expect(play).toHaveBeenCalledOnce();
+  // A film that already plays fires no second play event: its first report may be past the sought frame.
+  element.currentTime = 13.7; fireEvent.seeked(element); expect(onTime).toHaveBeenLastCalledWith(13.7);
 });
 test("a partial-coverage recording plays with a visible coverage label", () => {
   const video = { ...published(), state: "partial" as const };
