@@ -60,7 +60,7 @@ The Python production requirements are generated from the lock with
 After changing locks, review upstream metadata and run
 `uv run python scripts/license_inventory.py --update`, which writes that export and the license inventory.
 Lock with the uv version that CI uses (`scripts/bootstrap_ci.py`): another version can rewrite metadata of
-unrelated packages. The same version is the `uv` constraint in `renovate.json`; move both together.
+unrelated packages. The `constraints` in `renovate.json` repeat that version and the one in `.python-version`; move them together.
 The update bot proposes only security updates for Python packages, the ones that are only in `uv.lock`
 included, and its branch renews `uv.lock`, `requirements.lock` and the inventory. The inventory includes every package version
 in the uv and pnpm locks, including optional platform packages and package-manager dependencies.
