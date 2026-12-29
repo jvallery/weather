@@ -28,6 +28,13 @@ DEAD_PEER_OPTIONS = {
     socket.TCP_KEEPCNT: (socket.IPPROTO_TCP, 3),
     socket.TCP_USER_TIMEOUT: (socket.IPPROTO_TCP, 60_000),
 }
+# The same limits on the server's side, so a session whose client is gone releases its locks.
+DEAD_CLIENT_SETTINGS = {
+    "tcp_keepalives_idle": "30",
+    "tcp_keepalives_interval": "10",
+    "tcp_keepalives_count": "3",
+    "tcp_user_timeout": "60000",
+}
 
 
 class DatabaseConfigurationError(ValueError):
@@ -70,6 +77,8 @@ def create_database_engine(
     """
     host = database_host()
     settings = {"timezone": "UTC", **(server_settings or {})}
+    if command_timeout is not None:
+        settings = {**DEAD_CLIENT_SETTINGS, **settings}
     # Only the cluster integration fixture may use its isolated test endpoint.
     test_url = os.environ.get("WEATHER_CI_DATABASE_URL")
     if test_url:
@@ -147,13 +156,12 @@ def _detect_dead_peer(connection: Any, _record: Any) -> None:
 
 
 def _drop_silent_connections(engine: AsyncEngine) -> None:
-    """Treat an answer that never came as a lost connection.
+    """After one answer that never came, replace every older connection before its next use.
 
-    SQLAlchemy sees asyncpg's TimeoutError as an ordinary error: it would send a ROLLBACK down the
-    same silent connection and keep the pool's other connections to the same lost server. Here one
-    timeout closes that connection and makes the pool replace every older one before its next use.
-    The caller still gets the TimeoutError; whether a timed-out COMMIT took effect is unknown to
-    it, as after any lost connection.
+    SQLAlchemy closes the connection that timed out but keeps the pool's others, which lead to the
+    same lost server, and a pre-ping that times out fails the checkout instead of reconnecting.
+    The caller still gets the TimeoutError of a statement; whether a timed-out COMMIT took effect
+    is unknown to it, as after any lost connection.
     """
     sync = engine.sync_engine
 
@@ -162,7 +170,7 @@ def _drop_silent_connections(engine: AsyncEngine) -> None:
     @event.listens_for(sync, "handle_error")
     def lost(context: Any) -> None:
         if context.connection is not None and isinstance(context.original_exception, TimeoutError):
-            context.is_disconnect = True
+            context.is_disconnect = context.invalidate_pool_on_disconnect = True
 
     ping = sync.dialect.do_ping
 

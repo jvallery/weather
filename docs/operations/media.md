@@ -538,7 +538,8 @@ waits for it (rendering, previews or staging cleanup, each on its own) stops whi
 The pipelines limit this themselves (`command_timeout` in `app/weather/db/connection.py`; other
 services keep their defaults):
 
-- TCP keepalive ends a wait on a server that is gone after about a minute.
+- TCP keepalive ends a wait on a server that is gone after about a minute. The server does the same for a
+  client that is gone, so its session does not keep the cleanup lock.
 - A single answer may take at most 60 s (`DATABASE_ANSWER_SECONDS`). The connection is then closed, and
   the pool replaces every older connection before its next use. The step fails, is counted and logged as
   `TimeoutError`, and is tried again by its normal loop. A commit whose answer was lost is treated as

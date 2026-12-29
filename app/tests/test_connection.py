@@ -251,6 +251,8 @@ def test_only_an_answer_limit_changes_how_connections_end(
         with pytest.raises(ConnectionRefusedError):
             engine.connect()
         assert parameters["command_timeout"] == seconds
+        settings = parameters["server_settings"]
+        assert ("tcp_keepalives_idle" in settings) is (seconds is not None)
 
     # A keepalive that finds nobody ends the wait although no answer limit has passed yet.
     with socket.socket() as opened:

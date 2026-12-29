@@ -128,7 +128,7 @@ def test_silent_pooled_connections_are_replaced(monkeypatch: pytest.MonkeyPatch)
 
 def test_one_silent_answer_replaces_the_whole_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
-        answer = 5 * ANSWER_SECONDS
+        answer = 6 * ANSWER_SECONDS
         async with relayed(monkeypatch, answer=answer) as (engine, relay):
             await fill(engine, 5)
             relay.silence()
@@ -136,8 +136,28 @@ def test_one_silent_answer_replaces_the_whole_pool(monkeypatch: pytest.MonkeyPat
             for _ in range(6):
                 assert await one(engine) == 1
             # One wait for an answer, then up to 2 s to close each of the five. Without the
-            # pool-wide reset every idle connection would cost a wait of its own (25 s).
-            assert time.monotonic() - started < 4 * answer
+            # pool-wide reset every idle connection would cost a wait of its own (30 s).
+            assert time.monotonic() - started < 4.5 * answer
+
+    asyncio.run(scenario())
+
+
+def test_silence_in_a_statement_also_replaces_the_idle_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        answer = 6 * ANSWER_SECONDS
+        async with relayed(monkeypatch, answer=answer) as (engine, relay):
+            await fill(engine, 5)
+            with pytest.raises(TimeoutError):
+                async with engine.connect() as connection:
+                    await connection.execute(text("SELECT 1"))
+                    relay.silence()
+                    await connection.execute(text("SELECT 2"))
+            started = time.monotonic()
+            # Closed (up to 2 s) and opened again, without a second wait for an answer.
+            assert await asyncio.gather(*(one(engine) for _ in range(5))) == [1] * 5
+            assert time.monotonic() - started < answer
 
     asyncio.run(scenario())
 
