@@ -6,6 +6,7 @@ resources:
 - guardrails.yaml
 - serviceaccounts.yaml
 - node-recovery-fence-owner-read.yaml
+- estate-generator-retention.yaml
 - network-policy.yaml
 - application.yaml
 - database

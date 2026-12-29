@@ -1,0 +1,25 @@
+# Lets the generator retention job delete ConfigMaps that a configMapGenerator change
+# left behind, because Argo CD does not prune here. It can delete ConfigMaps and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: estate-generator-retention
+  namespace: weather
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: estate-generator-retention
+  namespace: weather
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: estate-generator-retention
+subjects:
+- kind: ServiceAccount
+  name: estate-generator-retention
+  namespace: estate-audit
