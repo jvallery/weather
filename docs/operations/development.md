@@ -59,10 +59,13 @@ The Python production requirements are generated from the lock with
 `uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet > requirements.lock`.
 After changing locks, review upstream metadata and run
 `uv run python scripts/license_inventory.py --update`, which writes that export and the license inventory.
+When an input of the web image differs from `main`, it also sets `previous` in `Dockerfile.web` to the web image that
+`origin/main` deploys ([why](web.md)), so fetch first. Other changes leave that file alone: editing it starts a web build.
 Lock with the uv version that CI uses (`scripts/bootstrap_ci.py`): another version can rewrite metadata of
 unrelated packages. The `constraints` in `renovate.json` repeat that version and the one in `.python-version`; move them together.
 The update bot proposes only security updates for Python packages, the ones that are only in `uv.lock`
-included, and its branch renews `uv.lock`, `requirements.lock` and the inventory. The inventory includes every package version
+included, and its branch renews `uv.lock`, `requirements.lock` and the inventory; a web update also renews `previous`.
+The inventory includes every package version
 in the uv and pnpm locks, including optional platform packages and package-manager dependencies.
 `--manifest path.json` checks a synthetic license fixture without changing the inventory.
 MPL-2.0 is allowed for build/check dependencies (pathspec and tooling); no MPL source is imported into

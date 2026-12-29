@@ -1433,8 +1433,11 @@ Third-party privacy can override grace, **only on Jason's explicit instruction**
    segment's mezzanine is past it (`segment.mezzanine_through` ≥ the chunk's slot-window end),
    and record it in the task. The next pass marks the row `missing`.
 3. Ask storage-infra to purge the same object key from the B2 custody mirror, including its
-   hidden versions; Weather keys cannot. Database backups hold only the catalog row, never
-   the bytes.
+   hidden versions; Weather keys cannot. If a strict retention lock applies, ask for the object
+   to be hidden immediately: the hidden versions cannot be removed before their locks expire,
+   even by the account owner. Lifecycle cleanup normally removes them about 45 days after
+   hiding. Record hiding and confirmed removal separately. Database backups hold only the
+   catalog row, never the bytes.
 4. Record the instruction, the asset id and the command result in the task that asked for
    it.
 

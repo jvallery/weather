@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json. A changed lockfile changes the license inventory and the Python export, so each update branch renews both. The constraints are the versions of .python-version and scripts/bootstrap_ci.py.",
+  "description": "Estate version detector (estate-ci#261). Policy: jvallery/estate-ci renovate/global.json. A changed lockfile changes the license inventory and the Python export, so each update branch renews both. A changed web image input also needs the live web image as previous in Dockerfile.web. The constraints are the versions of .python-version and scripts/bootstrap_ci.py.",
   "enabledManagers": [
     "npm",
     "pep621"
@@ -23,6 +23,7 @@
       "uv": {}
     },
     "fileFilters": [
+      "Dockerfile.web",
       "requirements.lock",
       "supply-chain/licenses.json"
     ],

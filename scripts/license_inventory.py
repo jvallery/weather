@@ -2,13 +2,15 @@
 """Check an inventory covering every version in all lockfiles, including optional platforms.
 
 Regenerate with --update after reviewing changed upstream license metadata. --update first
-renews requirements.lock from uv.lock: the update bot may run only this one command.
+renews requirements.lock from uv.lock and, when a web image input changed, the previous image
+in Dockerfile.web: the update bot may run only this one command.
 --manifest checks a standalone synthetic license policy fixture.
 """
 
 import argparse
 import json
 import re
+import runpy
 import subprocess
 import tomllib
 import urllib.parse
@@ -51,6 +53,23 @@ def export_requirements() -> None:
     command = "uv export --frozen --no-dev --no-emit-project --no-header --no-annotate --quiet"
     export = subprocess.run(command.split(), cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
     (ROOT / "requirements.lock").write_bytes(export)
+
+
+def renew_previous() -> None:
+    """Set the image that ci/check-previous.py requires, before or after the change is committed.
+
+    Without a changed web image input it changes nothing: that would start a needless web build.
+    """
+    shared = runpy.run_path(str(ROOT / "ci/check-previous.py"))
+    base = shared["git"]("merge-base", "origin/main", "HEAD").strip()
+    if not shared["web_inputs_differ"](base):
+        return
+    dockerfile = ROOT / "Dockerfile.web"
+    line = f"FROM {shared['web_image']('origin/main')} AS previous"
+    text, count = shared["PREVIOUS"].subn(line, dockerfile.read_text())
+    if count != 1:
+        raise SystemExit(f"Dockerfile.web has {count} previous stages, expected 1")
+    dockerfile.write_text(text)
 
 
 def closure() -> set[tuple[str, str, str]]:
@@ -120,6 +139,7 @@ def main() -> None:
     expected = closure() if not args.manifest else None
     if args.update:
         export_requirements()
+        renew_previous()
         previous = json.loads(target.read_text()) if target.exists() else []
         cached = {
             (x["ecosystem"], x["name"], x["version"]): x

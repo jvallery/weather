@@ -185,7 +185,8 @@ The web Dockerfile pins the commissioned predecessor and retains its hashed asse
 one predecessor. Subsequent builds read that inventory, verify every predecessor byte and reject
 filename collisions with different content. The closure is limited to 512 files / 64 MiB total and
 8 MiB per file; older ancestors do not accumulate. When changing any web build input in
-`ci/images.tsv`, set `previous` in `Dockerfile.web` to the web digest deployed by the PR base.
+`ci/images.tsv`, set `previous` in `Dockerfile.web` to the web digest deployed by the PR base;
+`scripts/license_inventory.py --update` does it, for the update bot too.
 The manifests check compares it to the first parent of the tested merge. Update the branch if
 another web release lands first. A pin-only PR deploys the already built image and leaves
 `previous` alone. Editing it then would trigger another build. After a promotion this digest
