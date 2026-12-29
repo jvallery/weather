@@ -491,4 +491,5 @@ class SegmentRenderer:
         fsync_dir(self.blocks_dir)
         self.metas.append(meta)
         metrics.LAG.labels(self.job.camera).set(time.time() - float(owned[1]))
+        metrics.rendered_through(self.job.camera, float(owned[1]))
         return meta

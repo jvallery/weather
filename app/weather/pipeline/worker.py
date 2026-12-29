@@ -70,6 +70,9 @@ LOOP_SECONDS = 10
 # Rendering per segment per loop stops after this long; the next loop starts at once.
 RENDER_BUDGET_SECONDS = 30
 MAX_BACKOFF = 1800
+# The longest wait for one database answer, so a server that vanished silently ends one step and
+# not the loop. Encodes and share reads happen between statements and are not limited by this.
+DATABASE_ANSWER_SECONDS = 60
 WEATHER_PATIENCE = timedelta(hours=1)
 # Finalize's read of a segment's mezzanine (hashed as it is fed to the encoder, read once) is
 # the day's largest read from the staging share: every camera reaches its dusk boundary within
@@ -259,6 +262,9 @@ class Worker:
             )
             self._guard(row, created)
             self.renderers[row.id] = found = created
+            if created.rendered:
+                through = created.geometry.owned(0, created.rendered)[1]
+                metrics.rendered_through(self.config.camera, float(through))
             event(
                 LOG,
                 "segment_started",
@@ -649,7 +655,7 @@ async def main_async(config: PipelineConfig, *, outputs_only: bool = False) -> N
     if not outputs_only:
         recipe = replace(config.recipe, encoder=await asyncio.to_thread(ffmpeg.version))
         config = replace(config, recipe=recipe)
-    engine = create_database_engine()
+    engine = create_database_engine(command_timeout=DATABASE_ANSWER_SECONDS)
     store = ObjectStore.from_environment(MEDIA_BUCKET)
     # The pipeline holds the only originals key (#38); no other identity can read the bucket.
     originals = ObjectStore.from_environment(ORIGINALS_BUCKET)
