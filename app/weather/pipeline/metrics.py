@@ -43,6 +43,23 @@ LAG = Gauge(
     "Wall time minus the source time through which the mezzanine is durable",
     ["camera"],
 )
+THROUGH = Gauge(
+    "weather_pipeline_rendered_through_timestamp_seconds",
+    "Unix source time through which the camera's newest mezzanine is durable; absent until known",
+    ["camera"],
+)
+_through: dict[str, float] = {}
+
+
+def rendered_through(camera: str, seconds: float) -> None:
+    """Newest only: after a restart an older unfinished segment can render beside the current one.
+
+    Unlike the lag, which stands still with a stalled loop, time() minus this value keeps ageing.
+    """
+    _through[camera] = max(seconds, _through.get(camera, seconds))
+    THROUGH.labels(camera).set(_through[camera])
+
+
 COVERAGE = Gauge(
     "weather_pipeline_slot_coverage_ratio",
     "Slot coverage of the camera's most recently finalized segment",

@@ -528,6 +528,37 @@ image pin, then check a bounded scrape for every configured camera. Roll back by
 that pin commit; the previous age gauge remains available, but timestamp-based rules must
 account for the new metric becoming absent on rollback.
 
+### A stalled database connection
+
+A database server that disappears without closing its connections leaves them open on the pipeline's
+side. An answer that never comes then holds a pooled connection, and the part of the pipeline that
+waits for it (rendering, previews or staging cleanup, each on its own) stops while the others go on and
+`/metrics` still answers. One healthy signal therefore says nothing about the other two.
+
+The pipelines limit this themselves (`command_timeout` in `app/weather/db/connection.py`; other
+services keep their defaults):
+
+- TCP keepalive ends a wait on a server that is gone after about a minute. The server does the same for a
+  client that is gone, so its session does not keep the cleanup lock.
+- A single answer may take at most 60 s (`DATABASE_ANSWER_SECONDS`). The connection is then closed, and
+  the pool replaces every older connection before its next use. The step fails, is counted and logged as
+  `TimeoutError`, and is tried again by its normal loop. A commit whose answer was lost is treated as
+  after any lost connection.
+
+Encodes and share reads run between statements and are not limited, and the process is not restarted.
+After a failover each part should advance again within a few minutes. Check all three for every camera:
+
+```promql
+time() - weather_pipeline_rendered_through_timestamp_seconds
+time() - weather_preview_capture_timestamp_seconds
+time() - weather_staging_cleanup_last_success_timestamp_seconds
+```
+
+Healthy values are below about 20, 13 and 6 minutes. If one keeps growing while the database is healthy,
+compare the pipeline's open database sockets with the server's sessions, then restart only that camera's
+Deployment (`Recreate`, so there is never a second writer). Sealed input stays on staging until it is
+rendered; never delete it by hand.
+
 ## Reconcile
 
 ```sh

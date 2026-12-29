@@ -59,7 +59,7 @@ def test_helper_starts_only_preview_and_archive_with_a_matching_grant(
     hours = AsyncMock()
     for name in ("Cleanup", "Worker", "Housekeeping"):
         monkeypatch.setattr(worker, name, MagicMock(side_effect=AssertionError(name)))
-    monkeypatch.setattr(worker, "create_database_engine", lambda: db)
+    monkeypatch.setattr(worker, "create_database_engine", lambda **_: db)
     monkeypatch.setattr(worker, "wait_for_database", AsyncMock())
     monkeypatch.setattr(worker.ObjectStore, "from_environment", lambda _: store)
     monkeypatch.setattr(worker, "PreviewProducer", lambda *args, **kwargs: preview)

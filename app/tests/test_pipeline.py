@@ -22,6 +22,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+import prometheus_client
 import pytest
 from PIL import Image
 from weather.pipeline import ffmpeg, gapfill, metrics, synthetic
@@ -2126,3 +2127,15 @@ def test_finalize_with_a_changed_block_publishes_nothing(tmp_path: Path, skip: r
     for meta, digest in zip(renderer.metas, good, strict=True):
         meta["mkv_sha256"] = digest
     assert prepare(renderer, weather=None, expected_revision=0).result.frames == 120
+
+
+def test_rendered_through_timestamp_never_goes_back() -> None:
+    def value() -> float | None:
+        return prometheus_client.REGISTRY.get_sample_value(
+            "weather_pipeline_rendered_through_timestamp_seconds", {"camera": "through_test"}
+        )
+
+    assert value() is None  # absent until known, so a rule never sees an age since 1970
+    for seconds, shown in ((100.0, 100.0), (40.0, 100.0), (160.0, 160.0)):
+        metrics.rendered_through("through_test", seconds)
+        assert value() == shown

@@ -429,7 +429,8 @@ it on a workstation.
 | `weather_pipeline_output_frames_total{camera,result}` | Rendered vs gap (slate) frames |
 | `weather_pipeline_slot_rejects_total{camera,reason}` | Per-slot rejects; `decode` means FFmpeg refused a sealed JPEG; `settings` means the pipeline's cadence/phase differ from `capture.json` |
 | `weather_pipeline_late_frames_total{camera}` | Frames sealed after their block; check collector seal latency |
-| `weather_pipeline_render_lag_seconds{camera}` | Wall time minus the mezzanine's source time |
+| `weather_pipeline_render_lag_seconds{camera}` | Wall time minus the mezzanine's source time, set when a block is finished. It stands still when rendering stops |
+| `weather_pipeline_rendered_through_timestamp_seconds{camera}` | Unix source time through which the newest mezzanine is durable; absent until known. `time()` minus this value keeps ageing when rendering stops: see [a stalled database connection](media.md#a-stalled-database-connection) |
 | `weather_pipeline_slot_coverage_ratio{camera}` | Last finalized segment's slot coverage |
 | `weather_pipeline_segments_total{camera,state}` | Finalized segments by state |
 | `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |

@@ -3,6 +3,7 @@
 
 import asyncio
 import contextlib
+import socket
 import ssl
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
@@ -226,3 +228,38 @@ def test_migration_sets_lock_and_statement_timeouts_in_its_transaction() -> None
     assert begin < sql.index("SET LOCAL lock_timeout = '10s'") < sql.index("CREATE TABLE")
     assert begin < sql.index("SET LOCAL statement_timeout = '60s'") < sql.index("CREATE TABLE")
     assert sql.count("COMMIT;") == 1
+
+
+def test_only_an_answer_limit_changes_how_connections_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WEATHER_CI_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_HOST", raising=False)
+    monkeypatch.setattr(connection, "database_tls", lambda _: ssl.create_default_context())
+    (tmp_path / "username").write_text("weather_worker")
+    (tmp_path / "password").write_text("unused")
+    plain = connection.create_database_engine(directory=tmp_path).sync_engine
+    limited = connection.create_database_engine(directory=tmp_path, command_timeout=7).sync_engine
+    for engine, seconds in ((plain, None), (limited, 7)):
+        parameters: dict[str, Any] = {}
+
+        @event.listens_for(engine, "do_connect")
+        def seen(_d: Any, _r: Any, _a: Any, found: Any, into: Any = parameters) -> None:
+            into.update(found)
+            raise ConnectionRefusedError
+
+        with pytest.raises(ConnectionRefusedError):
+            engine.connect()
+        assert parameters["command_timeout"] == seconds
+        settings = parameters["server_settings"]
+        assert ("tcp_keepalives_idle" in settings) is (seconds is not None)
+
+    # A keepalive that finds nobody ends the wait although no answer limit has passed yet.
+    with socket.socket() as opened:
+        transport = SimpleNamespace(get_extra_info=lambda _: opened)
+        wrapped = SimpleNamespace(driver_connection=SimpleNamespace(_transport=transport))
+        assert event.contains(limited, "connect", connection._detect_dead_peer)
+        assert not event.contains(plain, "connect", connection._detect_dead_peer)
+        connection._detect_dead_peer(wrapped, None)
+        for option, (level, value) in connection.DEAD_PEER_OPTIONS.items():
+            assert opened.getsockopt(level, option) == value
