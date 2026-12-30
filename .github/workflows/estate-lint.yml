@@ -1,10 +1,13 @@
 # Reusable workflow "estate-ci lint", vendored from jvallery/estate-ci
-# .github/workflows/lint.yml at ba78e1c161208ec8202a2277d86c72330b3e22cc.
+# .github/workflows/lint.yml at d5f8f277ee432106468ba7e733b7d0af8bea1dfd.
 # estate-ci is private, and GitHub lets only private repositories of the same
 # owner call a private repository's reusable workflows, so this public repository
 # keeps its own copy and calls it as ./.github/workflows/estate-lint.yml.
 # All logic runs from $ESTATE_CI on the in-cluster runner; keep this file a thin
 # wrapper and change its inputs only together with the estate-ci original.
+# R7 (takes-back.py): a pull request that puts files back to an older state of main
+# fails, unless its text or a commit names each merge it takes back ("This reverts
+# commit <commit>", or "Takes back: #<n>, because <reason>").
 name: estate-ci lint
 
 on:
@@ -18,6 +21,10 @@ on:
         description: Scale set label. Default "<repo>-ci"
         type: string
         default: ""
+      takes-back:
+        description: Fail a pull request that takes merged work back without naming it
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -40,3 +47,16 @@ jobs:
           args=(.)
           [[ "$STRICT" != true ]] || args+=(--strict)
           python3 "$ESTATE_CI/lint-workflows.py" "${args[@]}"
+      - name: merged work stays (R7)
+        if: ${{ !cancelled() && inputs.takes-back && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          TAKES_BACK_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          script="${ESTATE_CI:-/opt/estate-ci}/takes-back.py"
+          if [[ ! -f "$script" ]]; then
+            echo "::warning::$script is missing on this runner: nobody looked for merged work that goes back"
+            exit 0
+          fi
+          python3 "$script"
