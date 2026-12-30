@@ -60,8 +60,8 @@ The live routes and middleware are maintained outside this repository. The publi
 
 `POST /api/v1/operator/events` writes a manual event through #41's `write_manual`, with the
 same revision, audit and outbox rows (action `manual_event`). Its interval must have ended at
-least 600 s ago (the public embargo). The page sends a `request_id` that it keeps until it has an
-answer: a request sent again after a lost answer finds the stored event and writes nothing. Event tags are private only. A trigger lets only
+least 600 s ago (the public embargo). The page sends a `request_id` that it keeps until the
+event is stored or the form is cleared: a request sent again after a lost answer finds the stored event and writes nothing. Event tags are private only. A trigger lets only
 `weather_editor` append an `operator` event revision, so the worker can never forge one.
 
 ### Human descriptions and evidence

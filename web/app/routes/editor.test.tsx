@@ -213,8 +213,8 @@ const fillEvent = () => {
 };
 const createEvent = () => act(async () => { fireEvent.click(screen.getByText("Create manual event")); });
 
-test("a manual event keeps its request ID until the server has answered", async () => {
-  const answers = [() => { throw new TypeError("lost"); }, () => json(503, { code: "unavailable", message: "later" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 }), () => json(422, { code: "invalid_change", message: "Refused by the server" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 })];
+test("a manual event keeps its request ID until it is stored or the form is cleared", async () => {
+  const answers = [() => { throw new TypeError("lost"); }, () => json(503, { code: "unavailable", message: "later" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 }), () => json(422, { code: "invalid_change", message: "Refused by the server" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 }), () => json(503, { code: "unavailable", message: "later" }), () => json(503, { code: "unavailable", message: "later" })];
   const sent: string[] = [];
   const fetcher = server((_url, init) => { if (init?.method !== "POST") return undefined; sent.push(JSON.parse(String(init.body)).request_id); return answers[sent.length - 1](); });
   await act(async () => { render(<Editor fetcher={fetcher} />); });
@@ -225,8 +225,15 @@ test("a manual event keeps its request ID until the server has answered", async 
   fireEvent.change(screen.getAllByLabelText(/^Start/)[0], { target: { value: "" } });
   fillEvent(); await createEvent();
   expect(screen.getByText("Refused by the server")).toBeTruthy();
+  // An earlier try may be stored although its answer was lost, so a refusal keeps the ID.
   await createEvent();
+  expect(sent).toHaveLength(5);
+  expect(new Set(sent).size).toBe(2);
+  fillEvent(); await createEvent();
   expect(new Set(sent).size).toBe(3);
+  fireEvent.click(screen.getByText("Clear the form"));
+  fillEvent(); await createEvent();
+  expect(new Set(sent).size).toBe(4);
 });
 
 test("a created manual event leaves another subject's unsaved draft open", async () => {

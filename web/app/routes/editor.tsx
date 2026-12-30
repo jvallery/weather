@@ -109,15 +109,15 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     try { settle(await api.patch(subject.subject_id, body), "Saved."); } finally { setSaving(false); }
   }
 
-  /** Whether the event was refused or stored; false when the answer was lost or the server failed. */
-  async function create(event: ManualEvent): Promise<"stored" | "refused" | "unknown"> {
+  /** Whether the event is known to be stored; a refusal or a lost answer is not. */
+  async function create(event: ManualEvent): Promise<boolean> {
     setSaving(true);
     try {
       const result = await api.manualEvent(event);
       if (result.ok && unsaved.current) setMessage({ kind: "notice", text: "Manual event created. Your unsaved draft is still open; save it, then open the event by its ID above." });
       else settle(result, "Manual event created.");
       if (result.ok) setWanted(result.data.subject_id);
-      return result.ok ? "stored" : result.status === 422 ? "refused" : "unknown";
+      return result.ok;
     } finally { setSaving(false); }
   }
 
@@ -240,12 +240,13 @@ function EvidenceCompare({ subject }: { subject: Subject }) {
 }
 
 const BLANK_EVENT = { reason: "", label: "", basis: "visual" as ManualEvent["basis"], start: "", end: "", camera: "" };
-function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (event: ManualEvent) => Promise<"stored" | "refused" | "unknown"> }) {
+function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (event: ManualEvent) => Promise<boolean> }) {
   const [value, setValue] = useState(BLANK_EVENT);
-  // One ID per event, kept while its answer is unknown: sent again, the server returns the stored
-  // event instead of a second one. After a refusal the operator has read why, so the next try is new.
+  // One ID per event, kept until the server says it is stored, also through a refusal: an earlier try
+  // whose answer was lost may be stored. Only clearing the form starts another event.
   const requestId = useRef<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
+  const clear = () => { requestId.current = null; setValue(BLANK_EVENT); setErrors([]); };
   const set = (changes: Partial<typeof value>) => setValue({ ...value, ...changes });
   return <section aria-labelledby="manual" className="card"><h2 id="manual">New manual event</h2>
     <form className="editor-form" onSubmit={(e) => {
@@ -254,9 +255,8 @@ function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (eve
       setErrors(found);
       if (found.length || saving) return;
       requestId.current ??= crypto.randomUUID();
-      void onCreate({ request_id: requestId.current, reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null }).then((outcome) => {
-        if (outcome !== "unknown") requestId.current = null;
-        if (outcome === "stored") setValue(BLANK_EVENT);
+      void onCreate({ request_id: requestId.current, reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null }).then((stored) => {
+        if (stored) clear();
       });
     }}>
       <label>Label<input name="manual-label" value={value.label} maxLength={240} onChange={(e) => set({ label: e.target.value })} /></label>
@@ -266,7 +266,7 @@ function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (eve
       <label>Camera<select name="camera" value={value.camera} onChange={(e) => set({ camera: e.target.value })}><option value="">Station-wide</option><option value="skycam_east">East sky camera</option><option value="skycam_west">West sky camera</option><option value="frontyard_1">Front yard camera</option></select></label>
       <label>Reason (required, audited)<textarea name="manual-reason" rows={2} value={value.reason} onChange={(e) => set({ reason: e.target.value })} /></label>
       {errors.length > 0 && <ul className="fault" role="alert">{errors.map((error) => <li key={error}>{error}</li>)}</ul>}
-      <div className="actions"><button type="submit" disabled={saving}>Create manual event</button></div>
+      <div className="actions"><button type="submit" disabled={saving}>Create manual event</button><button type="button" disabled={saving} onClick={clear}>Clear the form</button></div>
     </form>
   </section>;
 }

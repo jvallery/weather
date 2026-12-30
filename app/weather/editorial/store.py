@@ -503,7 +503,8 @@ async def create_event(
         written = await _one(connection, CREATED_SQL, id=error.event_id)
         if written is None or written["input"] != body.model_dump(mode="json"):
             raise Invalid(
-                "This event was already stored with other content; open it to correct it"
+                f"This event was already stored as {error.event_id} with other content; open it to"
+                " correct it, or clear the form to write another one"
             ) from None
         return await read(connection, error.event_id)
     await _bump(connection, event_id, "event", 0)
