@@ -6,6 +6,29 @@ import { ports } from "./ports.mjs";
 const ORIGIN = `http://localhost:${ports().ingress}`, API = `http://localhost:${ports().api}`, METRICS = `http://localhost:${ports().metrics}/metrics`;
 const paths = ["/", "/about/", "/archive/?month=2026-10", "/archive/2026/10/", "/day/2026-10-31/", "/timelapses/skycam_east/2026-10-31/daytime/", "/timelapses/skycam_west/2026-10-31/overnight/", "/weather/history/", "/weather/almanac/", "/events/", "/stills/?camera=skycam_east&date=2026-11-01", "/stills/?camera=skycam_east&date=2026-11-01&hour=1", "/search/"];
 test.beforeEach(async ({ request, page }) => {
+  if (/event bookmarks seek|keogram bins:|link survives|same UTC interval/.test(test.info().title)) {
+    page.on("console", (message) => { if (message.text().startsWith("cursor:")) console.log(message.text()); });
+    await page.addInitScript(() => {
+      const sample = (event: string) => {
+        const video = document.querySelector("video"), cursor = document.querySelector<HTMLElement>("#cursor-readout");
+        console.log("cursor:", Math.round(performance.now()), event, location.search, video?.readyState, video?.currentTime, cursor?.dataset.frame || "empty");
+      };
+      for (const name of ["DOMContentLoaded", "load", "loadedmetadata", "seeked", "click"]) document.addEventListener(name, (e) => {
+        if (name !== "load" || e.target === document) sample(name);
+      }, true);
+      new MutationObserver((records) => {
+        if (records.some((r) => r.target === document.getElementById("cursor-readout"))) sample("mapped");
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-frame"] });
+      const fetchOriginal = window.fetch;
+      window.fetch = async (...args) => {
+        const media = String(args[0]).includes("/media/");
+        if (media) sample("sidecar request");
+        const response = await fetchOriginal(...args);
+        if (media) sample("sidecar " + response.status);
+        return response;
+      };
+    });
+  }
   await page.addInitScript(() => { const violations: string[] = []; (window as Window & { cspViolations?: string[] }).cspViolations = violations; document.addEventListener("securitypolicyviolation", (event) => violations.push(event.effectiveDirective)); }); await request.post(`${API}/__control`, { data: {} }); });
 for (const width of [320, 768, 1440]) for (const path of paths) {
   test(`${path} · ${width}px · WCAG 2.2 AA`, async ({ page, browserName }) => {
