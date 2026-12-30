@@ -505,9 +505,9 @@ function agree(state: Linked, start: string, step = 12.5) {
 async function mappedCursor(page: Page) {
   await page.waitForFunction(() => {
     const frame = document.getElementById("cursor-readout")?.dataset.frame;
-    return Boolean(frame || document.querySelector(".scrubber .fault"));
+    return Boolean(frame || document.querySelector(".scrubber > p.fault"));
   });
-  await expect(page.locator(".scrubber .fault")).toHaveCount(0);
+  await expect(page.locator(".scrubber > p.fault")).toHaveCount(0);
 }
 async function ready(page: Page) {
   await mappedCursor(page);
