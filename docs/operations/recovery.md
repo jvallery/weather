@@ -205,7 +205,7 @@ Operational readers have separate bindings:
 
 - `deploy/acceptance/restore/role-logins.yaml`: set `PGHOST` to the replacement
   primary and project its CA at `/auth/ca.crt`. Keep `PGSSLMODE=verify-full`.
-- `deploy/k8s/restore-drill/cronjob.yaml`: the production comparison reader uses
+- `weather-pg-restore-drill` (`deploy/k8s/restore-drill/cronjob.yaml`): the production comparison reader uses
   `DATABASE_HOST`, defaulting to `weather-pg-ro`. Set it to the replacement's
   `-ro` Service and project the replacement CA into `database`. The copy target
   remains separate. The default path remains compatible with an older application

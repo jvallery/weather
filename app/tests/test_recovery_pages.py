@@ -29,20 +29,28 @@ def section(page: str, heading: str) -> str:
     return text[start : end.start() if end else None]
 
 
-def database_clients() -> set[str]:
-    return {
-        item["metadata"]["name"]
-        for _, item in objects()
-        if item["kind"] in {"Deployment", "StatefulSet"}
-        and LOGIN.search(yaml.safe_dump(item["spec"]["template"]["spec"]))
-    }
+def database_clients(*kinds: str) -> set[str]:
+    clients = set()
+    for _, item in objects():
+        if item["kind"] in kinds:
+            spec = item["spec"]
+            pod = spec.get("jobTemplate", {"spec": spec})["spec"]["template"]["spec"]
+            if LOGIN.search(yaml.safe_dump(pod)):
+                clients.add(item["metadata"]["name"])
+    return clients
 
 
 def test_recovery_names_every_workload_with_a_database_login():
-    clients = database_clients()
+    services = database_clients("Deployment", "StatefulSet")
+    jobs = database_clients("Job", "CronJob")
     # The search itself must find what it is for.
-    assert {"api", "media-maintenance", "pipeline-skycam-east", "tempest-receiver"} <= clients
-    for heading in ("### 1. Preserve", "#### Binding inventory", "### 6. Cut over"):
+    assert {"api", "media-maintenance", "pipeline-skycam-east", "tempest-receiver"} <= services
+    assert {"weather-migrate", "weather-pg-restore-drill"} <= jobs
+    for heading, clients in (
+        ("### 1. Preserve", services),
+        ("#### Binding inventory", services | jobs),
+        ("### 6. Cut over", services),
+    ):
         named = set(re.findall(r"`([a-z0-9-]+)`", section("recovery.md", heading)))
         assert clients <= named, f"{heading}: {sorted(clients - named)}"
 

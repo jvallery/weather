@@ -287,15 +287,28 @@ class MediaDrillVerdictTests(unittest.TestCase):
         rpo, failures = driver.rpo_read(quiet, ["present"] * 2, now, 0, True)
         self.assertEqual(len(failures), 2)
         self.assertIs(driver.rpo_within(rpo, failures, day), None)
-        # Rows of one transaction can leave the newest present row without a next one.
-        rpo, _ = driver.rpo_read(
-            [{**c, "next_created_epoch": None} for c in cands],
-            ["403", "present"] * 2,
-            now,
-            now - 60,
-            True,
-        )
-        self.assertEqual(rpo["achieved_rpo_seconds"], 30 * 3600)
+
+    def test_rows_of_one_transaction_can_come_in_either_order(self):
+        now = 10 * 86400
+        for order in (0, 1):
+            with self.subTest(order=order):
+                cands, states = [], []
+                for bucket in driver.BUCKETS:
+                    pair = [("held", "present"), ("late", "403")]
+                    for (key, state), following in zip(
+                        pair[::-1] if order else pair, (None, now - 7200), strict=True
+                    ):
+                        cands.append(
+                            {
+                                "bucket": bucket,
+                                "object_key": key,
+                                "created_epoch": now - 7200,
+                                "next_created_epoch": following,
+                            }
+                        )
+                        states.append(state)
+                rpo, failures = driver.rpo_read(cands, states, now, now - 60, True)
+                self.assertEqual((failures, rpo["achieved_rpo_seconds"]), ([], 7200))
 
     def test_too_old_and_unreadable_are_different_answers(self):
         def rpo(*ages):

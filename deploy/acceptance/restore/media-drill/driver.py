@@ -121,6 +121,8 @@ def rpo_read(
     buckets = {}
     for bucket in BUCKETS:
         own = [(c, s) for c, s in zip(candidates, states, strict=True) if c["bucket"] == bucket]
+        # Rows of one transaction share a time; an absent one is then not older than a present one.
+        own.sort(key=lambda row: (-row[0]["created_epoch"], row[1] == "present"))
         own_states = [s for _, s in own]
         if "present" not in own_states:
             failures.append(
@@ -137,9 +139,9 @@ def rpo_read(
         newer = own_states[:newest]
         missing = [c["created_epoch"] for c, s in own[newest + 1 :] if s == "404"]
         if newer:
-            # Rows of one transaction share a time and can sort either way: then no next row.
-            newest_row = own[newest][0]
-            missing.append(newest_row["next_created_epoch"] or newest_row["created_epoch"])
+            missing += [c["created_epoch"] for c, _ in own[:newest]]
+            if own[newest][0]["next_created_epoch"]:
+                missing.append(own[newest][0]["next_created_epoch"])
         if not missing and not replay_epoch:
             failures.append(f"{bucket}: the catalog's recovery point is unknown")
             continue
