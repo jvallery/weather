@@ -211,6 +211,8 @@ export interface components {
             readonly label: string;
             /** Reason */
             readonly reason: string;
+            /** Request Id */
+            readonly request_id?: string | null;
             /**
              * Start
              * Format: date-time

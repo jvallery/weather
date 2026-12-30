@@ -58,6 +58,15 @@ class ProductError(ValueError):
     """The product description is invalid; nothing was uploaded or committed."""
 
 
+class ProductChanged(ProductError):
+    """A local file is no longer the one the product was prepared with; nothing was uploaded."""
+
+    code = "product_changed"
+
+    def __init__(self) -> None:
+        super().__init__("A product file changed after it was prepared")
+
+
 def bucket_for(asset_class: str) -> str:
     return ORIGINALS_BUCKET if asset_class == "original" else MEDIA_BUCKET
 
@@ -106,6 +115,8 @@ class ProductFile:
     data: bytes | None = None
     width: int | None = None
     height: int | None = None
+    # What the file was when it was prepared and checked (SHA-256, bytes); None: whatever it is now.
+    prepared: tuple[str, int] | None = None
 
     @classmethod
     def sidecar(cls, document: dict[str, Any]) -> ProductFile:

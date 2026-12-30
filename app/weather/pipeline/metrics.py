@@ -97,6 +97,12 @@ READBACK_FAILURES = Counter(
     " each is discarded and rendered again",
     ["camera"],
 )
+OUTPUT_FAILURES = Counter(
+    "weather_pipeline_output_verify_failures_total",
+    "Finished renditions or posters the staging share returned with other bytes than were written"
+    " (prepare) or prepared (publish); nothing is uploaded and the film is prepared again",
+    ["camera", "stage"],
+)
 SCHEDULE_FAILURES = Counter(
     "weather_schedule_failures_total",
     "Schedule jobs that could not freeze cycles (site, discontinuity, solar)",
@@ -179,6 +185,8 @@ def zero_pipeline(camera: str) -> None:
     HUMAN_POSTERS.labels(camera)
     POSTER_WITHDRAWN.labels(camera)
     READBACK_FAILURES.labels(camera)
+    for stage in ("prepare", "publish"):
+        OUTPUT_FAILURES.labels(camera, stage)
     INVALID_CHUNKS.labels(camera)
     for product in ("film", "still"):
         FRAME_VERIFY_FAILURES.labels(camera, product)

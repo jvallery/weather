@@ -13,6 +13,11 @@ export function withMetric(to: string): string {
   return `${path}?${query}${hash === undefined ? "" : `#${hash}`}`;
 }
 
+/** A GET form replaces the whole query, so it carries the reader's metric choice as a field. */
+export function UnitField() {
+  return new URLSearchParams(useLocation().search).get("units") === "metric" ? <input type="hidden" name="units" value="metric" /> : null;
+}
+
 /** The app's internal link: a reader who chose metric stays metric on every in-page link (no JS needed). */
 export function Link(props: LinkProps) {
   const metric = new URLSearchParams(useLocation().search).get("units") === "metric";

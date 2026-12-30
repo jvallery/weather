@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Form, useLoaderData, type LoaderFunctionArgs } from "react-router";
-import { Link } from "../components/unit-link";
+import { Link, UnitField } from "../components/unit-link";
 import { PageHead } from "../components/common";
 import { HourLinks, STILLS_NOTE, StillCard, cameraLabel, slotLabel } from "../components/stills";
 import { cameraSchema } from "../lib/contracts";
@@ -34,7 +34,7 @@ export default function Stills() {
   };
   const { previous, next } = adjacentDays(date, today, hour === null ? 1 : COMPARE_DAYS);
   return <><PageHead eyebrow={`Hourly stills · ${hour === null ? dayTitle(date) : `${String(hour).padStart(2, "0")}:00 across a week`}`} title={`Hourly stills · ${label}`} lede={STILLS_NOTE} />
-    <Form key={JSON.stringify([camera, date, hour])} method="get" className="filters"><label>Camera<select name="camera" defaultValue={camera}>{Object.entries(CAMERA_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label><label>Calendar day<input name="date" type="date" defaultValue={date} required /></label><label>Local clock hour<select name="hour" defaultValue={hour === null ? "" : String(hour)}><option value="">Whole day</option>{Array.from({ length: 24 }, (_, value) => <option key={value} value={value}>{String(value).padStart(2, "0")}:00</option>)}</select></label><button type="submit">Show stills</button></Form>
+    <Form key={JSON.stringify([camera, date, hour])} method="get" className="filters"><UnitField /><label>Camera<select name="camera" defaultValue={camera}>{Object.entries(CAMERA_LABELS).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label><label>Calendar day<input name="date" type="date" defaultValue={date} required /></label><label>Local clock hour<select name="hour" defaultValue={hour === null ? "" : String(hour)}><option value="">Whole day</option>{Array.from({ length: 24 }, (_, value) => <option key={value} value={value}>{String(value).padStart(2, "0")}:00</option>)}</select></label><button type="submit">Show stills</button></Form>
     <nav className="actions pager-row" aria-label={hour === null ? "Adjacent days" : "Adjacent weeks and hours"}>
       {previous && <Link className="button-link" to={link({ date: previous })}>{hour === null ? "Previous day" : "Previous week"}</Link>}
       {next && <Link className="button-link" to={link({ date: next })}>{hour === null ? "Next day" : "Next week"}</Link>}

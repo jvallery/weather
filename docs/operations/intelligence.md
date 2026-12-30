@@ -57,6 +57,10 @@ their evidence fresh or changing their public description.
 counts unavailable or timed-out measurement reads, with no per-film labels. If either increases, check
 database and aggregate-read health; successful job claims alone do not prove upkeep is healthy.
 
+`weather_intel_loop_heartbeat_timestamp_seconds` is the time of the main loop's last pass, or of a
+running job's lease heartbeat. Every other gauge keeps its last value when the loop stands still, so
+the liveness probe reads the same heartbeat from a file and restarts the container after about 7 minutes.
+
 Both consumers count `weather_jobs_terminal_failures_total{kind,reason="attempts_exhausted"}`
 only after the terminal transition commits, and only for their registered kinds. Its existing
 `kind` and `reason` labels are retained; a lost lease by itself is not a terminal failure.

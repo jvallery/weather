@@ -35,3 +35,14 @@ test("the slider selects bins by keyboard and labels gaps; pending and failed ke
   expect(screen.getByText(/Failed/)).toBeTruthy();
   expect(screen.queryByRole("img")).toBeNull();
 });
+test("a click on the picture opens the recording and keeps metric units", async () => {
+  const router = createMemoryRouter([{ path: "/", element: <KeogramPanel keogram={published} /> }, { path: "/timelapses/*", element: <p>recording</p> }], { initialEntries: ["/?units=metric"] });
+  render(<RouterProvider router={router} />);
+  const image = screen.getByRole("img");
+  image.getBoundingClientRect = () => ({ left: 0, width: 1440 }) as DOMRect;
+  fireEvent.click(image, { clientX: 0 });
+  await screen.findByText("recording");
+  expect(router.state.location.pathname).toBe("/timelapses/skycam_east/2026-10-31/daytime/");
+  expect(new URLSearchParams(router.state.location.search).get("units")).toBe("metric");
+  expect(new URLSearchParams(router.state.location.search).get("t")).toBe("2026-10-31T12:30:15.625Z");
+});

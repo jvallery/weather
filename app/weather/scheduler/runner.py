@@ -7,7 +7,7 @@ import logging
 import os
 import signal
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 
 from prometheus_client import Counter, Gauge, start_http_server
@@ -33,6 +33,9 @@ LOST = Counter("weather_job_leases_lost_total", "Lost or expired job leases")
 OUTBOX_FAILED = Counter("weather_outbox_dispatch_failures_total", "Outbox dispatch failures")
 TICK_FAILED = Counter("weather_scheduler_tick_failures_total", "Periodic tick failures")
 TICK_SECONDS = 60
+# The longest wait for one database answer: a server that vanished silently ends one step, not the
+# loop.
+DATABASE_ANSWER_SECONDS = 60
 ALIVE = Gauge(
     "weather_scheduler_database_ready",
     "Scheduler's most recent database operation worked",
@@ -83,13 +86,18 @@ def beat() -> None:
         LOG.error("Scheduler heartbeat file write failed")
 
 
-async def _heartbeat(engine: AsyncEngine, job: jobs.Job, owner_task: asyncio.Task[None]) -> None:
+async def _heartbeat(
+    engine: AsyncEngine,
+    job: jobs.Job,
+    owner_task: asyncio.Task[None],
+    alive: Callable[[], None],
+) -> None:
     try:
         while True:
             await asyncio.sleep(15)
             # A running job holds the main loop until its deadline (asyncio.timeout bounds it),
             # so the lease heartbeat keeps the liveness file fresh meanwhile.
-            beat()
+            alive()
             async with engine.begin() as connection:
                 if not await jobs.heartbeat(connection, job):
                     owner_task.cancel()
@@ -98,11 +106,18 @@ async def _heartbeat(engine: AsyncEngine, job: jobs.Job, owner_task: asyncio.Tas
         owner_task.cancel()
 
 
-async def _run_job(engine: AsyncEngine, registry: Registry, job: jobs.Job) -> None:
+async def _run_job(
+    engine: AsyncEngine,
+    registry: Registry,
+    job: jobs.Job,
+    *,
+    alive: Callable[[], None] = beat,
+) -> None:
+    """`alive` records the process's liveness while the job runs (intel has its own)."""
     current = asyncio.current_task()
     assert current is not None
     context = JobContext(engine, job)
-    beat = asyncio.create_task(_heartbeat(engine, job, current))
+    heartbeat = asyncio.create_task(_heartbeat(engine, job, current, alive))
     try:
         handler = registry.handler(job.kind)
         remaining = (job.deadline - datetime.now(UTC)).total_seconds()
@@ -143,9 +158,9 @@ async def _run_job(engine: AsyncEngine, registry: Registry, job: jobs.Job) -> No
         if updated and not retry and job.kind in registry.kinds():
             TERMINAL_FAILED.labels(kind=job.kind, reason="handler").inc()
     finally:
-        beat.cancel()
+        heartbeat.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await beat
+            await heartbeat
 
 
 async def tick(connection: AsyncConnection, now: datetime) -> None:
@@ -207,8 +222,12 @@ def installed_registry() -> Registry:
     return registry
 
 
+def scheduler_engine() -> AsyncEngine:
+    return create_database_engine(command_timeout=DATABASE_ANSWER_SECONDS)
+
+
 async def run() -> None:
-    engine = create_database_engine()
+    engine = scheduler_engine()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

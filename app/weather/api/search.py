@@ -109,6 +109,11 @@ NEWEST_SQL = f"""SELECT {COLUMNS} FROM public_api.search_documents d
 WHERE d.kind='video' AND {FILTER} ORDER BY d.source_start DESC, d.video_id LIMIT :top_k"""
 HYDRATE_SQL = f"""SELECT {COLUMNS} FROM public_api.search_documents d
 WHERE d.id = ANY(CAST(:ids AS uuid[]))"""
+# The catalog's current word on the films of the rows read: the stored text and poster follow an
+# operator's choice or a withdrawal only once their job has run. A statement of its own, by key: a
+# join would evaluate the view for every film (security barrier).
+CATALOG_SQL = """SELECT id,withdrawn,poster_asset_id FROM public_api.videos
+WHERE id = ANY(CAST(:ids AS uuid[]))"""
 BACKLOG_SQL = """SELECT count(*) AS backlog FROM public_api.search_documents d
 WHERE d.kind='video' AND NOT EXISTS (SELECT 1 FROM public_api.search_vectors v
   WHERE v.document_id=d.id AND v.profile_id=:profile)"""
@@ -209,11 +214,25 @@ class SearchSession:
 
     async def newest(self, filters: Filters, top_k: int) -> list[Row]:
         return self._public(
-            await self._rows(NEWEST_SQL, {**self._filters(filters), "top_k": top_k})
+            await self._current(
+                await self._rows(NEWEST_SQL, {**self._filters(filters), "top_k": top_k})
+            )
         )
 
     async def hydrate(self, ids: Sequence[UUID]) -> list[Row]:
-        return self._public(await self._rows(HYDRATE_SQL, {"ids": list(ids)}))
+        return self._public(await self._current(await self._rows(HYDRATE_SQL, {"ids": list(ids)})))
+
+    async def _current(self, rows: list[Row]) -> list[Row]:
+        """Drops the documents of withdrawn films and takes each poster from the catalog."""
+        if not rows:
+            return rows
+        ids = sorted({row["video_id"] for row in rows})
+        films = {film["id"]: film for film in await self._rows(CATALOG_SQL, {"ids": ids})}
+        return [
+            {**row, "poster_asset_id": film["poster_asset_id"] if film else None}
+            for row in rows
+            if (film := films.get(row["video_id"])) is None or not film["withdrawn"]
+        ]
 
     async def backlog(self, profile: str) -> int:
         return int((await self._rows(BACKLOG_SQL, {"profile": profile}))[0]["backlog"])

@@ -13,6 +13,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from prometheus_client import REGISTRY, CollectorRegistry
+from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import State
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -42,6 +43,9 @@ SITE_FILE = Path("/var/run/weather-site/site.json")
 # surge pod stay far below the weather_api role's limit of 40, and a saturated API pool cannot
 # starve other roles.
 POOL_SIZE = 5
+# The longest wait for one database answer, above the 10 s statement timeout below: a slow read
+# still ends by that timeout, and only a server that vanished silently reaches this one.
+DATABASE_ANSWER_SECONDS = 15
 log = logging.getLogger("weather.api")
 
 
@@ -111,17 +115,13 @@ def build_app(
     return app
 
 
-def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> FastAPI:
-    from weather.db.connection import (
-        DatabaseUnavailable,
-        create_database_engine,
-        wait_for_database,
-    )
-    from weather.search.cortex import load_embedder
+def public_engine() -> AsyncEngine:
+    from weather.db.connection import create_database_engine
 
-    engine = create_database_engine(
+    return create_database_engine(
         pool_size=POOL_SIZE,
         pool_timeout=2,
+        command_timeout=DATABASE_ANSWER_SECONDS,
         server_settings={
             "application_name": "weather-api",
             "default_transaction_read_only": "on",
@@ -129,6 +129,30 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
             "idle_in_transaction_session_timeout": "15000",
         },
     )
+
+
+def editor_engine() -> AsyncEngine:
+    from weather.db.connection import create_database_engine
+    from weather.editorial.api import EDITOR_CREDENTIALS
+
+    return create_database_engine(
+        pool_size=2,
+        pool_timeout=2,
+        command_timeout=DATABASE_ANSWER_SECONDS,
+        directory=EDITOR_CREDENTIALS,
+        server_settings={
+            "application_name": "weather-editor",
+            "statement_timeout": "10000",
+            "idle_in_transaction_session_timeout": "15000",
+        },
+    )
+
+
+def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> FastAPI:
+    from weather.db.connection import DatabaseUnavailable, wait_for_database
+    from weather.search.cortex import load_embedder
+
+    engine = public_engine()
     key = read_cursor_key()
     site = read_site()
     schedule = PublicSchedule(site)
@@ -194,20 +218,11 @@ def create_app(settings: Settings, registry: CollectorRegistry = REGISTRY) -> Fa
 
 def create_operator(settings: Settings, registry: CollectorRegistry = REGISTRY) -> FastAPI:
     """The operator listener (#44) as weather_editor; 503 until the editor credentials exist."""
-    from weather.db.connection import DatabaseConfigurationError, create_database_engine
-    from weather.editorial.api import EDITOR_CREDENTIALS, create_operator_app
+    from weather.db.connection import DatabaseConfigurationError
+    from weather.editorial.api import create_operator_app
 
     try:
-        engine = create_database_engine(
-            pool_size=2,
-            pool_timeout=2,
-            directory=EDITOR_CREDENTIALS,
-            server_settings={
-                "application_name": "weather-editor",
-                "statement_timeout": "10000",
-                "idle_in_transaction_session_timeout": "15000",
-            },
-        )
+        engine: AsyncEngine | None = editor_engine()
     except DatabaseConfigurationError:
         log.warning("Editor credentials are absent or invalid; the operator API answers 503")
         engine = None

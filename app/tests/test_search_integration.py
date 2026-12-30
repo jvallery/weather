@@ -468,6 +468,17 @@ def test_revision_withdraws_old_text_and_late_jobs_cannot_resurrect_it() -> None
                 async with c.begin():
                     await c.execute(text("UPDATE weather.search_document SET text='x'"))
             assert getattr(denied.value.orig, "sqlstate", None) == "42501"
+        # Withdrawn in the catalog, with the job that withdraws its documents still to run.
+        withdrawn = text("""UPDATE weather.video SET withdrawn=:gone,
+          withdrawn_at=CASE WHEN :gone THEN clock_timestamp() END,
+          withdraw_reason=CASE WHEN :gone THEN 'operator' END WHERE id=:v""")
+        async with admin.begin() as c:
+            await c.execute(withdrawn, {"gone": True, "v": new.video_id})
+        assert (await search.search(ask(query="sunshine"))).hits == []
+        assert (await search.search(ask(query=""))).hits == []
+        async with admin.begin() as c:
+            await c.execute(withdrawn, {"gone": False, "v": new.video_id})
+        assert len((await search.search(ask(query="sunshine"))).hits) == 1
         # A withdrawal (publication or editor) removes every document of the video at once.
         async with worker.begin() as c:
             assert await withdraw(c, new.video_id) == 1

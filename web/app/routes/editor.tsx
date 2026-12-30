@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { localTime } from "../lib/format";
 import { parseEvents, parseTimelapses } from "../lib/weather-api";
 import {
-  buildPatch, draftFrom, reloadDraft, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
+  buildPatch, draftChanged, draftFrom, reloadDraft, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
   type Draft, type ManualEvent, type OperatorProblem, type Result, type Subject, type Tag,
 } from "../lib/operator-api";
 
@@ -67,6 +67,10 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     return () => { live = false; };
   }, [api, fetcher]);
 
+  // What is on screen now, also for a read that began before the last keystroke.
+  const unsaved = useRef(false);
+  useEffect(() => { unsaved.current = Boolean(subject && draft && draftChanged(subject, draft)); }, [subject, draft]);
+
   const loadVersion = useRef(0);
   async function load(id: string, keepDraft = false) {
     setMessage(null); setErrors([]); setConflict(false); setRebaseRequired(false);
@@ -75,6 +79,10 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     const result = await api.subject(id);
     if (version !== loadVersion.current) return;
     if (!result.ok) { setMessage({ kind: "fault", text: problemText(result.problem, result.status) }); return; }
+    if (!keepDraft && unsaved.current && !window.confirm("Your unsaved draft will be lost. Open this subject anyway?")) {
+      setMessage({ kind: "notice", text: "Your unsaved draft is still open." });
+      return;
+    }
     setSubject(result.data);
     setDraft((current) => keepDraft && current && subject ? reloadDraft(subject, current, result.data) : draftFrom(result.data));
   }
@@ -101,12 +109,15 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     try { settle(await api.patch(subject.subject_id, body), "Saved."); } finally { setSaving(false); }
   }
 
-  async function create(event: ManualEvent) {
+  /** Whether the event was refused or stored; false when the answer was lost or the server failed. */
+  async function create(event: ManualEvent): Promise<"stored" | "refused" | "unknown"> {
     setSaving(true);
     try {
       const result = await api.manualEvent(event);
-      settle(result, "Manual event created.");
+      if (result.ok && unsaved.current) setMessage({ kind: "notice", text: "Manual event created. Your unsaved draft is still open; save it, then open the event by its ID above." });
+      else settle(result, "Manual event created.");
       if (result.ok) setWanted(result.data.subject_id);
+      return result.ok ? "stored" : result.status === 422 ? "refused" : "unknown";
     } finally { setSaving(false); }
   }
 
@@ -228,8 +239,12 @@ function EvidenceCompare({ subject }: { subject: Subject }) {
   </div>;
 }
 
-function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (event: ManualEvent) => Promise<void> }) {
-  const [value, setValue] = useState({ reason: "", label: "", basis: "visual" as ManualEvent["basis"], start: "", end: "", camera: "" });
+const BLANK_EVENT = { reason: "", label: "", basis: "visual" as ManualEvent["basis"], start: "", end: "", camera: "" };
+function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (event: ManualEvent) => Promise<"stored" | "refused" | "unknown"> }) {
+  const [value, setValue] = useState(BLANK_EVENT);
+  // One ID per event, kept while its answer is unknown: sent again, the server returns the stored
+  // event instead of a second one. After a refusal the operator has read why, so the next try is new.
+  const requestId = useRef<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const set = (changes: Partial<typeof value>) => setValue({ ...value, ...changes });
   return <section aria-labelledby="manual" className="card"><h2 id="manual">New manual event</h2>
@@ -238,7 +253,11 @@ function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (eve
       const found = manualEventProblems(value);
       setErrors(found);
       if (found.length || saving) return;
-      void onCreate({ reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null });
+      requestId.current ??= crypto.randomUUID();
+      void onCreate({ request_id: requestId.current, reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null }).then((outcome) => {
+        if (outcome !== "unknown") requestId.current = null;
+        if (outcome === "stored") setValue(BLANK_EVENT);
+      });
     }}>
       <label>Label<input name="manual-label" value={value.label} maxLength={240} onChange={(e) => set({ label: e.target.value })} /></label>
       <label>Basis<select name="basis" value={value.basis} onChange={(e) => set({ basis: e.target.value as ManualEvent["basis"] })}><option value="visual">Visual</option><option value="instrument">Instrument</option><option value="inference">Inference</option></select></label>

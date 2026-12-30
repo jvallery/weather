@@ -9,7 +9,7 @@ import json
 import os
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,8 +20,8 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from weather.api.cursors import CursorCodec
 from weather.api.models import AggregateQuery, AlmanacQuery, ObservationQuery
-from weather.api.registry import PublicError
-from weather.api.service import WeatherService
+from weather.api.registry import REGISTRY, PublicError
+from weather.api.service import WeatherService, whole_bin
 from weather.api.source import SourceUnavailable, WeatherReader, latest_sql, observations_sql
 from weather.db.models import metadata
 
@@ -394,6 +394,34 @@ def test_almanac_records_history_and_corrections_are_read_from_the_database() ->
         assert thin.value == 20 and thin.rank is None and not thin.ranking_eligible
         assert thin.coverage.fraction == pytest.approx((1295 * 60 + 120) / 86400, abs=1e-6)
         assert "below_record_coverage" in thin.missing_reasons
+        # A comparison reads each period once, by day; its values are those of one bin over the
+        # period, a reading held over midnight included.
+        entry = REGISTRY["temperature"]
+        (scan,), _ = await weather.reader.aggregates(
+            entry.source,  # type: ignore[arg-type]
+            whole_bin(first, first + timedelta(days=2)),
+            cap=timedelta(seconds=120),
+            wind=False,
+            rose=False,
+        )
+        for statistic, column in (("mean", "mean"), ("min", "minimum"), ("max", "maximum")):
+            compared = await weather.almanac(
+                AlmanacQuery.model_validate(
+                    {
+                        "product": "comparison",
+                        "metric": "temperature",
+                        "statistic": statistic,
+                        "start": "2026-01-01T07:00:00Z",
+                        "end": "2026-01-03T07:00:00Z",
+                        "comparison_start": "2025-12-31T07:00:00Z",
+                        "comparison_end": "2026-01-01T07:00:00Z",
+                    }
+                )
+            )
+            period = compared.items[0].first  # type: ignore[union-attr]
+            assert period.value == pytest.approx(scan[column], abs=1e-4)
+            assert period.coverage.support_seconds == pytest.approx(float(scan["support_seconds"]))
+            assert compared.items[0].second.missing_days == [date(2025, 12, 31)]  # type: ignore[union-attr]
         # A corrected value changes the next read; a late row changes the evidence hash.
         async with admin.begin() as c:
             await c.execute(

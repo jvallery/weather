@@ -43,13 +43,34 @@ TICK_TIMEOUT_SECONDS = 30
 EVIDENCE_TIMEOUT_SECONDS = 60
 PERIODIC_BACKOFF_SECONDS = 30
 EMBEDDING_BATCH = 100
+# One statement may run for 60 s on the server; only a server that vanished silently takes longer.
+STATEMENT_SECONDS = 60
+DATABASE_ANSWER_SECONDS = 70
 QUEUE = Gauge("weather_ai_queue_depth", "Queued or running analysis jobs")
 OLDEST = Gauge("weather_ai_oldest_pending_seconds", "Age of the oldest pending analysis")
 PURGED = Gauge("weather_ai_raw_purged_last", "Raw responses purged by the last tick")
 ALIVE = Gauge("weather_intel_database_ready", "Intel's most recent database operation worked")
+LOOP_BEAT = Gauge(
+    "weather_intel_loop_heartbeat_timestamp_seconds",
+    "Unix time of the intel main loop's most recent heartbeat",
+)
+# The liveness probe restarts the container when this file goes stale: while the loop stands still,
+# the metrics port keeps answering and every other gauge keeps its last value. Empty: no file.
+HEARTBEAT_FILE = os.environ.get("INTEL_HEARTBEAT_FILE", "")
 PERIODIC_FAILURES = Counter(
     "weather_intel_periodic_failures_total", "Failed periodic upkeep steps", ["step", "reason"]
 )
+
+
+def beat() -> None:
+    """Record that the loop made progress."""
+    LOOP_BEAT.set_to_current_time()
+    if not HEARTBEAT_FILE:
+        return
+    try:
+        Path(HEARTBEAT_FILE).touch()
+    except OSError:
+        LOG.error("Intel heartbeat file write failed")
 
 
 async def tick(engine: AsyncEngine, now: datetime, *, profile_id: str) -> None:
@@ -85,6 +106,7 @@ async def serve(
     kinds = registry.kinds()
     next_tick = next_evidence = 0.0
     while not stop.is_set():
+        beat()
         try:
             if time.monotonic() >= next_tick:
                 next_tick = await _periodic(
@@ -103,7 +125,7 @@ async def serve(
             job = await claim_job(engine, kinds)
             ALIVE.set(1)
             if job is not None:
-                await _run_job(engine, registry, job)
+                await _run_job(engine, registry, job, alive=beat)
                 continue
         except asyncio.CancelledError:
             if stop.is_set():
@@ -118,6 +140,18 @@ async def serve(
             await asyncio.wait_for(stop.wait(), timeout=1)
 
 
+def intel_engine() -> AsyncEngine:
+    # One loop connection, the inference slot's session and a short raw-response write.
+    return create_database_engine(
+        pool_size=4,
+        command_timeout=DATABASE_ANSWER_SECONDS,
+        server_settings={
+            "application_name": "weather-intel",
+            "statement_timeout": str(STATEMENT_SECONDS * 1000),
+        },
+    )
+
+
 async def run() -> None:
     base = check_base_url(os.environ.get("WEATHER_CORTEX_BASE_URL"))
     profile = os.environ.get("WEATHER_SEARCH_PROFILE", DEFAULT_PROFILE)
@@ -128,11 +162,7 @@ async def run() -> None:
     if key is None or store_ is None:
         # Ships disabled until weather-cortex and weather-media-s3-reader exist (#23, #50).
         raise RuntimeError("Cortex key or media reader key missing")
-    # One loop connection, the inference slot's session and a short raw-response write.
-    engine = create_database_engine(
-        pool_size=4,
-        server_settings={"application_name": "weather-intel", "statement_timeout": "60000"},
-    )
+    engine = intel_engine()
     cortex = Cortex(key, base_url=base)
     embedder = Embedder(base, key, PROFILES[profile])
     slot = CortexSlot(engine)
@@ -153,6 +183,7 @@ async def run() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
     try:
+        beat()
         await wait_for_database(engine)
         await serve(engine, registry, analyzer, stop)
     finally:

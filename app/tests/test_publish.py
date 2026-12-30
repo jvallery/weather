@@ -14,7 +14,9 @@ import httpx2
 import pytest
 from weather.publish import catalog, metrics
 from weather.publish.model import (
+    MEDIA_BUCKET,
     Product,
+    ProductChanged,
     ProductError,
     ProductFile,
     StagedObject,
@@ -26,6 +28,7 @@ from weather.publish.model import (
 from weather.publish.objects import ObjectInfo, ObjectStore, StoreError, sign
 from weather.publish.publisher import (
     ObjectConflict,
+    Publisher,
     ReadbackFailed,
     describe,
     put_fence,
@@ -525,3 +528,31 @@ def test_multipart_completion_is_conditional(tmp_path: Path, abort_status: int) 
         await store.aclose()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("change", ["bytes", "size", "missing"])
+def test_a_file_that_is_not_the_prepared_one_is_refused_before_anything_is_recorded(
+    tmp_path: Path, change: str
+) -> None:
+    class Untouched:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError("the catalog or the store was reached")
+
+    files = []
+    for role in ("native", "web", "mobile", "poster"):
+        path = tmp_path / role
+        path.write_bytes(role.encode() * 100)
+        prepared = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_size)
+        kind = "jpg" if role == "poster" else "mp4"
+        files.append(ProductFile(role, kind, path, None, 1920, 870, prepared))
+    product = video(files=tuple(files))
+    assert asyncio.run(describe(product, files[-1])).sha256 == prepared[0]
+    damaged = tmp_path / "poster"
+    if change == "missing":
+        damaged.unlink()
+    else:
+        data = b"X" + damaged.read_bytes()[1:]
+        damaged.write_bytes(data if change == "bytes" else data + b"X")
+    item = Publisher(Untouched(), {MEDIA_BUCKET: Untouched()})  # type: ignore[arg-type, dict-item]
+    with pytest.raises(ProductChanged):
+        asyncio.run(item.publish(product, expected_revision=0, deadline=END))

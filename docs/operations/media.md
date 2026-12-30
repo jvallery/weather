@@ -535,17 +535,19 @@ side. An answer that never comes then holds a pooled connection, and the part of
 waits for it (rendering, previews or staging cleanup, each on its own) stops while the others go on and
 `/metrics` still answers. One healthy signal therefore says nothing about the other two.
 
-The pipelines limit this themselves (`command_timeout` in `app/weather/db/connection.py`; other
-services keep their defaults):
+The pipelines, the API and its editor, the `scheduler` and `intel` limit this themselves (`command_timeout`
+in `app/weather/db/connection.py`; the receiver and one-off commands keep the defaults):
 
 - TCP keepalive ends a wait on a server that is gone after about a minute. The server does the same for a
   client that is gone, so its session does not keep the cleanup lock.
-- A single answer may take at most 60 s (`DATABASE_ANSWER_SECONDS`). The connection is then closed, and
+- A single answer may take at most 60 s in the pipelines and the `scheduler`, 70 s in `intel` and 15 s in the
+  API, each above that service's own statement timeout (`DATABASE_ANSWER_SECONDS`). The connection is then closed, and
   the pool replaces every older connection before its next use. The step fails, is counted and logged as
   `TimeoutError`, and is tried again by its normal loop. A commit whose answer was lost is treated as
   after any lost connection.
 
-Encodes and share reads run between statements and are not limited, and the process is not restarted.
+Encodes and share reads run between statements and are not limited, and a pipeline is not restarted. The
+`scheduler` and `intel` also have a liveness probe on their loop's heartbeat.
 After a failover each part should advance again within a few minutes. Check all three for every camera:
 
 ```promql
@@ -1453,7 +1455,7 @@ cameras keep publishing.
 | Metric | Meaning and action |
 |---|---|
 | `weather_publish_attempts_total{product,camera}` | Publish attempts |
-| `weather_publish_failures_total{product,camera,reason}` | Failed attempts. `object_conflict`: an existing object differs from its key. Investigate; never delete it to make room. `readback`: a stored object doesn't match. `store`: Garage error. `superseded`, `revision_conflict`, `withdrawn`, `deadline`, `private_reference`: refused commits |
+| `weather_publish_failures_total{product,camera,reason}` | Failed attempts. `object_conflict`: an existing object differs from its key. Investigate; never delete it to make room. `readback`: a stored object doesn't match. `store`: Garage error. `superseded`, `revision_conflict`, `withdrawn`, `deadline`, `private_reference`: refused commits. `product_changed`: a prepared film file changed on staging; nothing was uploaded and the film is prepared again |
 | `weather_publish_readback_failures_total{class}` | HEAD or GET-and-hash mismatches |
 | `weather_publish_objects_total{class}`, `weather_publish_bytes_total{class}` | Objects and bytes uploaded and read back |
 | `weather_publish_orphans_total{reason}` | Intents the reconciler marked orphan |

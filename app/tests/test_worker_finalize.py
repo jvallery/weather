@@ -4,21 +4,25 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import os
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from weather.pipeline import metrics, schedule
-from weather.pipeline.finalize import HashedBlocks
-from weather.pipeline.intake import Expected
+from weather.pipeline import finalize, metrics, render, schedule
+from weather.pipeline.finalize import RESULT, HashedBlocks
+from weather.pipeline.intake import Expected, FrameDeferred
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.render import SegmentJob
 from weather.pipeline.worker import PipelineConfig, Worker
+from weather.publish.model import ProductChanged, ProductFile
+from weather.publish.publisher import Publisher, describe
 
 CAMERA = "skycam_east"
 NOW = datetime(2026, 10, 23, 18, 0, tzinfo=UTC)
@@ -284,3 +288,120 @@ def test_finalize_hands_the_camera_ceiling_to_the_read(
     assert seen["verify_bytes_per_second"] == 16 * (1 << 20)
     assert seen["verify_ceiling_bytes_per_second"] == 16 * (1 << 20)
     assert sum(module.VERIFY_CEILING_MIBPS.values()) * (1 << 20) * 305 / 300 < 60e6
+
+
+@pytest.mark.parametrize(
+    ("error", "dropped"),
+    [
+        (OSError(errno.EIO, "share"), True),
+        (FileExistsError("Durable block already exists"), True),
+        (FrameDeferred(), False),
+        (TimeoutError(), False),
+    ],
+)
+def test_a_share_error_drops_the_cached_renderer(
+    tmp_path: Path, error: Exception, dropped: bool
+) -> None:
+    worker, row = _worker(tmp_path), _row()
+    worker.renderers[row.id] = _complete()
+    worker._failed(row, datetime.now(UTC), "render", error)
+    assert (row.id not in worker.renderers) is dropped
+
+
+@pytest.mark.parametrize("damaged", ["web.mp4", "poster.jpg"])
+def test_a_film_whose_file_changed_after_its_check_is_prepared_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: str
+) -> None:
+    from weather.pipeline import worker as worker_module
+
+    names = ("native.mp4", "web.mp4", "mobile.mp4", "poster.jpg")
+    directory = tmp_path / "film"
+    (directory / "out").mkdir(parents=True)
+    renderer: Any = SimpleNamespace(directory=directory, complete=True)
+    prepares = 0
+    published: list[dict[str, str]] = []
+
+    def prepare(*_: Any, **__: Any) -> Any:
+        nonlocal prepares
+        if not (directory / RESULT).exists():
+            prepares += 1
+            for name in names:
+                (directory / "out" / name).write_bytes(name.encode() * 50)
+            (directory / RESULT).write_text("{}")
+        checks = [
+            SimpleNamespace(
+                role=name.split(".")[0],
+                sha256=hashlib.sha256(name.encode() * 50).hexdigest(),
+                bytes=len(name) * 50,
+            )
+            for name in names
+        ]
+        result = SimpleNamespace(
+            camera=CAMERA, cycle_date=NOW.date(), segment="daytime", frames=120,
+            starts_at=NOW - timedelta(hours=2), ends_at=NOW - timedelta(hours=1),
+            public_not_before=NOW, state="published", reason=None, expected_revision=0,
+            renditions=checks[:3], posters=checks[3:],
+            sidecar_sha256=hashlib.sha256(ProductFile.sidecar({}).data or b"").hexdigest(),
+            slots=SimpleNamespace(fraction=1.0),
+            exposure=SimpleNamespace(gaps=[]),
+            model_dump=lambda mode: {"state": "published"},
+        )
+        files = tuple(
+            {
+                "role": name.split(".")[0], "extension": name.split(".")[1],
+                "path": f"out/{name}", "width": 1920, "height": 870,
+            }
+            for name in names
+        )
+        return SimpleNamespace(result=result, sidecar={}, files=files)
+
+    class Store(Publisher):
+        async def stage(self, product: Any, **_: Any) -> Any:
+            published.append({f.role: (await describe(product, f)).sha256 for f in product.files})
+
+        async def commit(self, *_: Any, **__: Any) -> Any:
+            return None
+
+    async def done(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(revision=0)
+
+    async def finish(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(worker_module, "prepare", prepare)
+    for name in ("mark_durable", "mark_processing", "current_video"):
+        monkeypatch.setattr(schedule, name, done)
+    monkeypatch.setattr(schedule, "finish", finish)
+    worker, row = _worker(tmp_path), _row()
+    worker.publisher = Store(None, {})  # type: ignore[arg-type]
+    worker.weather = SimpleNamespace(summary=done)  # type: ignore[assignment]
+    counted = metrics.OUTPUT_FAILURES.labels(CAMERA, "publish")
+    before = counted._value.get()
+
+    async def scenario() -> None:
+        prepare()
+        path = directory / "out" / damaged
+        path.write_bytes(b"X" + path.read_bytes()[1:])  # one byte, after the check
+        with pytest.raises(ProductChanged):
+            await worker._finalize(row, renderer, NOW, [""])
+        assert published == [] and counted._value.get() == before + 1
+        assert not (directory / RESULT).exists()
+        await worker._finalize(row, renderer, NOW, [""])
+
+    asyncio.run(scenario())
+    assert prepares == 2 and len(published) == 1
+    assert published[0][damaged.split(".")[0]] == (
+        hashlib.sha256(damaged.encode() * 50).hexdigest()
+    )
+
+
+def test_an_output_the_share_returns_differently_is_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "web.mp4"
+    path.write_bytes(b"film" * 100)
+    good = finalize._stored_output(path, CAMERA)
+    assert good == hashlib.sha256(b"film" * 100).hexdigest()
+    monkeypatch.setattr(render, "drop_cached", lambda p: p.write_bytes(b"Film" * 100))
+    with pytest.raises(finalize.OutputReadbackError):
+        finalize._stored_output(path, CAMERA)

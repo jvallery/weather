@@ -30,7 +30,7 @@ from weather.db.connection import create_database_engine, wait_for_database
 from weather.logs import configure, event
 from weather.preview.producer import PreviewProducer
 from weather.publish import catalog
-from weather.publish.model import MEDIA_BUCKET, ORIGINALS_BUCKET
+from weather.publish.model import MEDIA_BUCKET, ORIGINALS_BUCKET, ProductChanged
 from weather.publish.objects import ObjectStore
 from weather.publish.publisher import Publisher
 from weather.scheduler.cleanup import Cleanup, CleanupSettings, Housekeeping, SqlCatalog
@@ -44,6 +44,7 @@ from .finalize import (
     BlockStats,
     Prepared,
     block_stats,
+    discard,
     prepare,
     publish,
     rebase,
@@ -338,7 +339,12 @@ class Worker:
             verify_ceiling_bytes_per_second=VERIFY_CEILING_MIBPS[camera] * (1 << 20),
         )
         progress[0] = "publish"
-        outcome = await self._publish(row, renderer, prepared)
+        try:
+            outcome = await self._publish(row, renderer, prepared)
+        except ProductChanged:
+            metrics.OUTPUT_FAILURES.labels(camera, "publish").inc()
+            await asyncio.to_thread(discard, renderer.directory)
+            raise
         progress[0] = "catalog"
         result = prepared.result.model_dump(mode="json")
         published_at = await schedule.finish(self.engine, row.id, result, outcome=outcome)
@@ -377,6 +383,12 @@ class Worker:
             self.renderers.pop(row.id, None)
             if error.stats is not None:
                 self.mismatches[row.id] = error.stats
+        elif isinstance(error, FileExistsError) or (
+            isinstance(error, OSError) and error.errno is not None
+        ):
+            # The share failed or holds a block this renderer does not know (a link that worked but
+            # reported an error): start again from what is stored. A deferral has no errno.
+            self.renderers.pop(row.id, None)
         # Back off so a deterministic failure never re-reads gigabytes every loop or
         # starves the camera's live segment: 10 s doubling to 30 min.
         failures = self.backoff.get(row.id, (0, now))[0] + 1

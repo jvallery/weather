@@ -218,6 +218,10 @@ class SegmentRenderer:
             if name.startswith(".tmp-"):
                 (self.blocks_dir / name).unlink(missing_ok=True)
         self.metas = self._load()
+        if self.metas:
+            # A block whose link was not yet synced (an error, or a kill, right after it) must be
+            # durable before its source chunks are released.
+            fsync_dir(self.blocks_dir)
         self.slate = np.full(
             (expected.height, expected.width, 3), SLATE_RGB, dtype=np.uint8
         ).tobytes()
@@ -501,7 +505,9 @@ class SegmentRenderer:
             raise
         durable_write(self.blocks_dir / f"{first:05d}.json", canonical(meta))
         os.link(tmp, target)
-        # Durable now, whatever the clean-up below does: count this decision.
+        # Committed, whatever the clean-up below does: record the block, or every retry would
+        # meet it as a stranger's and refuse to replace it. Count this decision too.
+        self.metas.append(meta)
         camera = self.job.camera
         for reason in rejects:
             metrics.REJECTS.labels(camera, reason).inc()
@@ -512,7 +518,6 @@ class SegmentRenderer:
         metrics.FRAMES_LOST.labels(camera, "film").inc(lost)
         tmp.unlink()
         fsync_dir(self.blocks_dir)
-        self.metas.append(meta)
         metrics.LAG.labels(self.job.camera).set(time.time() - float(owned[1]))
         metrics.rendered_through(self.job.camera, float(owned[1]))
         return meta

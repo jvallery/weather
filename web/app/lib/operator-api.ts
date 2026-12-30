@@ -121,6 +121,10 @@ function plainProblem(value: string, name: string, max: number): string | null {
 const tagKey = (tags: readonly Tag[]) => JSON.stringify([...tags].map((item) => [item.visibility, item.tag]).sort());
 
 /** Replay local edits against a newer revision, keeping untouched fields current. */
+/** Whether the draft holds anything that opening another subject would lose. */
+export function draftChanged(subject: Subject, draft: Draft): boolean {
+  return JSON.stringify(draft) !== JSON.stringify(draftFrom(subject));
+}
 export function reloadDraft(original: Subject, draft: Draft, latest: Subject): Draft {
   const base = draftFrom(original);
   const next = draftFrom(latest);

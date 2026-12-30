@@ -48,6 +48,7 @@ from .intake import utc
 from .recipe import Recipe
 from .render import (
     HASH_CHUNK,
+    BlockReadbackError,
     Pacer,
     SegmentRenderer,
     canonical,
@@ -55,6 +56,7 @@ from .render import (
     file_sha256,
     fsync_dir,
     micros,
+    stored_sha256,
 )
 from .result import (
     EMBARGO,
@@ -92,6 +94,17 @@ class BlocksChanged(RuntimeError):
         self.stats = stats
 
 
+class OutputReadbackError(RuntimeError):
+    """The staging share returned other bytes for a finished rendition or poster than this node
+    wrote. Nothing is recorded; the next attempt encodes again."""
+
+    # The worker logs `stage` as the failure's detail.
+    stage = "output_readback"
+
+    def __init__(self) -> None:
+        super().__init__("Film output differs when read back from the staging share")
+
+
 RESULT = "result.json"
 # (width, JPEG role, WebP role); `poster` is the role the public catalog view exposes.
 POSTERS = (
@@ -104,6 +117,15 @@ POSTERS = (
 CRF = {"native": 30, "web": 21, "mobile": 23}
 WIDTHS = {"native": None, "web": 1920, "mobile": 1280}
 PUBLISH_DEADLINE = timedelta(hours=1)
+
+
+def _stored_output(path: Path, camera: str) -> str:
+    """The SHA-256 of an output as the share holds it, as for the mezzanine blocks."""
+    try:
+        return stored_sha256(path)
+    except BlockReadbackError:
+        metrics.OUTPUT_FAILURES.labels(camera, "prepare").inc()
+        raise OutputReadbackError from None
 
 
 @dataclass(frozen=True)
@@ -585,7 +607,7 @@ def prepare(
                     width=spec.width,
                     height=spec.height,
                     frames=job.frames,
-                    sha256=file_sha256(final),
+                    sha256=_stored_output(final, job.camera),
                     bytes=final.stat().st_size,
                 )
             )
@@ -606,6 +628,10 @@ def prepare(
             extract_frame(out / "native.mp4", index, native.width, native.height), dtype=np.uint8
         ).reshape(native.height, native.width, 3)
         for poster in write_posters(Image.fromarray(rgb, "RGB"), out, index):
+            name = f"{poster.role}.{poster.extension}"
+            if _stored_output(out / name, job.camera) != poster.sha256:
+                metrics.OUTPUT_FAILURES.labels(job.camera, "prepare").inc()
+                raise OutputReadbackError
             posters.append(poster)
             files.append(
                 {
@@ -715,6 +741,10 @@ def rebase(renderer: SegmentRenderer, prepared: Prepared, expected_revision: int
 
 def product(prepared: Prepared, directory: Path) -> Product:
     result = prepared.result
+    checked: dict[str, tuple[str, int]] = {
+        item.role: (item.sha256, item.bytes) for item in result.renditions
+    }
+    checked |= {item.role: (item.sha256, item.bytes) for item in result.posters}
     files = tuple(
         ProductFile(
             role=item["role"],
@@ -722,6 +752,7 @@ def product(prepared: Prepared, directory: Path) -> Product:
             path=directory / item["path"],
             width=item["width"],
             height=item["height"],
+            prepared=checked[item["role"]],
         )
         for item in prepared.files
     )
@@ -737,6 +768,15 @@ def product(prepared: Prepared, directory: Path) -> Product:
         reason=result.reason,
         files=(*files, ProductFile.sidecar(prepared.sidecar)),
     )
+
+
+def discard(directory: Path) -> None:
+    """Forget a prepared film whose files changed, so the next attempt prepares it again from the
+    mezzanine. The result goes first: without it no leftover output is ever used."""
+    (directory / RESULT).unlink(missing_ok=True)
+    fsync_dir(directory)
+    for path in (directory / "out").iterdir():
+        path.unlink(missing_ok=True)
 
 
 async def publish(publisher: Publisher, prepared: Prepared, directory: Path) -> Any:

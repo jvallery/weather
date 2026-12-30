@@ -134,6 +134,8 @@ class ManualEvent(OperatorModel):
     end: UTCInstant
     camera: Literal["skycam_east", "skycam_west", "frontyard_1"] | None = None
     evidence_ids: list[UUID] = Field(default_factory=list, max_length=256)
+    # Made by the page for one event and sent again with it, so a lost answer never stores it twice.
+    request_id: UUID | None = None
 
     @model_validator(mode="after")
     def interval(self) -> ManualEvent:

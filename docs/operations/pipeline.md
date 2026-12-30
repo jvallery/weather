@@ -448,6 +448,7 @@ it on a workstation.
 | `weather_pipeline_publish_latency_seconds{camera}` | Boundary to the first committed playable video revision (published or partial), including prepare and upload. A retry retains the original commit time. SLO 1 is ≤ 2 h for 95% |
 | `weather_pipeline_verify_read_bytes_total{camera}`, `weather_pipeline_verify_paced_seconds_total{camera}` | Mezzanine bytes finalize read and hashed while feeding the encoder, and the seconds it waited under `WEATHER_PIPELINE_VERIFY_READ_MIBPS`; `rate()` of the first is the read rate |
 | `weather_pipeline_failures_total{camera,stage}` | `render`, `prepare`, `publish`, `catalog`, `keogram`, `loop`; failed segments back off from 10 s, doubling to a 30 min maximum |
+| `weather_pipeline_output_verify_failures_total{camera,stage}` | Finished renditions or posters whose bytes differ: from what was written, read back at `prepare`, or from what was prepared, at `publish`. Nothing is uploaded; the prepared result is dropped and the film is made again from its blocks. Repeats point at the share or the node, as for the blocks |
 | `weather_pipeline_block_readback_failures_total{camera}` | Finished blocks the staging share returned with other bytes than were written. One that repeats on a node points at its memory, its network path or the share |
 | `weather_pipeline_keograms_total{camera,state}` | Final keogram statuses; compare with segments for expected vs published. `failed` needs the log's stage and type |
 | `weather_pipeline_keogram_missing_bins{camera}` | Gap columns in the last published keogram |

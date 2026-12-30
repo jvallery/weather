@@ -9,15 +9,21 @@ once another instance has taken over.
 import asyncio
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine
+from weather import api
+from weather.ai import runner as intel_module
+from weather.api.source import SourceUnavailable, WeatherReader
 from weather.db.connection import create_database_engine
+from weather.editorial.api import EditorialService, Unavailable
 from weather.pipeline import schedule
 from weather.pipeline import worker as worker_module
 from weather.pipeline.intake import Expected
@@ -25,6 +31,8 @@ from weather.pipeline.recipe import Recipe
 from weather.pipeline.summary import AggregateWeather
 from weather.pipeline.worker import PipelineConfig, Worker
 from weather.publish.publisher import Publisher
+from weather.scheduler import runner as scheduler_module
+from weather.scheduler.registry import Registry
 
 pytestmark = pytest.mark.integration
 ANSWER_SECONDS = 1.0
@@ -71,7 +79,11 @@ class Relay:
 
 @asynccontextmanager
 async def relayed(
-    monkeypatch: pytest.MonkeyPatch, *, answer: float | None = ANSWER_SECONDS, pool_size: int = 5
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    answer: float | None = ANSWER_SECONDS,
+    pool_size: int = 5,
+    make: Callable[[], AsyncEngine] | None = None,
 ) -> AsyncIterator[tuple[AsyncEngine, Relay]]:
     if os.environ.get("WEATHER_CI_IN_CLUSTER") != "1":
         pytest.fail("Integration requires in-cluster CI")
@@ -86,7 +98,11 @@ async def relayed(
         "WEATHER_CI_DATABASE_URL",
         f"postgresql+asyncpg://weather_worker@127.0.0.1:{port}/{url.database}",
     )
-    engine = create_database_engine(pool_size=pool_size, command_timeout=answer)
+    engine = (
+        make()
+        if make is not None
+        else create_database_engine(pool_size=pool_size, command_timeout=answer)
+    )
     try:
         yield engine, relay
     finally:
@@ -265,5 +281,96 @@ def test_the_pipeline_loop_goes_on_after_silence(
                         await progressed.wait()
                 stop.set()
             assert passes >= 4
+
+    asyncio.run(scenario())
+
+
+def test_the_public_api_engine_reads_again_after_silence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "DATABASE_ANSWER_SECONDS", ANSWER_SECONDS)
+
+    async def scenario() -> None:
+        async with relayed(monkeypatch, make=api.public_engine) as (engine, relay):
+            # The reader's own deadline is longer, so the engine's limit has to end the wait.
+            reader = WeatherReader(engine, statement_ms=60_000)
+            await fill(engine, 5)
+            async with engine.begin() as connection:
+                relay.silence()
+                async with asyncio.timeout(RECOVERY_SECONDS):
+                    with pytest.raises(TimeoutError):
+                        await connection.execute(text("SELECT 1"))
+            async with asyncio.timeout(RECOVERY_SECONDS):
+                assert await asyncio.gather(*(reader.ping() for _ in range(5))) == [True] * 5
+                with suppress(SourceUnavailable):
+                    await reader.history_start(datetime.now(UTC))
+                assert await one(engine) == 1
+
+    asyncio.run(scenario())
+
+
+def test_the_editor_engine_reads_again_after_silence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "DATABASE_ANSWER_SECONDS", ANSWER_SECONDS)
+
+    async def scenario() -> None:
+        async with relayed(monkeypatch, make=api.editor_engine) as (engine, relay):
+            service = EditorialService(engine, cursor_key=b"k" * 64, profile_id="none")
+
+            async def silenced(connection: Any) -> None:
+                relay.silence()
+                await connection.execute(text("SELECT 1"))
+
+            await fill(engine, 2)
+            async with asyncio.timeout(RECOVERY_SECONDS):
+                with pytest.raises(Unavailable):
+                    await service._run(silenced)
+                assert await service.allowed("nobody", "none") is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("role", ["scheduler", "intel"])
+def test_the_job_loops_claim_again_after_silence(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    module: Any = scheduler_module if role == "scheduler" else intel_module
+    monkeypatch.setattr(module, "DATABASE_ANSWER_SECONDS", ANSWER_SECONDS)
+    make = (
+        scheduler_module.scheduler_engine if role == "scheduler" else intel_module.intel_engine
+    )
+
+    async def upkeep(*_: Any, **__: Any) -> None:
+        """Only the claim touches the database here."""
+
+    async def scenario() -> None:
+        async with relayed(monkeypatch, make=make) as (engine, relay):
+            claims = 0
+            claimed = asyncio.Event()
+            claim_job = scheduler_module.claim_job
+
+            async def counted(*arguments: Any, **options: Any) -> Any:
+                nonlocal claims
+                job = await claim_job(*arguments, **options)
+                claims += 1
+                claimed.set()
+                return job
+
+            monkeypatch.setattr(module, "claim_job", counted)
+            monkeypatch.setattr(module, "tick", upkeep)
+            stop = asyncio.Event()
+            if role == "scheduler":
+                monkeypatch.setattr(module, "dispatch", upkeep)
+                loop = scheduler_module.serve(engine, Registry(), stop)
+            else:
+                analyzer: Any = SimpleNamespace(profile_id="none", check_evidence=upkeep)
+                loop = intel_module.serve(engine, Registry(), analyzer, stop)
+            async with asyncio.TaskGroup() as group:
+                group.create_task(loop)
+                async with asyncio.timeout(RECOVERY_SECONDS):
+                    await claimed.wait()
+                    relay.silence()
+                    for _ in range(2):
+                        claimed.clear()
+                        await claimed.wait()
+                stop.set()
+            assert claims >= 3
 
     asyncio.run(scenario())

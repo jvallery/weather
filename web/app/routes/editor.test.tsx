@@ -183,3 +183,57 @@ test("reloading keeps other editors' tag changes alongside local additions and r
     latest.tags[0], latest.tags[2], draft.tags[1],
   ]);
 });
+
+const OTHER = "22222222-2222-4333-8444-555555555555";
+const pick = async (id: string) => {
+  fireEvent.change(screen.getByLabelText("Video or event ID"), { target: { value: id } });
+  await act(async () => { fireEvent.click(screen.getByText("Open")); });
+};
+const other = (url: string) => url === `/api/v1/operator/subjects/${OTHER}` ? json(200, { ...subject, subject_id: OTHER, revision: 9 }) : undefined;
+
+test("opening another subject asks before an unsaved draft is dropped", async () => {
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", confirm);
+  await open(server(other));
+  fireEvent.change(screen.getByLabelText(/Human description/), { target: { value: "Fog lifting." } });
+  await pick(OTHER);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect((screen.getByLabelText(/Human description/) as HTMLTextAreaElement).value).toBe("Fog lifting.");
+  expect(screen.getByText(/Editorial revision 3/)).toBeTruthy();
+  await pick(OTHER);
+  expect(screen.getByText(/Editorial revision 9/)).toBeTruthy();
+  // Nothing unsaved: no question.
+  await pick(VIDEO);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/Editorial revision 3/)).toBeTruthy();
+});
+
+const fillEvent = () => {
+  for (const [name, value] of [[/^Label$/, "Hail"], [/^Start/, "2026-10-24T18:00:00Z"], [/^End/, "2026-10-24T19:00:00Z"], [/^Reason \(required/, "Seen"]] as const) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+};
+const createEvent = () => act(async () => { fireEvent.click(screen.getByText("Create manual event")); });
+
+test("a manual event keeps its request ID until the server has answered", async () => {
+  const answers = [() => { throw new TypeError("lost"); }, () => json(503, { code: "unavailable", message: "later" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 }), () => json(422, { code: "invalid_change", message: "Refused by the server" }), () => json(201, { ...subject, subject_id: OTHER, revision: 1 })];
+  const sent: string[] = [];
+  const fetcher = server((_url, init) => { if (init?.method !== "POST") return undefined; sent.push(JSON.parse(String(init.body)).request_id); return answers[sent.length - 1](); });
+  await act(async () => { render(<Editor fetcher={fetcher} />); });
+  fillEvent(); await createEvent(); await createEvent(); await createEvent();
+  expect(sent[0]).toMatch(/^[0-9a-f]{8}-/);
+  expect(new Set(sent).size).toBe(1);
+  expect((screen.getByLabelText(/^Reason \(required/) as HTMLTextAreaElement).value).toBe("");
+  fireEvent.change(screen.getAllByLabelText(/^Start/)[0], { target: { value: "" } });
+  fillEvent(); await createEvent();
+  expect(screen.getByText("Refused by the server")).toBeTruthy();
+  await createEvent();
+  expect(new Set(sent).size).toBe(3);
+});
+
+test("a created manual event leaves another subject's unsaved draft open", async () => {
+  await open(server((_url, init) => init?.method === "POST" ? json(201, { ...subject, subject_id: OTHER, revision: 1 }) : undefined));
+  fireEvent.change(screen.getByLabelText(/Human description/), { target: { value: "Fog lifting." } });
+  fillEvent(); await createEvent();
+  expect(screen.getByText(/Manual event created\. Your unsaved draft is still open/)).toBeTruthy();
+  expect((screen.getByLabelText(/Human description/) as HTMLTextAreaElement).value).toBe("Fog lifting.");
+  expect((screen.getByLabelText("Video or event ID") as HTMLInputElement).value).toBe(OTHER);
+});
