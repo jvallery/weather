@@ -64,7 +64,7 @@ while (( $# )); do
       for number in 1 2; do
         checks+=("COVERAGE_FILE=$shared/unit.$number $pytest --queue $shared/queue ${slow[*]}")
       done
-      checks+=('node --test scripts/retain-web-assets.test.mjs')
+      checks+=('node --test scripts/retain-web-assets.test.mjs scripts/playback-readiness.test.mjs')
       run_checks 20 || result=$?
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage combine --quiet
       COVERAGE_FILE="$shared/unit" uv run --frozen coverage report --show-missing --fail-under=95 || result=$?

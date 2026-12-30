@@ -6,29 +6,6 @@ import { ports } from "./ports.mjs";
 const ORIGIN = `http://localhost:${ports().ingress}`, API = `http://localhost:${ports().api}`, METRICS = `http://localhost:${ports().metrics}/metrics`;
 const paths = ["/", "/about/", "/archive/?month=2026-10", "/archive/2026/10/", "/day/2026-10-31/", "/timelapses/skycam_east/2026-10-31/daytime/", "/timelapses/skycam_west/2026-10-31/overnight/", "/weather/history/", "/weather/almanac/", "/events/", "/stills/?camera=skycam_east&date=2026-11-01", "/stills/?camera=skycam_east&date=2026-11-01&hour=1", "/search/"];
 test.beforeEach(async ({ request, page }) => {
-  if (/event bookmarks seek|keogram bins:|link survives|same UTC interval/.test(test.info().title)) {
-    page.on("console", (message) => { if (message.text().startsWith("cursor:")) console.log(message.text()); });
-    await page.addInitScript(() => {
-      const sample = (event: string) => {
-        const video = document.querySelector("video"), cursor = document.querySelector<HTMLElement>("#cursor-readout");
-        console.log("cursor:", Math.round(performance.now()), event, location.search, video?.readyState, video?.currentTime, cursor?.dataset.frame || "empty");
-      };
-      for (const name of ["DOMContentLoaded", "load", "loadedmetadata", "seeked", "click"]) document.addEventListener(name, (e) => {
-        if (name !== "load" || e.target === document) sample(name);
-      }, true);
-      new MutationObserver((records) => {
-        if (records.some((r) => r.target === document.getElementById("cursor-readout"))) sample("mapped");
-      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-frame"] });
-      const fetchOriginal = window.fetch;
-      window.fetch = async (...args) => {
-        const media = String(args[0]).includes("/media/");
-        if (media) sample("sidecar request");
-        const response = await fetchOriginal(...args);
-        if (media) sample("sidecar " + response.status);
-        return response;
-      };
-    });
-  }
   await page.addInitScript(() => { const violations: string[] = []; (window as Window & { cspViolations?: string[] }).cspViolations = violations; document.addEventListener("securitypolicyviolation", (event) => violations.push(event.effectiveDirective)); }); await request.post(`${API}/__control`, { data: {} }); });
 for (const width of [320, 768, 1440]) for (const path of paths) {
   test(`${path} · ${width}px · WCAG 2.2 AA`, async ({ page, browserName }) => {
@@ -197,8 +174,8 @@ test("event bookmarks seek via ?t=, day and video strips, feed provenance and re
   // Station-wide events plus this camera's; the west-sky and front-yard events are not here.
   await expect(strip.getByRole("listitem")).toHaveCount(3);
   await expect(strip.getByText("Clouds clearing")).toHaveCount(0);
+  await ready(page);
   const video = page.locator("video");
-  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
   expect(await video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBe(0);
   // 15:20Z is 10,200 s into the 45,000 s source interval: frame 816 of 3,600 at 60 fps.
   await strip.getByRole("link", { name: /^Seek video to precipitation onset/ }).click();
@@ -207,10 +184,12 @@ test("event bookmarks seek via ?t=, day and video strips, feed provenance and re
   expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
   // A shared bookmark URL seeks on load: 00:40:12Z maps to frame 3,504.
   await page.goto("/timelapses/skycam_east/2026-10-31/daytime/?t=2026-11-01T00:40:12.000Z");
+  await mappedCursor(page);
   await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(58.4, 1);
   await expect(page.getByText("a report, not a visible flash", { exact: false }).first()).toBeVisible();
   // Out-of-recording times start at the beginning and say so; malformed times are rejected.
   await page.goto("/timelapses/skycam_east/2026-10-31/daytime/?t=2026-10-30T00:00:00Z");
+  await mappedCursor(page);
   await expect(page.getByText(/outside this recording/)).toBeVisible();
   expect((await page.request.get("/timelapses/skycam_east/2026-10-31/daytime/?t=yesterday")).status()).toBe(400);
 
@@ -230,6 +209,7 @@ test("event bookmarks seek via ?t=, day and video strips, feed provenance and re
   await page.goto("/events/");
   await page.getByRole("link", { name: "East sky · daytime video at this time" }).click();
   await expect(page).toHaveURL(/\/timelapses\/skycam_east\/2026-10-31\/daytime\/\?t=2026-10-31T15%3A20%3A00Z$/);
+  await mappedCursor(page);
   await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(13.6, 1);
 
   await page.goto("/");
@@ -519,7 +499,18 @@ function agree(state: Linked, start: string, step = 12.5) {
   expect(state.frame).toBe(frame);
   expect(Math.abs(state.time - (frame + 0.5) / 60)).toBeLessThanOrEqual(1 / 60);
 }
+// The server renders an empty cursor. Hydration fetches the time map independently
+// of video metadata. Treat that as page setup, bounded by the test deadline, and
+// surface a failed map immediately instead of waiting for a frame that cannot come.
+async function mappedCursor(page: Page) {
+  await page.waitForFunction(() => {
+    const frame = document.getElementById("cursor-readout")?.dataset.frame;
+    return Boolean(frame || document.querySelector(".scrubber .fault"));
+  });
+  await expect(page.locator(".scrubber .fault")).toHaveCount(0);
+}
 async function ready(page: Page) {
+  await mappedCursor(page);
   await expect(page.locator("#cursor-readout")).toHaveAttribute("data-frame", /\d+/);
   await expect(page.getByRole("slider", { name: /Measured weather plots/ })).toBeVisible();
   await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
@@ -623,6 +614,7 @@ for (const playing of [false, true]) test(`a ?t= link survives a quality switch 
   await request.post(`${API}/__control`, { data: { holdMedia: true } });
   // The held film also holds the load event. 15:20Z is frame 816 of 3,600.
   await page.goto(`${EAST_DAY}?t=2026-10-31T15:20:00Z`, { waitUntil: "commit" });
+  await mappedCursor(page); // The held film cannot supply metadata yet.
   await expect(page.locator("#cursor-readout")).toHaveAttribute("data-frame", "816");
   const video = page.locator("video"), quality = page.getByLabel("Playback quality");
   for (const choice of ["native", "mobile"]) {
