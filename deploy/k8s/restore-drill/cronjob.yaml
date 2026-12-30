@@ -154,9 +154,12 @@ spec:
               value: /var/run/weather-db
             - name: EDITORIAL_CREDENTIAL_DIRECTORY
               value: /var/run/weather-editorial
-            # 26 h: recovery.db_offsite_age_target_hours in weather-database-policy.
+            # Protection tier P1, 24 h each: recovery.drill_{rpo,rto}_target_hours in
+            # weather-database-policy. The offsite-age alert has its own, wider threshold.
             - name: MAX_RPO_SECONDS
-              value: '93600'
+              value: '86400'
+            - name: MAX_RTO_SECONDS
+              value: '86400'
             - name: RECOVERY_TIMEOUT_SECONDS
               value: '7200'
             - name: HOME

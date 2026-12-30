@@ -8,8 +8,10 @@ metadata:
 data:
   # Jason's decision of 2026-11-09: weather-pg recovers from the 7-day WAL
   # archive (since weather#334 ObjectStore weather-pg-archive on the NAS-backed
-  # Garage, retentionPolicy 7d) plus a daily off-site copy of it, so the off-site
-  # RPO is about 24 h (26 h with schedule jitter). weather#33.
+  # Garage, retentionPolicy 7d) plus an off-site copy of it. weather#33.
   recovery.pitr_window_days: '7'
-  recovery.db_offsite_age_target_hours: '26'
+  # Protection tier P1, for the database and the media. Both scheduled restore drills
+  # fail above these limits. They are not alert thresholds.
+  recovery.drill_rpo_target_hours: '24'
+  recovery.drill_rto_target_hours: '24'
   recovery.media_gc_grace_days: '90'

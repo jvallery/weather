@@ -181,6 +181,7 @@ class MediaDrillVerdictTests(unittest.TestCase):
             "exact": True,
             "reconcile": {"weather-media": {"rc": 0}, "weather-originals": {"rc": 0}},
             "rpo_ok": True,
+            "targets_met": True,
             "probes": GOOD_PROBES,
         }
         return driver.verdict(**{**args, **changes})
@@ -201,6 +202,7 @@ class MediaDrillVerdictTests(unittest.TestCase):
             {"exact": False},
             {"reconcile": {"weather-media": {"rc": 3}, "weather-originals": {"rc": 0}}},
             {"rpo_ok": False},
+            {"targets_met": False},
             {"probes": {**GOOD_PROBES, "day_page_mentions_unavailable": False}},
             {"probes": {**GOOD_PROBES, "media_deleted_status": 200}},
             {"probes": {**GOOD_PROBES, "media_original_status": 200}},
@@ -211,26 +213,32 @@ class MediaDrillVerdictTests(unittest.TestCase):
 
     def test_rpo_403_is_absent_only_above_the_newest_present_key(self):
         cands = [
-            {"bucket": bucket, "object_key": f"{bucket}-{i}", "created_epoch": 1000 - i}
+            {
+                "bucket": bucket,
+                "object_key": f"{bucket}-{i}",
+                "created_epoch": 1000 - i,
+                "next_created_epoch": 1001 - i if i else None,
+            }
             for i in range(4)
             for bucket in driver.BUCKETS
         ]
 
         def read(media: list, originals: list, control=(True,)):
             states = [s for pair in zip(media, originals, strict=True) for s in pair]
-            return driver.rpo_read(cands, states, 2000, *control)
+            return driver.rpo_read(cands, states, 2000, 1500, *control)
 
         held = ["present"] * 4
         rpo, failures = read(["403", "present", "present", "404"], held)
         self.assertEqual(failures, [])
-        self.assertEqual(rpo["achieved_rpo_seconds"], 1001)
+        # The oldest object missing for certain counts, also below the newest present one.
+        self.assertEqual(rpo["achieved_rpo_seconds"], 1003)
         media = rpo["buckets"]["weather-media"]
         self.assertEqual(media["newer_catalog_objects_not_yet_in_custody"], 1)
         self.assertEqual(media["newer_absent_by_status"], {"403": 1})
         # One bucket copied a later hour than the other: no gap in either.
         rpo, failures = read(["403", "403", "403", "present"], held)
         self.assertEqual(failures, [])
-        self.assertEqual(rpo["achieved_rpo_seconds"], 1003)
+        self.assertEqual(rpo["achieved_rpo_seconds"], 1002)
         # A gap below the newest copied key of the same bucket is one, in either bucket.
         _, failures = read(["present", "403", "present", "present"], held)
         self.assertEqual(
@@ -246,6 +254,70 @@ class MediaDrillVerdictTests(unittest.TestCase):
         self.assertIsNone(rpo["achieved_rpo_seconds"])
         _, failures = read(held, held, (False, "HEAD failed (403)"))
         self.assertEqual(failures, ["HEAD failed (403)"])
+
+    def test_quiet_bucket_is_not_late_and_a_missing_object_is_dated_by_its_own_age(self):
+        day, now = 86400, 10 * 86400
+        # Nothing was recorded for 30 h, then one object an hour ago.
+        cands = [
+            {
+                "bucket": bucket,
+                "object_key": f"{bucket}-{created}",
+                "created_epoch": created,
+                "next_created_epoch": following,
+            }
+            for bucket in driver.BUCKETS
+            for created, following in ((now - 3600, None), (now - 30 * 3600, now - 3600))
+        ]
+
+        def read(states, replay):
+            return driver.rpo_read(cands, states, now, replay, True)
+
+        # The new object is not copied yet: it is an hour late, not thirty.
+        rpo, failures = read(["403", "present"] * 2, now - 60)
+        self.assertEqual((failures, rpo["achieved_rpo_seconds"]), ([], 3600))
+        self.assertIs(driver.rpo_within(rpo, failures, day), True)
+        # Custody holds everything and the bucket is quiet: the catalog's own point counts.
+        quiet = [c for c in cands if c["next_created_epoch"]]
+        rpo, failures = driver.rpo_read(quiet, ["present"] * 2, now, now - 60, True)
+        self.assertEqual((failures, rpo["achieved_rpo_seconds"]), ([], 60))
+        # An old catalog cannot vouch for what came after it.
+        rpo, failures = driver.rpo_read(quiet, ["present"] * 2, now, now - day - 1, True)
+        self.assertEqual(failures, [])
+        self.assertIs(driver.rpo_within(rpo, failures, day), False)
+        rpo, failures = driver.rpo_read(quiet, ["present"] * 2, now, 0, True)
+        self.assertEqual(len(failures), 2)
+        self.assertIs(driver.rpo_within(rpo, failures, day), None)
+
+    def test_rows_of_one_transaction_can_come_in_either_order(self):
+        now = 10 * 86400
+        for order in (0, 1):
+            with self.subTest(order=order):
+                cands, states = [], []
+                for bucket in driver.BUCKETS:
+                    pair = [("held", "present"), ("late", "403")]
+                    for (key, state), following in zip(
+                        pair[::-1] if order else pair, (None, now - 7200), strict=True
+                    ):
+                        cands.append(
+                            {
+                                "bucket": bucket,
+                                "object_key": key,
+                                "created_epoch": now - 7200,
+                                "next_created_epoch": following,
+                            }
+                        )
+                        states.append(state)
+                rpo, failures = driver.rpo_read(cands, states, now, now - 60, True)
+                self.assertEqual((failures, rpo["achieved_rpo_seconds"]), ([], 7200))
+
+    def test_too_old_and_unreadable_are_different_answers(self):
+        def rpo(*ages):
+            return {"buckets": {str(i): {"achieved_rpo_seconds": a} for i, a in enumerate(ages)}}
+
+        self.assertIs(driver.rpo_within(rpo(86400, 5), [], 86400), True)
+        self.assertIs(driver.rpo_within(rpo(5, 86401), [], 86400), False)
+        self.assertIsNone(driver.rpo_within(rpo(5), ["unreadable"], 86400))
+        self.assertIs(driver.rpo_within(rpo(86401), ["unreadable"], 86400), False)
 
     def test_helper_job_names(self):
         self.assertEqual(helper.job_name("proof-1"), "weather-media-restore-drill-proof-1")

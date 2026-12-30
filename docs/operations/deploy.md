@@ -136,7 +136,10 @@ Argo CD applies it. A rollback of receiver probe settings also restarts that rec
 
 Note the previous pin commit and both digests before a release. To roll back, revert only the pin
 commit, let Argo CD apply it, then repeat the revision, image-ID and public probes. Do not delete the
-namespace, database, PVCs, PVs or buckets to redeploy. Database changes use expand and contract
+namespace, database, PVCs, PVs or buckets to redeploy. Then check the three collectors: a
+StatefulSet does not always replace a pod that never became ready, also after its template is
+reverted, and pictures that were not taken cannot be taken later. Follow
+[collectors after a reverted release](capture.md#collectors-after-a-reverted-release). Database changes use expand and contract
 migrations; restoring data is in [database.md](database.md) and [recovery.md](recovery.md).
 
 If the Application is Degraded on a missing prerequisite, leave the new workload disabled and say

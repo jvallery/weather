@@ -50,14 +50,20 @@ done
 # RPO candidates, before the day scoping below (it changes state only): the newest 40 rows plus
 # the newest row of every hour for 21 days in each bucket, newest first. Custody trails the
 # catalog by more than 40 objects, so the hourly series is what locates the custody frontier of
-# each bucket (resolution 1 h).
+# each bucket (resolution 1 h). next_created_epoch is the bucket's next row after a candidate:
+# the oldest object that can be missing when custody ends at that candidate, however long the
+# bucket was quiet in between.
 q "SELECT coalesce(json_agg(t ORDER BY created_epoch DESC), '[]') FROM (
-  SELECT bucket, object_key, extract(epoch FROM created_at)::bigint AS created_epoch
-  FROM (SELECT * FROM weather.media_asset ORDER BY created_at DESC LIMIT 40) n
-  UNION SELECT bucket, object_key, extract(epoch FROM created_at)::bigint
-  FROM (SELECT DISTINCT ON (bucket, date_trunc('hour', created_at)) bucket, object_key, created_at
-        FROM weather.media_asset WHERE created_at > now() - interval '21 days'
-        ORDER BY bucket, date_trunc('hour', created_at) DESC, created_at DESC) h) t" > /work/rpo-candidates.json
+  WITH a AS (SELECT bucket, object_key, created_at, lead(created_at) OVER
+             (PARTITION BY bucket ORDER BY created_at, object_key) AS next_at FROM weather.media_asset)
+  SELECT bucket, object_key, extract(epoch FROM created_at)::bigint AS created_epoch,
+         extract(epoch FROM next_at)::bigint AS next_created_epoch
+  FROM (SELECT * FROM a ORDER BY created_at DESC, object_key DESC LIMIT 40) n
+  UNION SELECT bucket, object_key, extract(epoch FROM created_at)::bigint,
+         extract(epoch FROM next_at)::bigint
+  FROM (SELECT DISTINCT ON (bucket, date_trunc('hour', created_at)) *
+        FROM a WHERE created_at > now() - interval '21 days'
+        ORDER BY bucket, date_trunc('hour', created_at) DESC, created_at DESC, object_key DESC) h) t" > /work/rpo-candidates.json
 inday="(created_at AT TIME ZONE 'America/Denver')::date = DATE '$day'"
 scoped=$(q "WITH u AS (UPDATE weather.media_asset SET state='unavailable' WHERE state='available' AND NOT ($inday) RETURNING 1) SELECT count(*) FROM u")
 dayrows=$(q "SELECT count(*) FROM weather.media_asset WHERE state='available' AND $inday")

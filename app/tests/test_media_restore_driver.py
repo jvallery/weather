@@ -59,8 +59,45 @@ def load_driver():
     return driver
 
 
+NOW = 1_800_000_000
+DAY = 86400
+
+
 class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_copy_and_receipts_for_unreadable_or_corrupt_objects(self):
+        for failure in (None, 403, 404, 416, "checksum"):
+            with self.subTest(failure=failure):
+                receipt = await self.run_drill(failure=failure)
+                self.assertTrue(receipt["rpo_ok"])
+                self.assertIs(receipt["rpo_within_target"], True)
+
+    async def test_limits_decide_the_verdict_and_are_in_the_receipt(self):
+        for ages, rto, rpo_within, rto_within in (
+            ({}, 60, True, True),
+            ({"weather-media": DAY - 1}, 60, True, True),
+            ({"weather-originals": DAY + 1}, 60, False, True),
+            ({"weather-media": DAY + 1}, 60, False, True),
+            ({}, DAY - 1, True, True),
+            ({}, DAY + 1, True, False),
+        ):
+            with self.subTest(ages=ages, rto=rto):
+                receipt = await self.run_drill(ages=ages, rto=rto, passes=rpo_within and rto_within)
+                # The copy was read well: being too old is not a read failure.
+                self.assertTrue(receipt["rpo_ok"])
+                self.assertIs(receipt["rpo_within_target"], rpo_within)
+                self.assertIs(receipt["rto_within_target"], rto_within)
+                self.assertEqual(receipt["max_rpo_seconds"], DAY)
+                self.assertEqual(receipt["max_rto_seconds"], DAY)
+
+    async def test_an_unreadable_custody_is_not_reported_as_too_old(self):
+        receipt = await self.run_drill(unreadable="still-b", passes=False)
+        self.assertFalse(receipt["rpo_ok"])
+        self.assertIsNone(receipt["rpo_within_target"])
+
+    async def run_drill(self, *, failure=None, ages=None, rto=60, unreadable=None, passes=None):
+        """One run of main(). ages: seconds since custody lacks an object of that bucket."""
+        ages = ages or {}
+        passes = failure is None if passes is None else passes
         digest = hashlib.sha256(b"ok").hexdigest()
         rows = [
             Row("smallest", "weather-media", "still", "still-a", digest, 2, "image/jpeg"),
@@ -68,146 +105,159 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
             Row("extra", "weather-media", "video", "video", digest, 2, "video/mp4"),
             Row("original", "weather-originals", "original", "original", digest, 2, "image/jpeg"),
         ]
-        for failure in (None, 403, 404, 416, "checksum"):
-            with self.subTest(failure=failure), TemporaryDirectory() as directory:
-                root = Path(directory)
-                ready = root / "ready"
-                ready.touch()
-                (root / "drill-day").write_text("2026-10-29\n")
-                (root / "catalog.json").write_text(json.dumps({"start_epoch": 1}))
-                (root / "rpo-candidates.json").write_text(
-                    json.dumps(
-                        [
-                            {
-                                "bucket": "weather-media",
-                                "object_key": "still-b",
-                                "created_epoch": 1,
-                            },
-                            {
-                                "bucket": "weather-originals",
-                                "object_key": "original",
-                                "created_epoch": 1,
-                            },
-                        ]
-                    )
-                )
-
-                marked = [rows[0], rows[2]] if failure else [rows[0]]
-                connection = AsyncMock()
-                connection.execute.side_effect = [
-                    SimpleNamespace(all=lambda: rows),
-                    SimpleNamespace(all=lambda marked=marked: marked),
-                ]
-                engine = MagicMock()
-                engine.connect.return_value.__aenter__.return_value = connection
-                engine.dispose = AsyncMock()
-                spans = []
-
-                async def open_span(key, first, last, size, *, failure=failure, spans=spans):
-                    self.assertEqual((first, last, size), (0, 1, 2))
-                    body = b"ok"
-                    if key == "object-custody/weather-media/video":
-                        if isinstance(failure, int):
-                            raise FakeStoreError(failure)
-                        if failure == "checksum":
-                            body = b"no"  # Same size: only the real SHA-256 can reject this.
-                    span = FakeSpan(body)
-                    spans.append(span)
-                    return span
-
-                custody = SimpleNamespace(
-                    open_span=AsyncMock(side_effect=open_span),
-                    head=AsyncMock(return_value=True),
-                    aclose=AsyncMock(),
-                )
-                # The drill Garage: after the delete, HEAD finds nothing.
-                drill = SimpleNamespace(
-                    _origin="http://127.0.0.1:3900",
-                    bucket="weather-media",
-                    put=AsyncMock(),
-                    delete=AsyncMock(),
-                    head=AsyncMock(return_value=None),
-                    aclose=AsyncMock(),
-                )
-                store_factory = MagicMock(return_value=custody)
-                store_factory.from_environment.return_value = drill
-                modules = {
-                    "sqlalchemy": SimpleNamespace(text=str),
-                    "weather.db.connection": SimpleNamespace(
-                        create_database_engine=lambda engine=engine: engine,
-                        wait_for_database=AsyncMock(),
-                    ),
-                    "weather.publish.objects": SimpleNamespace(
-                        ObjectStore=store_factory, StoreError=FakeStoreError
-                    ),
-                }
-
-                env = {
-                    "JOB_NAME": "weather-media-restore-drill-test",
-                    "CUSTODY_REGION": "test",
-                    "CUSTODY_ACCESS_KEY_ID": "synthetic",
-                    "CUSTODY_SECRET_ACCESS_KEY": "synthetic",
-                }
-                driver = load_driver()
-                log = MagicMock()
-                with (
-                    patch.dict(sys.modules, modules),
-                    patch.dict(os.environ, env),
-                    patch.object(driver, "WORK", root),
-                    patch.object(driver, "Path", side_effect=lambda _, ready=ready: ready),
-                    patch.object(
-                        driver.subprocess,
-                        "run",
-                        return_value=SimpleNamespace(stdout="{}", returncode=0),
-                    ),
-                    patch.object(driver, "probe", return_value=(GOOD_PROBES, 5.0)),
-                    patch.object(driver, "log", log),
-                ):
-                    code = await driver.main()
-
-                receipt = next(
-                    c.kwargs
-                    for c in log.call_args_list
-                    if c.kwargs.get("event") == "weather_media_drill_receipt"
-                )
-                drill.delete.assert_awaited_once_with("still-a")
-                self.assertEqual(receipt["deleted"], "still-a")
-                self.assertEqual(receipt["run"], "weather-media-restore-drill-test")
-                self.assertEqual(
-                    receipt["marked_unavailable_exactly_expected"], failure != "checksum"
-                )
-                # A good RPO read and site probes cannot hide a positive-copy failure.
-                self.assertTrue(receipt["rpo_ok"])
-                media = receipt["buckets"]["weather-media"]
-                self.assertEqual(media["copied"], 3 - int(failure is not None))
-                self.assertEqual(media["custody_missing"], int(failure in (404, 416)))
-                self.assertEqual(media["custody_missing_or_not_allowed"], int(failure == 403))
-                self.assertEqual(
-                    receipt["custody_read_failures"],
-                    [
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ready = root / "ready"
+            ready.touch()
+            (root / "drill-day").write_text("2026-10-29\n")
+            (root / "catalog.json").write_text(
+                json.dumps({"start_epoch": NOW, "replay_epoch": NOW - 60})
+            )
+            candidates = []
+            for bucket, key in (
+                ("weather-media", "still-b"),
+                ("weather-originals", "original"),
+            ):
+                missing = NOW - ages[bucket] if bucket in ages else None
+                if missing:
+                    candidates.append(
                         {
-                            "bucket": "weather-media",
-                            "object_key": "video",
-                            "status": 403,
-                            "reason": "missing or not allowed",
+                            "bucket": bucket,
+                            "object_key": "not-copied",
+                            "created_epoch": missing,
+                            "next_created_epoch": None,
                         }
-                    ]
-                    if failure == 403
-                    else [],
+                    )
+                candidates.append(
+                    {
+                        "bucket": bucket,
+                        "object_key": key,
+                        "created_epoch": NOW - 5 * DAY,
+                        "next_created_epoch": missing,
+                    }
                 )
-                self.assertEqual(receipt["sha256_mismatches"], int(failure == "checksum"))
-                self.assertEqual(
-                    receipt["mismatched_keys"],
-                    ["weather-media/video"] if failure == "checksum" else [],
-                )
-                self.assertEqual(receipt["result"], "fail" if failure else "pass")
-                self.assertEqual(code, 1 if failure else 0)
-                self.assertEqual(drill.put.await_count, 4 - int(failure is not None))
-                if failure:
-                    self.assertNotIn("video", [c.args[0] for c in drill.put.await_args_list])
-                custody.open_span.assert_awaited()
-                self.assertTrue(all(span.closed for span in spans))
-                self.assertFalse((root / "object.tmp").exists())
+            (root / "rpo-candidates.json").write_text(json.dumps(candidates))
+
+            async def head(key):
+                name = key.rsplit("/", 1)[1]
+                if name in ("not-copied", unreadable):
+                    raise FakeStoreError(403)
+                return True
+
+            marked = [rows[0], rows[2]] if failure else [rows[0]]
+            connection = AsyncMock()
+            connection.execute.side_effect = [
+                SimpleNamespace(all=lambda: rows),
+                SimpleNamespace(all=lambda marked=marked: marked),
+            ]
+            engine = MagicMock()
+            engine.connect.return_value.__aenter__.return_value = connection
+            engine.dispose = AsyncMock()
+            spans = []
+
+            async def open_span(key, first, last, size, *, failure=failure, spans=spans):
+                self.assertEqual((first, last, size), (0, 1, 2))
+                body = b"ok"
+                if key == "object-custody/weather-media/video":
+                    if isinstance(failure, int):
+                        raise FakeStoreError(failure)
+                    if failure == "checksum":
+                        body = b"no"  # Same size: only the real SHA-256 can reject this.
+                span = FakeSpan(body)
+                spans.append(span)
+                return span
+
+            custody = SimpleNamespace(
+                open_span=AsyncMock(side_effect=open_span),
+                head=AsyncMock(side_effect=head),
+                aclose=AsyncMock(),
+            )
+            # The drill Garage: after the delete, HEAD finds nothing.
+            drill = SimpleNamespace(
+                _origin="http://127.0.0.1:3900",
+                bucket="weather-media",
+                put=AsyncMock(),
+                delete=AsyncMock(),
+                head=AsyncMock(return_value=None),
+                aclose=AsyncMock(),
+            )
+            store_factory = MagicMock(return_value=custody)
+            store_factory.from_environment.return_value = drill
+            modules = {
+                "sqlalchemy": SimpleNamespace(text=str),
+                "weather.db.connection": SimpleNamespace(
+                    create_database_engine=lambda engine=engine: engine,
+                    wait_for_database=AsyncMock(),
+                ),
+                "weather.publish.objects": SimpleNamespace(
+                    ObjectStore=store_factory, StoreError=FakeStoreError
+                ),
+            }
+
+            env = {
+                "JOB_NAME": "weather-media-restore-drill-test",
+                "CUSTODY_REGION": "test",
+                "CUSTODY_ACCESS_KEY_ID": "synthetic",
+                "CUSTODY_SECRET_ACCESS_KEY": "synthetic",
+            }
+            driver = load_driver()
+            log = MagicMock()
+            with (
+                patch.dict(sys.modules, modules),
+                patch.dict(os.environ, env),
+                patch.object(driver, "WORK", root),
+                patch.object(driver, "Path", side_effect=lambda _, ready=ready: ready),
+                patch.object(
+                    driver.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(stdout="{}", returncode=0),
+                ),
+                patch.object(driver, "probe", return_value=(GOOD_PROBES, NOW + rto)),
+                patch.object(driver.time, "time", return_value=NOW),
+                patch.object(driver, "log", log),
+            ):
+                code = await driver.main()
+
+            receipt = next(
+                c.kwargs
+                for c in log.call_args_list
+                if c.kwargs.get("event") == "weather_media_drill_receipt"
+            )
+            drill.delete.assert_awaited_once_with("still-a")
+            self.assertEqual(receipt["deleted"], "still-a")
+            self.assertEqual(receipt["run"], "weather-media-restore-drill-test")
+            self.assertEqual(receipt["marked_unavailable_exactly_expected"], failure != "checksum")
+            media = receipt["buckets"]["weather-media"]
+            self.assertEqual(media["copied"], 3 - int(failure is not None))
+            self.assertEqual(media["custody_missing"], int(failure in (404, 416)))
+            self.assertEqual(media["custody_missing_or_not_allowed"], int(failure == 403))
+            self.assertEqual(
+                receipt["custody_read_failures"],
+                [
+                    {
+                        "bucket": "weather-media",
+                        "object_key": "video",
+                        "status": 403,
+                        "reason": "missing or not allowed",
+                    }
+                ]
+                if failure == 403
+                else [],
+            )
+            self.assertEqual(receipt["sha256_mismatches"], int(failure == "checksum"))
+            self.assertEqual(
+                receipt["mismatched_keys"],
+                ["weather-media/video"] if failure == "checksum" else [],
+            )
+            self.assertEqual(receipt["result"], "pass" if passes else "fail")
+            self.assertEqual(code, 0 if passes else 1)
+            self.assertEqual(drill.put.await_count, 4 - int(failure is not None))
+            if failure:
+                self.assertNotIn("video", [c.args[0] for c in drill.put.await_args_list])
+            custody.open_span.assert_awaited()
+            self.assertTrue(all(span.closed for span in spans))
+            self.assertFalse((root / "object.tmp").exists())
+            return receipt
 
     async def test_fetch_only_treats_404_and_416_as_missing(self):
         driver = load_driver()

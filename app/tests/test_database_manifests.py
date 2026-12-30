@@ -318,7 +318,7 @@ class DatabaseManifestTests(unittest.TestCase):
                 runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
                 runner.editorial_credentials = {"user": "editor-test"}
                 runner.source_host = "recovered-pg-ro"
-                runner.receipt, runner.max_rpo = {}, 93600
+                runner.receipt, runner.max_rpo, runner.max_rto = {}, 86400, 86400
                 runner.get_copy = Mock(return_value=None)
                 runner.create, runner.delete = Mock(), Mock()
                 point = drill.now() - dt.timedelta(minutes=5)
@@ -368,6 +368,73 @@ class DatabaseManifestTests(unittest.TestCase):
                     {"copy": 4 - missing_history, "source": 4},
                 )
 
+    def test_drill_fails_above_either_24_hour_limit(self):
+        cronjob = yaml.safe_load((ROOT / "deploy/k8s/restore-drill/cronjob.yaml").read_text())
+        pod = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        environment = {
+            e["name"]: e.get("value", "restore-drill-test") for e in pod["containers"][0]["env"]
+        }
+        started = dt.datetime(2026, 12, 29, 11, 40, tzinfo=dt.UTC)
+        # The CronJob's values, then the defaults of a run without them.
+        for drop in ((), ("MAX_RPO_SECONDS", "MAX_RTO_SECONDS")):
+            for rpo, rto, passes in (
+                (86399, 60, True),
+                (86400, 60, True),
+                (86401, 60, False),
+                (60, 86399, True),
+                (60, 86401, False),
+            ):
+                with (
+                    self.subTest(rpo=rpo, rto=rto, defaults=bool(drop)),
+                    patch.dict(
+                        os.environ,
+                        {k: v for k, v in environment.items() if k not in drop},
+                        clear=True,
+                    ),
+                    patch.object(drill, "Kube"),
+                    patch.object(Path, "read_text", return_value="unused"),
+                    patch.object(drill.ssl, "create_default_context"),
+                    patch("builtins.print"),
+                ):
+                    runner = drill.Drill()
+                    runner.get_copy = Mock(return_value=None)
+                    runner.create, runner.delete = Mock(), Mock()
+                    point = started - dt.timedelta(seconds=rpo)
+                    runner.wait_healthy = Mock(return_value=point)
+                    clock = [started, started, started + dt.timedelta(seconds=rto)]
+                    counts = {
+                        "rows": dict.fromkeys((*drill.WHOLE, *drill.WINDOWED), 1),
+                        "in_recovery": False,
+                        "vector": "0.8.7",
+                        "vector_default": "0.8.7",
+                        "newest_rapid_wind": point,
+                    }
+                    with (
+                        patch.object(
+                            drill, "now", side_effect=lambda c=clock: c.pop(0) if c[1:] else c[0]
+                        ),
+                        patch.object(
+                            drill,
+                            "counts",
+                            AsyncMock(
+                                side_effect=lambda *_a, c=counts: {**c, "rows": {**c["rows"]}}
+                            ),
+                        ),
+                        patch.object(
+                            drill,
+                            "history_counts",
+                            AsyncMock(return_value=dict.fromkeys(drill.HISTORY, 1)),
+                        ),
+                    ):
+                        self.assertEqual(runner.run(), passes)
+                    receipt = runner.receipt
+                    self.assertNotIn("error", receipt)
+                    self.assertEqual((receipt["rpo_seconds"], receipt["rto_seconds"]), (rpo, rto))
+                    self.assertEqual(receipt["max_rpo_seconds"], 86400)
+                    self.assertEqual(receipt["max_rto_seconds"], 86400)
+                    self.assertEqual(receipt["rpo_within_target"], rpo <= 86400)
+                    self.assertEqual(receipt["rto_within_target"], rto <= 86400)
+
     def test_history_failure_preserves_evidence_and_refuses_primary_service(self):
         for host in ("recovered-pg-rw", "recovered-pg-ro"):
             with self.subTest(host=host):
@@ -375,7 +442,7 @@ class DatabaseManifestTests(unittest.TestCase):
                 runner.name, runner.ca, runner.credentials = drill.COPY, "unused", {}
                 runner.editorial_credentials = {"user": "editor-test"}
                 runner.source_host = host
-                runner.receipt, runner.max_rpo = {}, 93600
+                runner.receipt, runner.max_rpo, runner.max_rto = {}, 86400, 86400
                 runner.get_copy = Mock(return_value=None)
                 runner.create, runner.delete = Mock(), Mock()
                 point = drill.now() - dt.timedelta(minutes=5)

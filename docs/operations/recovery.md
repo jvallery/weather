@@ -44,8 +44,12 @@ database URL. See [Rehearsal status](#rehearsal-status) for the scope of the pro
    use prune. A live scale alone is not durable: automated self-heal can undo it.
    The migration hook is also a writer; do not let a full application sync run it
    against the old database or an unverified copy.
-4. Fence the receiver, scheduler, each pipeline, intel, editor writes, migrations
-   and any active maintenance Jobs. Stop collectors if staging cannot safely
+4. Fence every writer: `tempest-receiver`, `scheduler`, `pipeline-skycam-east`,
+   `pipeline-skycam-west`, `pipeline-frontyard-1`, `intel`, `media-maintenance`,
+   editor writes through `api`, migrations and any active maintenance Jobs.
+   `media-maintenance` is easy to miss: every two minutes it resolves pending
+   uploads against the catalog and both buckets, with the writer keys.
+   `weather-preview` only reads the database. Stop collectors if staging cannot safely
    hold the outage. Preserve the receiver spool and staging claims; never clear
    them to restart. Record the last acknowledged receipt and the stopped-writer
    time. Verify processes and database sessions, not just desired replicas.
@@ -157,7 +161,7 @@ Prepare one reviewed configuration change while clients remain stopped:
 | Host | Set `DATABASE_HOST=<recovery-name>-rw` on every application client, including the migration process. The value is a short, lowercase Service name in the same namespace, at most 63 characters, starting with a letter and ending in `-rw` or `-ro`. Empty values, URLs, ports, paths, IPs, wildcards and qualified domains fail configuration without fallback. Never redirect the old CNPG-owned Service. |
 | Trust | Project `<recovery-name>-ca` into each client's `ca.crt`, keeping hostname verification. The old `weather-pg-ca` does not establish trust in a new CNPG CA. |
 | Roles | Retain the role names and existing `weather-pg-{migrator,ingest,worker,api,editor}` references; their names need not match the new Cluster. Restore role/password alignment through CNPG's declared management and test logins without reading values. Set `bootstrap.recovery.database: weather`, `owner: weather_migrator` and `secret.name: weather-pg-migrator` in the replacement manifest before creating it; the owner is not one of the four managed application roles. The unmodified drill instead preserves historical role state. |
-| Network | Admit the new `cnpg.io/cluster` selector in client egress and replacement ingress/replication policies; cover the API/editor, preview, receiver, scheduler, pipelines, intel and migrator. Do not widen to the whole namespace. |
+| Network | Admit the new `cnpg.io/cluster` selector in client egress and replacement ingress/replication policies; cover the API/editor, preview, receiver, scheduler, pipelines, intel, media maintenance and migrator. Do not widen to the whole namespace. |
 | Operational readers | Update the role-login acceptance Job, backup schedule and NAS/offsite drill source and comparison target. Do not leave future drills testing the abandoned history. |
 
 In an isolated test, require a real application read through the new Service and
@@ -176,20 +180,22 @@ file names unchanged. CA renewal is still read on every new connection.
 
 | Client | Manifest / CA projection |
 |---|---|
-| Migrator, including the Alembic process | `deploy/k8s/migrate/migrate.yaml`, `database` volume |
-| Receiver and receipt drain | `deploy/k8s/receiver/receiver.yaml`, `database` volume |
-| Scheduler and its queued jobs | `deploy/k8s/scheduler/scheduler.yaml`, `database` volume |
-| All three pipelines | Each Deployment in `deploy/k8s/pipeline/deployments.yaml`, `database` volume |
-| Intel | `deploy/k8s/intel/intel.yaml`, `database` volume |
-| API and editor listener | `deploy/k8s/application.yaml`, **both** `database` and `database-editor` volumes; both engines use the same `DATABASE_HOST` |
-| Preview readers | `deploy/k8s/preview/preview.yaml`, `database` volume |
+| `weather-migrate`: migrator, including the Alembic process | `deploy/k8s/migrate/migrate.yaml`, `database` volume |
+| `tempest-receiver`: receiver and receipt drain | `deploy/k8s/receiver/receiver.yaml`, `database` volume |
+| `scheduler` and its queued jobs | `deploy/k8s/scheduler/scheduler.yaml`, `database` volume |
+| The three pipelines: `pipeline-skycam-east`, `pipeline-skycam-west`, `pipeline-frontyard-1` | Each Deployment in `deploy/k8s/pipeline/deployments.yaml`, `database` volume |
+| `intel` | `deploy/k8s/intel/intel.yaml`, `database` volume |
+| `media-maintenance`: scheduled upload-intent recovery and inventories | `deploy/k8s/media-maintenance/deployment.yaml`, `database` volume |
+| `api`: API and editor listener | `deploy/k8s/application.yaml`, **both** `database` and `database-editor` volumes; both engines use the same `DATABASE_HOST` |
+| `weather-preview`: preview readers | `deploy/k8s/preview/preview.yaml`, `database` volume |
 | One-off CLI / maintenance clients | Publication, reconciliation, reprojection, pipeline and scheduler commands use the same engine; render each Job with the same host/CA pair before running it |
 
 NetworkPolicies are additive. Inventory **all** matching policies, not only the
 shared one. The exact database selector appears in
 `deploy/k8s/database/network-policies.yaml` (shared client egress and instance
 ingress/replication), `migrate/migrate.yaml`, `receiver/receiver.yaml`,
-`scheduler/scheduler.yaml`, and `pipeline/network-policy.yaml` under `deploy/k8s`.
+`scheduler/scheduler.yaml`, `media-maintenance/network-policy.yaml` and
+`pipeline/network-policy.yaml` under `deploy/k8s`.
 Create separately named policies for the replacement's ingress and replication;
 retain the original Cluster's policy. Update every matching client egress rule to
 the intended target, without admitting the whole namespace. Also check placement
@@ -199,7 +205,7 @@ Operational readers have separate bindings:
 
 - `deploy/acceptance/restore/role-logins.yaml`: set `PGHOST` to the replacement
   primary and project its CA at `/auth/ca.crt`. Keep `PGSSLMODE=verify-full`.
-- `deploy/k8s/restore-drill/cronjob.yaml`: the production comparison reader uses
+- `weather-pg-restore-drill` (`deploy/k8s/restore-drill/cronjob.yaml`): the production comparison reader uses
   `DATABASE_HOST`, defaulting to `weather-pg-ro`. Set it to the replacement's
   `-ro` Service and project the replacement CA into `database`. The copy target
   remains separate. The default path remains compatible with an older application
@@ -282,9 +288,10 @@ bulk missing-object circuit breaker is a stop, not proof of individual loss.
 Increase `--max-missing-ratio` only after verifying the exact genuinely lost set;
 it changes catalog availability. Retain that set and confirm no other rows changed.
 These CLI invocations were **not run in the current walkthrough**: it created no
-restored media destination. The scheduled media drill's startup-isolation gate
-needs repair; the current metadata evidence is the code and synthetic check
-listed below, not a new full media restore.
+restored media destination. The scheduled media drill does run both, on one day's
+objects that it wrote with metadata into its own empty store; it passed on
+2026-12-30, with its startup-isolation gate repaired. That proves neither a full
+bucket restore nor the metadata replacement described above.
 
 ### 6. Cut over and prove the result (not rehearsed; do not run in a drill)
 
@@ -304,9 +311,15 @@ asset must fail closed, originals must return 404, and the request-time
 600-second privacy guard must still hold. Do not expose the older catalog until
 post-point privacy changes have been reconciled.
 
-Resume one receiver, one scheduler, one pipeline per
-camera and intel deliberately; verify fresh telemetry, receipt drain, new
-publication and archiving. Restore collectors and schedules to their recorded
+Resume `tempest-receiver`, `scheduler`, one pipeline per camera
+(`pipeline-skycam-east`, `pipeline-skycam-west`, `pipeline-frontyard-1`) and
+`intel` deliberately, one replica each; verify fresh telemetry, receipt drain, new
+publication and archiving. Then allow editor writes through `api`. Resume
+`media-maintenance` last, because it marks uploads that it cannot resolve as
+orphaned: first check its database and media endpoint bindings, then that
+`weather_media_maintenance_last_success_timestamp_seconds{stage="cycle"}` advances
+over two cycles (two minutes each). A Ready pod does not prove a pass.
+`weather-preview` came back with the readers. Restore collectors and schedules to their recorded
 settings, leaving destructive cleanup stopped until step 3's inventory is settled.
 Re-enable automated sync through its owning Git configuration only when Weather's
 desired state matches the recovered system. Verify the intended revision,
@@ -509,10 +522,22 @@ about 15 minutes; recovery and copy time depend on the selected data and source.
 
 **RTO** (`rto_seconds`) runs from the driver's start (catalog copy ready) to the
 first rendered day page; `rto_with_catalog_seconds` counts from the start of the
-catalog restore. **RPO** is the drill start minus the creation time of the newest
-catalog object that custody holds. The two buckets are judged separately, because
-custody copies them one after the other; the drill reports the larger RPO. The
-candidates are the newest 40 rows of the restored catalog plus each bucket's newest
+catalog restore. **RPO** is the age, at the drill start, of the oldest catalog object
+that custody lacks: the first catalog row after the newest one custody holds, which is
+at most an hour early. When custody lacks nothing, the RPO is the age of the restored
+catalog's own recovery point, so a day on which nothing was recorded is not a late
+copy. The two buckets are judged separately, because
+custody copies them one after the other; the drill reports the larger RPO.
+
+**Limits.** RPO and `rto_with_catalog_seconds` may each be at most 24 hours
+(`recovery.drill_rpo_target_hours` and `recovery.drill_rto_target_hours` in
+`ConfigMap/weather-database-policy`, passed to the drill in seconds), the same as for
+the database drill. Above either, the drill fails. The receipt keeps two failures
+apart: `rpo_ok: false` with `rpo_failures` means that custody could not be read well
+enough to judge, `rpo_within_target: false` that the copy is too old (`null`: not
+known). These limits are not the thresholds of the alerts on the age of the copies.
+
+The candidates are the newest 40 rows of the restored catalog plus each bucket's newest
 of every hour for 21 days. A positive control (HEAD on a key just copied) must succeed.
 
 ## Recorded drills
@@ -559,8 +584,9 @@ The first run of the scheduled drill: a Job created from the CronJob.
 | RPO (achieved) | 53142 s (14.8 h). The newest custody object is from 2026-11-16T16:03:53Z, and 52 newer production keys are not yet in custody. 488 older keys were checked, with 0 403s on expected-present keys |
 | Cleanup | `kubectl --context <context> -n weather get all,pvc,pv,secret,networkpolicy,configmap -l weather.vallery.net/restore-drill=20261117k` returns nothing. The drill Garage was pod-local and is gone |
 
-No RTO or RPO target has been set for weather media. The values above are
-measured results, and a future media target remains a proposal. At the time
+When these drills ran, no RTO or RPO target was set for weather media, and RPO was
+the age of the newest object in custody. The limits above apply since 2026-12-30.
+At the time
 of this drill, the catalog base from the historical B2 store was older
 than the copied media. The recorded catalog recovery point was 2026-10-31,
 and the measured media RPO was 14.8 hours. The separate offsite-only database proof
