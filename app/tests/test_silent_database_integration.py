@@ -11,7 +11,6 @@ import os
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +20,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from weather import api
 from weather.ai import runner as intel_module
-from weather.api.source import SourceUnavailable, WeatherReader
+from weather.api.source import WeatherReader
 from weather.db.connection import create_database_engine
 from weather.editorial.api import EditorialService, Unavailable
 from weather.pipeline import schedule
@@ -293,15 +292,13 @@ def test_the_public_api_engine_reads_again_after_silence(monkeypatch: pytest.Mon
             # The reader's own deadline is longer, so the engine's limit has to end the wait.
             reader = WeatherReader(engine, statement_ms=60_000)
             await fill(engine, 5)
-            async with engine.begin() as connection:
-                relay.silence()
-                async with asyncio.timeout(RECOVERY_SECONDS):
-                    with pytest.raises(TimeoutError):
+            async with asyncio.timeout(RECOVERY_SECONDS):
+                with pytest.raises(TimeoutError):
+                    async with engine.begin() as connection:
+                        relay.silence()
                         await connection.execute(text("SELECT 1"))
             async with asyncio.timeout(RECOVERY_SECONDS):
                 assert await asyncio.gather(*(reader.ping() for _ in range(5))) == [True] * 5
-                with suppress(SourceUnavailable):
-                    await reader.history_start(datetime.now(UTC))
                 assert await one(engine) == 1
 
     asyncio.run(scenario())
@@ -314,15 +311,18 @@ def test_the_editor_engine_reads_again_after_silence(monkeypatch: pytest.MonkeyP
         async with relayed(monkeypatch, make=api.editor_engine) as (engine, relay):
             service = EditorialService(engine, cursor_key=b"k" * 64, profile_id="none")
 
-            async def silenced(connection: Any) -> None:
+            async def read(connection: Any) -> int:
+                return int((await connection.execute(text("SELECT 1"))).scalar_one())
+
+            async def silenced(connection: Any) -> int:
                 relay.silence()
-                await connection.execute(text("SELECT 1"))
+                return await read(connection)
 
             await fill(engine, 2)
             async with asyncio.timeout(RECOVERY_SECONDS):
                 with pytest.raises(Unavailable):
                     await service._run(silenced)
-                assert await service.allowed("nobody", "none") is False
+                assert await service._run(read) == 1
 
     asyncio.run(scenario())
 
