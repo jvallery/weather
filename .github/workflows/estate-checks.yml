@@ -1,5 +1,5 @@
 # Reusable workflow "estate-ci checks", vendored from jvallery/estate-ci
-# .github/workflows/checks.yml at d1dbaa83b7f745fc89784b7c70f120ad7ab1e327.
+# .github/workflows/checks.yml at 0fbd788dfdad89187eb6a398da7dae7161b39dd8.
 # estate-ci is private, and GitHub lets only private repositories of the same
 # owner call a private repository's reusable workflows, so this public repository
 # keeps its own copy and calls it as ./.github/workflows/estate-checks.yml.
@@ -42,6 +42,10 @@ on:
         description: true runs no command; the job succeeds with a notice, so its context still reports
         type: boolean
         default: false
+      repeat-new-tests:
+        description: On pull_request, repeat the added or changed Python tests under load. "auto", or the command that takes a test file; empty is off
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -52,12 +56,12 @@ jobs:
     runs-on: ${{ inputs.runner != '' && inputs.runner || format('{0}-ci', github.event.repository.name) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
-      - name: not run (path classes)
+      - name: not run (skip)
         if: ${{ inputs.skip }}
         shell: bash
         env:
           NAME: ${{ inputs.name }}
-        run: echo "::notice title=$NAME not run::No path this check reads changed (estate-ci changes.yml); the check passes without running."
+        run: echo "::notice title=$NAME not run::Its caller found that this check need not run (input skip); the check passes without running."
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ !inputs.skip }}
         with:
@@ -84,4 +88,29 @@ jobs:
               "$ESTATE_CI/sidecar-run.sh" job <<< "$RUN"
           else
             bash -euo pipefail -c "$RUN"
+          fi
+      # The plan is made here, because a job image can lack git. No changed test: no request to the job container.
+      - name: repeat new tests
+        if: ${{ !inputs.skip && inputs.repeat-new-tests != '' && github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          REPEAT_RUN: ${{ inputs.repeat-new-tests }}
+          IN_JOB_IMAGE: ${{ inputs.in-job-image }}
+          POSTGRES: ${{ inputs.postgres }}
+          ENV_NAMES: ${{ inputs.env-names }} CI GITHUB_SHA GITHUB_REF GITHUB_REPOSITORY GITHUB_EVENT_NAME REPEAT_RUN REPEAT_PLAN
+          TIMEOUT_MINUTES: 5
+        run: |
+          set -euo pipefail
+          export REPEAT_PLAN="$RUNNER_TEMP/repeat-new-tests.json"
+          python3 "$ESTATE_CI/repeat-new-tests.py" --plan "$REPEAT_PLAN"
+          [[ -s "$REPEAT_PLAN" ]] || exit 0
+          if [[ "$POSTGRES" == true ]]; then
+            eval "$("$ESTATE_CI/wait-postgres.sh")"
+            ENV_NAMES+=" PGHOST PGPORT PGUSER PGDATABASE DATABASE_URL"
+          fi
+          repeat="python3 $ESTATE_CI/repeat-new-tests.py --run \"\$REPEAT_RUN\" --from \"\$REPEAT_PLAN\""
+          if [[ "$IN_JOB_IMAGE" == true ]]; then
+            "$ESTATE_CI/sidecar-run.sh" job <<< "$repeat"
+          else
+            bash -euo pipefail -c "$repeat"
           fi
