@@ -16,7 +16,6 @@ from weather.publish import catalog, metrics
 from weather.publish.model import (
     MEDIA_BUCKET,
     Product,
-    ProductChanged,
     ProductError,
     ProductFile,
     StagedObject,
@@ -534,6 +533,8 @@ def test_multipart_completion_is_conditional(tmp_path: Path, abort_status: int) 
 def test_a_file_that_is_not_the_prepared_one_is_refused_before_anything_is_recorded(
     tmp_path: Path, change: str
 ) -> None:
+    from weather.publish.model import ProductChanged
+
     class Untouched:
         def __getattr__(self, name: str) -> Any:
             raise AssertionError("the catalog or the store was reached")

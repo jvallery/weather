@@ -15,13 +15,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from prometheus_client import REGISTRY
 from weather.pipeline import finalize, metrics, render, schedule
 from weather.pipeline.finalize import RESULT, HashedBlocks
 from weather.pipeline.intake import Expected, FrameDeferred
 from weather.pipeline.recipe import Recipe
 from weather.pipeline.render import SegmentJob
 from weather.pipeline.worker import PipelineConfig, Worker
-from weather.publish.model import ProductChanged, ProductFile
+from weather.publish.model import ProductError, ProductFile
 from weather.publish.publisher import Publisher, describe
 
 CAMERA = "skycam_east"
@@ -375,16 +376,21 @@ def test_a_film_whose_file_changed_after_its_check_is_prepared_again(
     worker, row = _worker(tmp_path), _row()
     worker.publisher = Store(None, {})  # type: ignore[arg-type]
     worker.weather = SimpleNamespace(summary=done)  # type: ignore[assignment]
-    counted = metrics.OUTPUT_FAILURES.labels(CAMERA, "publish")
-    before = counted._value.get()
+
+    def counted() -> float:
+        labels = {"camera": CAMERA, "stage": "publish"}
+        name = "weather_pipeline_output_verify_failures_total"
+        return REGISTRY.get_sample_value(name, labels) or 0
+
+    before = counted()
 
     async def scenario() -> None:
         prepare()
         path = directory / "out" / damaged
         path.write_bytes(b"X" + path.read_bytes()[1:])  # one byte, after the check
-        with pytest.raises(ProductChanged):
+        with pytest.raises(ProductError, match="changed"):
             await worker._finalize(row, renderer, NOW, [""])
-        assert published == [] and counted._value.get() == before + 1
+        assert published == [] and counted() == before + 1
         assert not (directory / RESULT).exists()
         await worker._finalize(row, renderer, NOW, [""])
 
