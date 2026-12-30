@@ -22,6 +22,7 @@ from . import catalog, metrics
 from .model import (
     Committed,
     Product,
+    ProductChanged,
     ProductError,
     ProductFile,
     Staged,
@@ -62,12 +63,20 @@ def _hash_file(path: Path) -> tuple[str, int]:
 
 
 async def describe(product: Product, file: ProductFile) -> StagedObject:
-    """Hash the local bytes; the content address is derived from this hash alone."""
+    """Hash the local bytes; the content address is derived from this hash alone, so a file that is
+    not the one that was prepared is refused here, before anything is recorded or uploaded."""
     if file.data is not None:
         sha256, size = hashlib.sha256(file.data).hexdigest(), len(file.data)
     else:
         assert file.path is not None
-        sha256, size = await asyncio.to_thread(_hash_file, file.path)
+        try:
+            sha256, size = await asyncio.to_thread(_hash_file, file.path)
+        except FileNotFoundError:
+            if file.prepared is None:
+                raise
+            raise ProductChanged from None
+    if file.prepared not in (None, (sha256, size)):
+        raise ProductChanged
     if size <= 0:
         raise ReadbackFailed("Empty object")
     return StagedObject(

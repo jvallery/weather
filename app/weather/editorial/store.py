@@ -77,6 +77,8 @@ INSERT_REVISION_SQL = """INSERT INTO weather.editorial_revision(subject_id,revis
   event_revision,poster_frame)
 VALUES(:id,:revision,:public_revision,:description,:media,:evidence,CAST(:public AS varchar[]),
   CAST(:private AS varchar[]),:favorite,:note,:event_revision,:poster_frame)"""
+CREATED_SQL = """SELECT input FROM weather.editorial_audit
+WHERE subject_id=:id AND action='manual_event' ORDER BY recorded_at LIMIT 1"""
 AUDIT_SQL = """INSERT INTO weather.editorial_audit(subject_id,action,actor,reason,old_revision,
   new_revision,input,media_sha256,evidence_hash,evidence_ids,event_revision)
 VALUES(:id,:action,:actor,:reason,:old,:new,CAST(:input AS jsonb),:media,:evidence,
@@ -482,18 +484,29 @@ async def create_event(
     """A standalone manual annotation: labelled manual, attributed human, audited."""
     if body.end > now - MANUAL_EMBARGO:
         raise Invalid("A manual event must have ended at least 600 s ago")
-    event_id, event_revision = await events.write_manual(
-        connection,
-        author=actor,
-        reason=body.reason,
-        label=body.label,
-        basis=body.basis,
-        start=body.start,
-        end=body.end,
-        camera=body.camera,
-        evidence=tuple(body.evidence_ids),
-        now=now,
-    )
+    try:
+        event_id, event_revision = await events.write_manual(
+            connection,
+            author=actor,
+            reason=body.reason,
+            label=body.label,
+            basis=body.basis,
+            start=body.start,
+            end=body.end,
+            camera=body.camera,
+            evidence=tuple(body.evidence_ids),
+            request_id=body.request_id,
+            now=now,
+        )
+    except events.AlreadyRecorded as error:
+        # The answer to the first request was lost: give it again, if this is the same event.
+        written = await _one(connection, CREATED_SQL, id=error.event_id)
+        if written is None or written["input"] != body.model_dump(mode="json"):
+            raise Invalid(
+                f"This event was already stored as {error.event_id} with other content; open it to"
+                " correct it, or clear the form to write another one"
+            ) from None
+        return await read(connection, error.event_id)
     await _bump(connection, event_id, "event", 0)
     await _append(
         connection,

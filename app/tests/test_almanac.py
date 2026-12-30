@@ -366,3 +366,62 @@ def test_web_almanac_fixtures_match_the_server_models() -> None:
     for path in sorted(fixtures.glob("almanac-*.json")):
         Almanac.model_validate_json(path.read_text())
     assert len(list(fixtures.glob("almanac-*.json"))) >= 2
+
+
+def comparison(days: int, other: int, end: str = "2026-07-01") -> dict[str, str]:
+    """The last `days` local days before `end` against the `other` days before those."""
+    last = date.fromisoformat(end)
+    middle = last - timedelta(days=days)
+    bounds = [weather_day(d).start for d in (middle - timedelta(days=other), middle, last)]
+    return {
+        "product": "comparison",
+        "metric": "temperature",
+        "statistic": "mean",
+        "comparison_start": utc(bounds[0]),
+        "comparison_end": utc(bounds[1]),
+        "start": utc(bounds[1]),
+        "end": utc(bounds[2]),
+    }
+
+
+# Ending in July, 184 days begin in standard time: one clock change makes the total an hour short of
+# whole days, or an hour more when the periods end in December.
+@pytest.mark.parametrize("end", ["2026-07-01", "2026-12-15", "2026-03-09", "2026-11-02"])
+@pytest.mark.parametrize(("days", "other"), [(184, 184), (366, 2), (2, 366), (183, 185)])
+def test_the_longest_comparison_is_counted_in_local_days(end: str, days: int, other: int) -> None:
+    reader = Reader()
+    (item,) = read(reader, **comparison(days, other, end)).items
+    assert (len(item.first.missing_days), len(item.second.missing_days)) == (days, other)
+    # One read for each period: reading each twice took longer than the request may.
+    assert [len(bins.bounds) - 1 for bins in reader.bins] == [days, other]
+    with pytest.raises(PublicError) as error:
+        read(reader, **comparison(days, other + 1, end))
+    assert error.value.code == "range_too_large"
+    assert other + 1 > 366 or "368 local days" in error.value.message
+
+
+def test_a_period_is_the_sum_of_its_days() -> None:
+    first, middle = day("2026-03-08")  # 23 hours
+    _, end = day("2026-03-09")
+    reader = Reader()
+    reader.rows[first] = row(first, support=82800.0, mean=10.0, minimum=1.0, maximum=20.0)
+    reader.rows[middle] = row(
+        middle, support=43200.0, mean=22.0, minimum=-3.0, maximum=30.0, digest="b"
+    )
+    query = {
+        "product": "comparison",
+        "metric": "temperature",
+        "start": utc(first),
+        "end": utc(end),
+        "comparison_start": utc(first),
+        "comparison_end": utc(middle),
+    }
+    values = {}
+    for statistic in ("mean", "min", "max"):
+        (item,) = read(reader, **query, statistic=statistic).items
+        values[statistic] = item.first.value
+        assert item.first.coverage.support_seconds == 126000
+        assert item.first.coverage.expected_seconds == 169200
+        assert item.first.evidence_count == 2 and item.first.partial_days == [date(2026, 3, 9)]
+    weighted = (10.0 * 82800 + 22.0 * 43200) / 126000
+    assert values == {"mean": pytest.approx(weighted), "min": -3.0, "max": 30.0}

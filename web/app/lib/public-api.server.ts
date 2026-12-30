@@ -101,7 +101,8 @@ export async function archiveRead(request: Request, params: URLSearchParams) {
 }
 
 export async function almanacRead(request: Request, params: URLSearchParams) {
-  return publicReadResult("/api/v1/weather/almanac", parseAlmanac, request.signal, params);
+  // Records and comparisons over a year take several seconds on the database, like History's year view.
+  return publicReadResult("/api/v1/weather/almanac", parseAlmanac, request.signal, params, LOADER_BUDGET_MS);
 }
 export async function metricRegistryRead(request: Request) {
   return publicRead("/api/v1/weather/metrics", parseRegistry, request.signal);

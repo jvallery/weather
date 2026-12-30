@@ -1030,3 +1030,33 @@ def test_search_integrity_vectors_map_to_tests() -> None:
     }
     for case, name in COVERED.items():
         assert name in definitions, case
+
+
+def test_rows_follow_the_catalog_before_the_withdrawal_job_runs() -> None:
+    """The stored document still names the old poster, or a film withdrawn a second ago."""
+    at = datetime(2026, 7, 1, tzinfo=UTC)
+    kept, gone, unknown, poster = (UUID(int=n) for n in range(1, 5))
+    documents = [
+        {"id": UUID(int=10 + n), "video_id": v, "poster_asset_id": UUID(int=99)}
+        for n, v in enumerate((kept, gone, unknown, kept))
+    ]
+    films = [
+        {"id": kept, "withdrawn": False, "poster_asset_id": poster},
+        {"id": gone, "withdrawn": True, "poster_asset_id": None},
+    ]
+
+    class Session(SearchSession):
+        async def _rows(self, sql: str, parameters: Any) -> list[Any]:
+            if "public_api.videos" in sql:
+                assert parameters == {"ids": [kept, gone, unknown]}
+                return films
+            return documents
+
+    session = Session(None, time.monotonic() + 5)  # type: ignore[arg-type]
+    for rows in (
+        run(session.hydrate([d["id"] for d in documents])),  # type: ignore[misc]
+        run(session.newest(Filters(at, at), 5)),
+    ):
+        assert [(r["video_id"], r["poster_asset_id"]) for r in rows] == [
+            (kept, poster), (unknown, None), (kept, poster),
+        ]

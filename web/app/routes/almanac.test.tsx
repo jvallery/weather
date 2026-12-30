@@ -25,11 +25,11 @@ test("local dates become America/Denver midnights across both DST changes", () =
 
 test("visitor parameters become one explicit, bounded almanac request", () => {
   const { params } = almanacSelection(new URL("https://weather.example/weather/almanac/?product=comparison&from=2026-03-08&to=2026-03-08&compare=high"), NOW);
-  expect(Object.fromEntries(params)).toEqual({
+  expect(Object.fromEntries(params!)).toEqual({
     product: "comparison", start: "2026-03-08T07:00:00Z", end: "2026-03-09T06:00:00Z", metric: "temperature", statistic: "max",
     comparison_start: "2026-03-07T07:00:00Z", comparison_end: "2026-03-08T07:00:00Z",
   });
-  const records = almanacSelection(new URL("https://weather.example/weather/almanac/"), NOW).params;
+  const records = almanacSelection(new URL("https://weather.example/weather/almanac/"), NOW).params!;
   expect([records.get("product"), records.get("metric"), records.get("statistic"), records.get("start"), records.get("end")]).toEqual(["record", "temperature", "max", "2026-08-04T06:00:00Z", "2026-11-02T07:00:00Z"]);
   expect(records.has("comparison_start")).toBe(false);
   for (const query of ["product=normals", "record=hottest", "from=2026-02-30", "from=2025-01-01&to=2026-01-02", "from=2026-03-09&to=2026-03-08"]) {
@@ -96,4 +96,34 @@ test("the rose and calendar have table alternatives with whole-interval shares",
   router = await page("?product=astronomy", astronomy);
   expect(screen.getByRole("region", { name: "Sun and moon times" }).querySelectorAll("tbody tr")).toHaveLength(3);
   router.dispose();
+});
+
+const compare = (query: string) => almanacSelection(new URL(`https://weather.example/weather/almanac/?product=comparison&${query}`), NOW);
+test("a comparison covers at most 368 local days together, whatever the clock changes", () => {
+  // 184 + 184 days: the first period holds the spring change only, the second the autumn change only.
+  for (const query of ["from=2026-02-01&to=2026-08-03&compare_from=2025-08-01&compare_to=2026-01-31", "from=2025-08-01&to=2026-01-31&compare_from=2024-08-01&compare_to=2025-01-31", "from=2025-01-01&to=2025-12-31&compare_from=2024-01-01&compare_to=2024-01-03"]) {
+    const { selection, params } = compare(query);
+    expect(selection.compareDays, query).toBe(368);
+    expect(params, query).not.toBeNull();
+  }
+  for (const query of ["from=2026-02-01&to=2026-08-04&compare_from=2025-08-01&compare_to=2026-01-31", "from=2025-08-01&to=2026-01-31&compare_from=2024-08-01&compare_to=2025-02-01", "from=2025-01-01&to=2025-12-31&compare_from=2024-01-01&compare_to=2024-12-31", "from=2025-01-01&to=2026-01-02&compare_from=2024-01-01&compare_to=2024-01-01"]) expect(compare(query).params, query).toBeNull();
+});
+test("the default second period is shortened to fit instead of failing", () => {
+  expect(compare("from=2026-03-01&to=2026-08-31").selection).toMatchObject({ compareFrom: "2025-08-29", compareTo: "2026-02-28", compareDays: 368, compareShortened: false });
+  const { selection, params } = compare("from=2025-01-01&to=2025-12-31");
+  expect(selection).toMatchObject({ compareFrom: "2024-12-29", compareTo: "2024-12-31", compareDays: 368, compareShortened: true });
+  expect(params).not.toBeNull();
+});
+test("two whole years name the limit without asking the API", async () => {
+  const router = await page("?product=comparison&from=2025-01-01&to=2025-12-31&compare_from=2024-01-01&compare_to=2024-12-31", comparison);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(document.querySelector(".fault")?.textContent).toBe("These two periods cover 731 local days. The two periods together cover at most 368 local days, and neither more than 366.");
+  expect(document.querySelector("form.filters")?.textContent).toContain("at most 368 local days");
+  router.dispose();
+});
+test("the almanac waits as long as the document's budget allows", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const router = await page("?product=comparison", comparison);
+  expect(Math.max(...timeout.mock.calls.map(([ms]) => ms))).toBeGreaterThan(11_000);
+  timeout.mockRestore(); router.dispose();
 });

@@ -2,20 +2,27 @@
 """Upkeep failures must not starve analysis jobs or later evidence intervals."""
 
 import asyncio
+import os
+import subprocess
+import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import pytest
+import yaml
 from weather.ai import analyze, runner
 from weather.api.source import SourceUnavailable
 from weather.scheduler.registry import Registry
 
 NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
+ROOT = Path(__file__).parents[2]
 
 
 @pytest.mark.parametrize("failure", ["error", "timeout"])
@@ -185,3 +192,75 @@ def test_external_evidence_cancellation_does_not_mark_a_failed_check(
         assert analyze.EVIDENCE_FAILURES._value.get() == before
 
     asyncio.run(scenario())
+
+
+def _probe(path: Path) -> int:
+    """The deployment's own liveness command, against another file."""
+    documents = yaml.safe_load_all((ROOT / "deploy/k8s/intel/intel.yaml").read_text())
+    pod = next(d for d in documents if d["kind"] == "Deployment")["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+    assert any(
+        env["INTEL_HEARTBEAT_FILE"].startswith(mount["mountPath"] + "/")
+        for mount in container["volumeMounts"]
+        if mount["name"] == "work"
+    )
+    command = container["livenessProbe"]["exec"]["command"]
+    assert env["INTEL_HEARTBEAT_FILE"] in command[-1]
+    script = command[-1].replace(env["INTEL_HEARTBEAT_FILE"], str(path))
+    return subprocess.run([sys.executable, *command[1:-1], script], check=False).returncode
+
+
+def test_a_stopped_loop_fails_the_liveness_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    heartbeat = tmp_path / "heartbeat"
+    assert _probe(heartbeat) == 0  # still starting
+    monkeypatch.setattr(runner, "HEARTBEAT_FILE", str(heartbeat))
+    monkeypatch.setattr(runner, "tick", AsyncMock())
+    claims = 0
+
+    async def claim(*_: Any, **__: Any) -> None:
+        nonlocal claims
+        claims += 1
+        if claims == 2:
+            await asyncio.Event().wait()  # a database that never answers
+
+    async def no_wait(awaitable: Any, timeout: float) -> None:
+        awaitable.close()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runner, "claim_job", claim)
+    analyzer: Any = SimpleNamespace(profile_id="none", check_evidence=AsyncMock())
+
+    async def scenario() -> None:
+        monkeypatch.setattr(runner.asyncio, "wait_for", no_wait)
+        loop = asyncio.create_task(runner.serve(Mock(), Registry(), analyzer, asyncio.Event()))
+        while claims < 2:
+            await asyncio.sleep(0)
+        assert _probe(heartbeat) == 0  # it was alive until now
+        os.utime(heartbeat, (time.time() - 301,) * 2)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert _probe(heartbeat) == 1  # nothing touches the file again
+        loop.cancel()
+        monkeypatch.undo()
+        await asyncio.wait({loop}, timeout=1)
+
+    asyncio.run(scenario())
+
+
+def test_a_running_job_keeps_the_intel_heartbeat_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[Any] = []
+    stop = asyncio.Event()
+
+    async def run_job(*_: Any, alive: Any) -> None:
+        given.append(alive)
+        stop.set()
+
+    monkeypatch.setattr(runner, "tick", AsyncMock())
+    monkeypatch.setattr(runner, "claim_job", AsyncMock(return_value=object()))
+    monkeypatch.setattr(runner, "_run_job", run_job)
+    analyzer: Any = SimpleNamespace(profile_id="none", check_evidence=AsyncMock())
+    asyncio.run(runner.serve(Mock(), Registry(), analyzer, stop))
+    assert given == [runner.beat]

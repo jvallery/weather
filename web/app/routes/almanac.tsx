@@ -2,7 +2,7 @@
 import { Form, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { Link } from "../components/unit-link";
 import { PageHead } from "../components/common";
-import { almanacSelection, COMPARISONS, hours, percent, PRODUCTS, reasonText, RECORDS, SECTORS, type AlmanacSelection } from "../lib/almanac";
+import { almanacSelection, COMPARISONS, hours, MAX_COMPARISON_DAYS, MAX_DAYS, percent, PRODUCTS, reasonText, RECORDS, SECTORS, type AlmanacSelection } from "../lib/almanac";
 import type { Units } from "../lib/contracts";
 import { localDate, localTime, metricValue } from "../lib/format";
 import { almanacRead, metricRegistryRead } from "../lib/public-api.server";
@@ -13,6 +13,8 @@ export const meta = () => [{ title: "Local almanac · Weather" }];
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const { selection, params } = almanacSelection(url, Date.now());
+  // A comparison over the limit is answered without asking the API.
+  if (!params) return { almanac: null, rejected: true, registry: null, selection, units: unitsFrom(url) };
   // Two reads per document, within the SSR API admission budget.
   const [result, registry] = await Promise.all([almanacRead(request, params), metricRegistryRead(request)]);
   return { almanac: result.kind === "ok" ? result.data : null, rejected: result.kind === "invalid", registry, selection, units: unitsFrom(url) };
@@ -127,12 +129,14 @@ function Comparison({ almanac, units, definition }: View) {
 }
 
 const VIEWS = { record: Records, rain_day: Rain, wind_rose_bin: Rose, astronomy: Astronomy, comparison: Comparison } as const;
+const COMPARISON_LIMIT = `The two periods together cover at most ${MAX_COMPARISON_DAYS} local days, and neither more than ${MAX_DAYS}.`;
 function Filters({ selection, units }: { selection: AlmanacSelection; units: Units }) {
   return <Form method="get" className="filters"><input type="hidden" name="product" value={selection.product} />{units === "metric" && <input type="hidden" name="units" value="metric" />}
     <label>First local date<input type="date" name="from" defaultValue={selection.from} required /></label><label>Last local date<input type="date" name="to" defaultValue={selection.to} required /></label>
     {selection.product === "record" && <label>Record<select name="record" defaultValue={selection.record}>{Object.entries(RECORDS).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</select></label>}
     {selection.product === "comparison" && <><label>Compare with first date<input type="date" name="compare_from" defaultValue={selection.compareFrom} required /></label><label>Compare with last date<input type="date" name="compare_to" defaultValue={selection.compareTo} required /></label><label>Value<select name="compare" defaultValue={selection.compare}>{Object.entries(COMPARISONS).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}</select></label></>}
-    <button type="submit">Show</button></Form>;
+    <button type="submit">Show</button>
+    {selection.product === "comparison" && <p className="small">{COMPARISON_LIMIT}{selection.compareShortened && " The second period was shortened to fit."}</p>}</Form>;
 }
 
 export default function AlmanacPage() {
@@ -143,7 +147,7 @@ export default function AlmanacPage() {
   return <><PageHead eyebrow="Almanac · this station's own record" title="Local almanac" lede="Records, rain, wind and comparisons from this station's observations, computed when the page loads. They are not climate normals. Sun and moon times are derived, not measured." />
     <nav aria-label="Almanac sections"><ul className="chips">{PRODUCTS.map((item) => <li key={item.id}><Link to={`?product=${item.id}${units === "metric" ? "&units=metric" : ""}`} aria-current={item.id === selection.product ? "page" : undefined}>{item.label}</Link></li>)}</ul></nav>
     <Filters selection={selection} units={units} />
-    {rejected ? <p className="fault">The API rejected this almanac selection. Choose whole local dates within 366 days.</p>
+    {rejected ? <p className="fault">{selection.product === "comparison" ? `${selection.compareDays > MAX_COMPARISON_DAYS ? `These two periods cover ${selection.compareDays} local days.` : "This comparison cannot be answered."} ${COMPARISON_LIMIT}` : `The API rejected this almanac selection. Choose whole local dates, at most ${MAX_DAYS} days.`}</p>
       : !almanac ? <p className="fault">Almanac API unavailable. No substitute values are displayed.</p>
       : <>
         <p className="notice">{history ? <>Station history since <time dateTime={history.start}>{localDate(history.start)}</time> (first observation {localTime(history.start)}).</> : <>No station history yet. Observed products will fill in as the station reports.</>}{almanac.coverage && <> Coverage of the selected dates: {percent(almanac.coverage.fraction)}.</>}</p>

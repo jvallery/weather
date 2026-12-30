@@ -7,6 +7,7 @@ points at a working binary.
 """
 
 import asyncio
+import errno
 import hashlib
 import io
 import json
@@ -25,7 +26,7 @@ import numpy as np
 import prometheus_client
 import pytest
 from PIL import Image
-from weather.pipeline import ffmpeg, gapfill, metrics, synthetic
+from weather.pipeline import ffmpeg, gapfill, metrics, schedule, synthetic
 from weather.pipeline.exposure import Geometry, coverage, supports
 from weather.pipeline.finalize import (
     RESULT,
@@ -1161,7 +1162,6 @@ def test_the_event_loop_runs_while_the_first_index_refresh_blocks(
 ) -> None:
     """Previews, cleanup and database connections share the loop with the first refresh, which
     can read chunk headers for a minute after a restart (#473)."""
-    from weather.pipeline import schedule
     from weather.pipeline.worker import PipelineConfig, Worker
 
     now = _at("2026-10-23T10:55:00+00:00")
@@ -1455,9 +1455,12 @@ def test_losses_are_counted_even_when_the_clean_up_after_the_commit_point_fails(
         link(source, target)
         monkeypatch.setattr(render_module, "fsync_dir", _raise_io_error)
 
+    fsync_dir = render_module.fsync_dir
+
     monkeypatch.setattr(render_module.os, "link", link_then_fail)
     with pytest.raises(OSError):
         renderer.advance(FAR_FUTURE)
+    monkeypatch.setattr(render_module, "fsync_dir", fsync_dir)
     assert _renderer(tmp_path, renderer.job).complete  # durable: a restart counts nothing
     assert _lost() == lost + 1
 
@@ -1465,7 +1468,6 @@ def test_losses_are_counted_even_when_the_clean_up_after_the_commit_point_fails(
 def test_deferrals_in_different_blocks_never_add_up_to_a_long_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from weather.pipeline import schedule
     from weather.pipeline.worker import LOOP_SECONDS, PipelineConfig, Worker
 
     now = _at("2026-10-23T15:00:00+00:00")
@@ -2231,3 +2233,47 @@ def test_rendered_through_timestamp_never_goes_back() -> None:
     for seconds, shown in ((100.0, 100.0), (40.0, 100.0), (160.0, 160.0)):
         metrics.rendered_through("through_test", seconds)
         assert value() == shown
+
+
+@pytest.mark.usefixtures("raw_blocks")
+@pytest.mark.parametrize("fault", ["sync", "link-answer"])
+def test_a_block_that_was_linked_before_an_error_never_blocks_the_film(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from weather.pipeline import render as render_module
+    from weather.pipeline.worker import PipelineConfig, Worker
+
+    job = _job(24, 12)
+    config = PipelineConfig("skycam_east", tmp_path, _expected(), Recipe())
+    worker = Worker(config, None, None, None)  # type: ignore[arg-type]
+    row = schedule.SegmentRow(id=uuid.uuid4(), state="rendering", job=job)
+    renderer = _renderer(tmp_path, job, block=6)
+    worker.renderers[row.id] = renderer
+    link, sync = os.link, render_module.fsync_dir
+
+    def failing_sync(path: Path) -> None:
+        if (path / "00000.mkv").exists():
+            raise OSError(errno.EIO, "one error")
+        sync(path)
+
+    def answerless_link(source: Path, target: Path) -> None:
+        link(source, target)
+        raise OSError(errno.EIO, "the link worked")
+
+    with monkeypatch.context() as patch:
+        if fault == "sync":
+            patch.setattr(render_module, "fsync_dir", failing_sync)
+        else:
+            patch.setattr(render_module.os, "link", answerless_link)
+        with pytest.raises(OSError, match="one error|the link worked") as error:
+            renderer.advance(FAR_FUTURE, limit=1)
+    stored = (renderer.blocks_dir / "00000.mkv").read_bytes()
+    worker._failed(row, T0, "render", error.value)
+    assert row.id not in worker.renderers
+    again = _renderer(tmp_path, job, block=6)  # what the next loop makes
+    assert again.rendered == 6
+    assert again.advance(FAR_FUTURE) == 1 and again.complete
+    assert (again.blocks_dir / "00000.mkv").read_bytes() == stored
+    if fault == "sync":
+        # Recorded with the link: the renderer that met the error does not refuse its own block.
+        assert renderer.rendered == 6

@@ -302,6 +302,14 @@ async def record(connection: AsyncConnection, candidate: Candidate, *, now: date
     )
 
 
+class AlreadyRecorded(Exception):
+    """This request id has written its manual event before; nothing was written again."""
+
+    def __init__(self, event_id: UUID) -> None:
+        super().__init__("Manual event already recorded")
+        self.event_id = event_id
+
+
 def _operator(author: str, reason: str) -> None:
     if not 1 <= len(author) <= 256 or not 1 <= len(reason) <= 2000:
         raise ValueError("An authenticated operator and a reason are required")
@@ -357,16 +365,18 @@ async def write_manual(
     camera: str | None = None,
     evidence: tuple[UUID, ...] = (),
     event_id: UUID | None = None,
+    request_id: UUID | None = None,
     now: datetime | None = None,
 ) -> tuple[UUID, int]:
     """Operator hook (#44): a standalone manual annotation, labelled manual and attributed.
 
-    Public like every event, so it may only describe an interval that ended 600 s ago."""
+    Public like every event, so it may only describe an interval that ended 600 s ago. A new event
+    sent twice with one `request_id` is written once; the second time raises AlreadyRecorded."""
     _operator(author, reason)
     if end > (now or datetime.now(UTC)) - timedelta(seconds=600):
         raise ValueError("A manual event must have ended at least 600 s ago")
     if event_id is None:
-        key = f"manual:{uuid4()}"
+        key = f"manual:{request_id or uuid4()}"
     else:
         key = (
             await connection.execute(
@@ -390,7 +400,9 @@ async def write_manual(
         camera=camera,
         label=label,
     )
-    await _lock(connection, key)
+    current = await _lock(connection, key)
+    if event_id is None and current is not None:
+        raise AlreadyRecorded(current.id)
     return await _append(
         connection,
         key=key,

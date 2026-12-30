@@ -152,8 +152,9 @@ configuration. Passing the fixture tests alone does not establish live routing o
 
 ## Follow-ups
 
-- Hydration joins `public_api.videos`, so a hit whose media is unavailable or withdrawn drops
-  or loses its seek even before #18's withdrawal calls `withdraw`.
+- Hydration then reads the hits' films from `public_api.videos`: a withdrawn film drops out even before
+  its job calls `withdraw`, and the poster is the film's current one, null when its media is unavailable.
+  This is a statement of its own, by key: a join would evaluate that security-barrier view for every film.
 - The enabled intel worker wires `register(registry, embedder)` into its registry and calls
   `replace`; the UI is #27 ([web](web.md#search-27)).
 - #44: `weather.editorial.projection.project` is the one projection the AI path, the editor and

@@ -483,6 +483,24 @@ def test_event_corrections_withdrawals_and_manual_events_go_through_the_hooks() 
             editor, event, change(3, tags=[{"tag": "hail", "visibility": "private"}])
         )
         assert private.revision == 4 and private.event.current.revision == 3
+        # Sent again after a lost answer, also after a correction or at the same moment: one event.
+        request = manual.model_copy(update={"request_id": UUID(int=99)})
+
+        async def send(body: ManualEvent) -> Any:
+            async with editor.begin() as c:
+                return await store.create_event(c, body, actor=OPERATOR, now=datetime.now(UTC))
+
+        first, second = await asyncio.gather(send(request), send(request))
+        assert first.subject_id == second.subject_id != event
+        await edit(editor, first.subject_id, change(1, event={"label": "Corrected"}))
+        again = await send(request)
+        assert again.subject_id == first.subject_id and again.revision == 2
+        assert again.event.current.label == "Corrected"
+        with pytest.raises(store.Invalid, match="already stored"):
+            await send(request.model_copy(update={"label": "Another event"}))
+        assert await scalar(
+            admin, "SELECT count(*) FROM weather.weather_event WHERE rule_family='manual'"
+        ) == 2
         # A manual event describes only the settled past (the public 600 s embargo).
         recent = manual.model_copy(
             update={

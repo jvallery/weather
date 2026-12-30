@@ -2,6 +2,7 @@
 """Current-conditions cache, bounded history reads and on-read aggregates."""
 
 import asyncio
+import hashlib
 import math
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
@@ -89,6 +90,8 @@ HEAVY_COST = 62
 VARIABLE_RESULTANT = 0.1
 # Almanac windows are whole local days; one window reads at most a year of one-minute reports.
 MAX_ALMANAC_DAYS = 366
+# Both periods of a comparison together, in local days: the web offers the same (almanac.ts).
+MAX_COMPARISON_DAYS = 368
 RECORD_STATISTICS = ("min", "max", "sum")
 COMPARISON_STATISTICS = ("mean", "min", "max", "sum")
 
@@ -651,6 +654,29 @@ class WeatherService:
             raise unavailable() from None
         return summarize(entry, statistics, bins, rows, rose_rows)
 
+    async def _period(
+        self, entry: Entry, statistic: str, days: Sequence[WeatherDay], deadline: float
+    ) -> tuple[Aggregate, list[Aggregate]]:
+        """One period as a whole and by day, from one scan: a second one doubled the time of a
+        comparison, which then missed its deadline."""
+        assert entry.source is not None
+        bins = day_bins(days)
+        try:
+            rows, _ = await self.reader.aggregates(
+                entry.source,
+                bins,
+                cap=timedelta(seconds=self.cadences[entry.source.family].cap_seconds),
+                wind=False,
+                rose=False,
+                deadline=deadline,
+            )
+        except SourceUnavailable:
+            self.metrics.db_errors.labels("almanac").inc()
+            raise unavailable() from None
+        whole = whole_bin(bins.start, bins.end)
+        (total,) = summarize(entry, [statistic], whole, whole_rows(rows, whole), [])
+        return total, summarize(entry, [statistic], bins, rows, [])
+
     # Almanac (#42) -----------------------------------------------------------------------
 
     async def almanac(self, query: AlmanacQuery, client: str | None = None) -> Almanac:
@@ -658,8 +684,16 @@ class WeatherService:
         if query.product == "astronomy":
             return await self._almanac(query, math.inf)
         windows = [(query.start, query.end), *([query.comparison] if query.comparison else [])]
-        # A comparison reads each window twice: as a whole and by day.
-        cost = sum(self._cost("obs_st", *window) for window in windows) * len(windows)
+        # Local days, so that a clock change never moves a comparison over the limit.
+        if len(windows) > 1 and sum(_local_days(*window) for window in windows) > (
+            MAX_COMPARISON_DAYS
+        ):
+            raise PublicError(
+                "range_too_large",
+                f"A comparison covers at most {MAX_COMPARISON_DAYS} local days, both periods"
+                " together.",
+            )
+        cost = sum(self._cost("obs_st", *window) for window in windows)
         self._require_cost(cost)
         async with self._admitted(client, cost, "almanac") as deadline:
             return await self._almanac(query, deadline)
@@ -726,16 +760,8 @@ class WeatherService:
         else:
             assert entry is not None and statistic is not None and query.comparison
             sides = []
-            for side, side_days in (
-                ((query.start, query.end), days),
-                (query.comparison, comparison_days),
-            ):
-                (whole,) = await self._summaries(
-                    entry, [statistic], whole_bin(*side), "almanac", deadline
-                )
-                daily = await self._summaries(
-                    entry, [statistic], day_bins(side_days), "almanac", deadline
-                )
+            for side_days in (days, comparison_days):
+                whole, daily = await self._period(entry, statistic, side_days, deadline)
                 windows.append(whole)
                 sides.append(almanac.comparison_window(whole, daily))
             items = [almanac.compare(*sides)]
@@ -802,6 +828,47 @@ def almanac_days(start: datetime, end: datetime) -> list[WeatherDay]:
     if count > MAX_ALMANAC_DAYS:
         raise PublicError("range_too_large", "Almanac intervals cover at most 366 local days.")
     return [weather_day(first.local_date + timedelta(days=n)) for n in range(count)]
+
+
+def _local_days(start: datetime, end: datetime) -> int:
+    """Local midnights differ from whole days by an hour at most."""
+    return round((end - start) / timedelta(days=1))
+
+
+def whole_rows(rows: Sequence[Row], whole: BinSpec) -> list[Row]:
+    """The row of a whole period from the rows of its days, which cover it without a gap.
+
+    Support, sum, minimum and maximum are exactly those of one scan over the period, the mean but
+    for rounding. A reading held past midnight supports both days and counts as evidence of each,
+    and the hash covers the days' hashes, as for the products that list days."""
+    if not rows:
+        return []
+
+    def known(name: str) -> list[float]:
+        return [float(row[name]) for row in rows if row[name] is not None]
+
+    support = math.fsum(known("support_seconds"))
+    weighted = math.fsum(
+        float(row["mean"]) * float(row["support_seconds"])
+        for row in rows
+        if row["mean"] is not None
+    )
+    held = any(row["mean"] is not None for row in rows) and support > 0
+    totals = known("total")
+    joined = "\n".join(row["evidence_hash"] or "-" for row in rows)
+    return [
+        {
+            "bin_start": whole.start,
+            "bin_end": whole.end,
+            "support_seconds": support,
+            "mean": weighted / support if held else None,
+            "minimum": min(known("minimum"), default=None),
+            "maximum": max(known("maximum"), default=None),
+            "total": math.fsum(totals) if totals else None,
+            "evidence_count": sum(int(row["evidence_count"]) for row in rows),
+            "evidence_hash": hashlib.sha256(joined.encode()).hexdigest(),
+        }
+    ]
 
 
 def day_bins(days: Sequence[WeatherDay]) -> BinSpec:

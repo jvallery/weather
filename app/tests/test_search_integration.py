@@ -478,6 +478,19 @@ def test_revision_withdraws_old_text_and_late_jobs_cannot_resurrect_it() -> None
             await publish(worker, [new])
         await publish(worker, [video_text(spec, revision=2, editorial_revision=2)])
         assert len((await search.search(ask(query="sunshine"))).hits) == 1
+        # Withdrawn in the catalog, with the job that withdraws its documents still to run.
+        film = video_text(FIXTURE["documents"][1], observed_conditions="A waterspout at noon.")
+        await publish(worker, [film])
+        for query, others in (("waterspout", 0), ("", 1)):
+            assert len((await search.search(ask(query=query))).hits) == others + 1
+        async with admin.begin() as c:
+            await c.execute(
+                text("""UPDATE weather.video SET withdrawn=true,withdrawn_at=clock_timestamp(),
+                        withdraw_reason='operator' WHERE id=:v"""),
+                {"v": film.video_id},
+            )
+        for query, others in (("waterspout", 0), ("", 1)):
+            assert len((await search.search(ask(query=query))).hits) == others
 
     database(check)
 

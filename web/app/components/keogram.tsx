@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { useState, type MouseEvent } from "react";
-import { useNavigate } from "react-router";
-import { Link } from "./unit-link";
+import { useLocation, useNavigate } from "react-router";
+import { Link, withMetric } from "./unit-link";
 import { CAMERA_LABELS, localTime } from "../lib/format";
 import type { KeogramItem } from "../lib/weather-api";
 import { Status } from "./common";
@@ -27,6 +27,7 @@ export function seekHref(keogram: KeogramItem, index: number): string {
 export function KeogramPanel({ keogram, full = false }: { keogram: KeogramItem; full?: boolean }) {
   const [selected, setSelected] = useState(BINS / 2);
   const navigate = useNavigate();
+  const metric = new URLSearchParams(useLocation().search).get("units") === "metric";
   const segment = keogram.segment === "daytime" ? "Daytime" : "Overnight";
   const label = `${CAMERA_LABELS[keogram.camera]} · ${segment} keogram`;
   const picture = full ? keogram.image : keogram.thumbnail;
@@ -42,7 +43,8 @@ export function KeogramPanel({ keogram, full = false }: { keogram: KeogramItem; 
     if (box.width <= 0) return;
     const index = Math.min(BINS - 1, Math.max(0, Math.floor((event.clientX - box.left) / box.width * BINS)));
     setSelected(index);
-    void navigate(seekHref(keogram, index));
+    const target = seekHref(keogram, index);
+    void navigate(metric ? withMetric(target) : target);
   };
   return <figure className="keogram-panel" aria-labelledby={`${id}-caption`}>
     <img src={picture.url} width={picture.width ?? undefined} height={picture.height ?? undefined} onClick={pick}
