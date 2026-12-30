@@ -79,10 +79,15 @@ WEATHER_PATIENCE = timedelta(hours=1)
 # minutes, and an unpaced read once reached 50-75 MB/s per camera. At 16 MiB/s per camera the
 # three read about 50 MB/s together, about what their encodes consume. The cap is raised for a
 # large segment just enough to finish the read by its budget (45 min after the boundary), so the
-# encode ends inside the two-hour publication deadline; a read already past its budget runs
-# unpaced.
+# encode ends inside the two-hour publication deadline, but never above the camera's ceiling.
 DEFAULT_VERIFY_READ_MIBPS = 16
 DEFAULT_VERIFY_BUDGET_MINUTES = 45
+# The most each camera's read may be raised to, MiB/s, also after its budget. A release restarts
+# all three pipelines together, so these fixed shares bound the total without coordination: 55
+# MiB/s is 57.7 MB/s, which leaves room under 60 MB/s over five minutes for the catch-up after a
+# stall (`render.PACE_CREDIT_SECONDS`). The front yard's segments are the largest and need the
+# largest share.
+VERIFY_CEILING_MIBPS = {"skycam_east": 16, "skycam_west": 16, "frontyard_1": 23}
 
 
 @dataclass(frozen=True)
@@ -330,6 +335,7 @@ class Worker:
             verify_bytes_per_second=rate * (1 << 20) if rate else None,
             verify_until=row.job.ends_at
             + timedelta(minutes=self.config.verify_budget_minutes),
+            verify_ceiling_bytes_per_second=VERIFY_CEILING_MIBPS[camera] * (1 << 20),
         )
         progress[0] = "publish"
         outcome = await self._publish(row, renderer, prepared)

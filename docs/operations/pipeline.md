@@ -155,8 +155,20 @@ boundary within minutes of each other). The single read keeps the same pacing:
 `WEATHER_PIPELINE_VERIFY_READ_MIBPS`. A pipe holds only kilobytes, so the read cannot run ahead of
 the encoder. An unpaced read once reached 50 to 76 MB/s per camera, which slowed other writers on
 the same storage. Before each block the rate is raised just enough to finish the remaining bytes by
-`WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` after the segment boundary, and the read runs unpaced once
-that budget is spent (a finalize that starts late, after a restart or a weather-source outage).
+`WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` after the segment boundary, but never above the camera's
+ceiling (`VERIFY_CEILING_MIBPS` in `worker.py`: 23 MiB/s for `frontyard_1`, 16 for each skycam). The
+ceiling also holds once the budget is spent (a finalize that starts late, after a restart or a
+weather-source outage).
+
+The ceilings are fixed shares of one total, so the pipelines need not know about each other. A
+restart during finalize starts its read again from the first block, and a release restarts all
+three: without ceilings each one would raise its own rate, and together they could pass 60 MB/s. The
+shares add up to 57.7 MB/s; the rest of the 60 MB/s (five-minute mean) is for catching up after a
+stall, at most 5 seconds' worth (`PACE_CREDIT_SECONDS` in `render.py`). Raise one share only by
+lowering another. With December's largest segments (about 50 GB for `frontyard_1`, 29 GB for a
+skycam) and 6 minutes for what follows the read, a finalize that starts up to 79 minutes
+(`frontyard_1`) or 85 minutes (skycams) after the boundary still meets the two-hour deadline. A
+later start, or a larger segment, publishes late instead of reading faster.
 
 The Deployments set 8 MiB/s and 75 minutes; the defaults are 16 MiB/s and 45 minutes. The pipelines
 have no CPU limit (#434), so the encoder reads as fast as the cap allows: at 16 MiB/s the three
@@ -388,7 +400,7 @@ before changing the renderer or removing any previously committed blocks.
 | `WEATHER_FFMPEG` | `ffmpeg` on PATH | Tests only |
 | `WEATHER_PREVIEW_SKEW_SECONDS` | 30 | Preview skew margin, 30–600 ([clock offset](media.md#clock-offset)) |
 | `WEATHER_PIPELINE_VERIFY_READ_MIBPS` | 16 (deployed: 8) | Read rate of finalize's single mezzanine read (hashed as it is encoded), 0–1024 MiB/s; 0 is unpaced ([finalize](#finalize-and-publish)) |
-| `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 (deployed: 75) | Minutes after the segment boundary by which the paced read must finish, 10–90; the rate rises to meet it |
+| `WEATHER_PIPELINE_VERIFY_BUDGET_MINUTES` | 45 (deployed: 75) | Minutes after the segment boundary by which the paced read must finish, 10–90; the rate rises to meet it, up to the camera's ceiling |
 | `WEATHER_CLEANUP_*` | dry run | Staging cleanup; see [media operations](media.md#staging-cleanup-and-pressure) |
 
 Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer-v2` and

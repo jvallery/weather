@@ -256,3 +256,31 @@ def test_another_failure_keeps_the_cached_renderer(tmp_path: Path) -> None:
 
     asyncio.run(scenario())
     assert worker.renderers[row.id] is cached
+
+
+def test_finalize_hands_the_camera_ceiling_to_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from weather.pipeline import worker as module
+
+    worker, row = _worker(tmp_path), _row()
+    seen: dict[str, Any] = {}
+
+    async def nothing(*_: object) -> Any:
+        return SimpleNamespace(revision=0)
+
+    def prepare(_: object, **options: Any) -> None:
+        seen.update(options)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(schedule, "mark_durable", nothing)
+    monkeypatch.setattr(schedule, "mark_processing", nothing)
+    monkeypatch.setattr(schedule, "current_video", nothing)
+    monkeypatch.setattr(worker, "weather", SimpleNamespace(summary=nothing))
+    monkeypatch.setattr(module, "prepare", prepare)
+    renderer: Any = SimpleNamespace(directory=tmp_path)
+    with pytest.raises(RuntimeError, match="stop here"):
+        asyncio.run(worker._finalize(row, renderer, NOW, [""]))
+    assert seen["verify_bytes_per_second"] == 16 * (1 << 20)
+    assert seen["verify_ceiling_bytes_per_second"] == 16 * (1 << 20)
+    assert sum(module.VERIFY_CEILING_MIBPS.values()) * (1 << 20) * 305 / 300 < 60e6
