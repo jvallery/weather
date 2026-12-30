@@ -101,8 +101,12 @@ def test_checks_view_clock_and_grants() -> None:
                 await rejects(
                     connection, {**row(4), "path": "previews/skycam_east/5/large.jpg"}, "23514"
                 )
-                # Eligible one second from now by the database clock.
-                embargoed = (await connection.execute(text(INSERT), row(2, age=630))).scalar_one()
+                # Eligible ten seconds from now by the database clock.
+                embargoed = (await connection.execute(text(INSERT), row(2, age=621))).scalar_one()
+                eligible_at = await connection.scalar(
+                    text("SELECT public_not_before FROM weather.camera_preview WHERE id = :id"),
+                    {"id": embargoed},
+                )
                 expired = (await connection.execute(text(INSERT), row(3, age=3601))).scalar_one()
                 # Every CHECK: embargo margin, reversed bounds, path, expiry, first publication.
                 await rejects(connection, {**row(4), "delay": -1}, "23514")
@@ -144,8 +148,12 @@ def test_checks_view_clock_and_grants() -> None:
                 ids = set(
                     (await connection.execute(text("SELECT id FROM public_api.previews"))).scalars()
                 )
+                now = await connection.scalar(text("SELECT clock_timestamp()"))
+                assert now < eligible_at, "too slow to see the row before it is eligible"
                 assert ids == {visible}
-                await asyncio.sleep(2.2)
+                while now < eligible_at:
+                    await asyncio.sleep((eligible_at - now).total_seconds())
+                    now = await connection.scalar(text("SELECT clock_timestamp()"))
                 ids = set(
                     (await connection.execute(text("SELECT id FROM public_api.previews"))).scalars()
                 )

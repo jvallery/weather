@@ -137,9 +137,10 @@ def test_month_filter_pages_of_at_most_100_with_signed_cursors() -> None:
     assert all(item["cycle_date"].startswith("2026-10-") for item in page["items"])
     # A tampered cursor, or one re-used with other filters, is rejected.
     payload, mac = page["next_cursor"].split(".")
+    forged = mac[:-2] + ("A" if mac[-2] != "A" else "B") + mac[-1]
     for cursor, params in (
         (payload + "A." + mac, {"month": "2026-10"}),
-        (payload + "." + mac[:-2] + "AA", {"month": "2026-10"}),
+        (payload + "." + forged, {"month": "2026-10"}),
         (page["next_cursor"], {"month": "2026-09"}),
         (page["next_cursor"], {"month": "2026-10", "camera": "skycam_east"}),
     ):
