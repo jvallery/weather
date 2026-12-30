@@ -98,6 +98,36 @@ def durable_write(path: Path, data: bytes) -> None:
     fsync_dir(path.parent)
 
 
+# Bytes per read while hashing.
+HASH_CHUNK = 1 << 20
+# A paced read that falls behind (a stalled share, a busy encoder) may make up this much time by
+# reading faster. Without the bound it made up all of a block, about a gigabyte in one burst.
+PACE_CREDIT_SECONDS = 5.0
+
+
+class Pacer:
+    """Holds a read to `rate` bytes per second (None: unpaced). Over any time T it lets through
+    at most `rate` * (T + PACE_CREDIT_SECONDS) bytes and one chunk."""
+
+    def __init__(
+        self, rate: float | None, clock: Callable[[], float], sleep: Callable[[float], object]
+    ) -> None:
+        self.rate, self.clock, self.sleep = rate, clock, sleep
+        self._due = clock()
+
+    def wait(self, size: int) -> float:
+        """After reading `size` bytes: sleep until they are due; the seconds slept."""
+        if not self.rate:
+            return 0.0
+        now = self.clock()
+        self._due = max(self._due + size / self.rate, now - PACE_CREDIT_SECONDS)
+        ahead = self._due - now
+        if ahead <= 0:
+            return 0.0
+        self.sleep(ahead)
+        return ahead
+
+
 def file_sha256(
     path: Path,
     *,
@@ -107,21 +137,14 @@ def file_sha256(
     on_read: Callable[[int, float], None] | None = None,
 ) -> str:
     """SHA-256 of a file read in 1 MiB chunks. With `bytes_per_second`, the read is paced so
-    that its mean rate from the first byte stays at or under that rate; `on_read(bytes,
-    slept_seconds)` is called after every chunk."""
+    that its mean rate from the first byte stays at or under that rate (`Pacer`);
+    `on_read(bytes, slept_seconds)` is called after every chunk."""
     digest = hashlib.sha256()
-    start = clock()
-    done = 0
+    pacer = Pacer(bytes_per_second, clock, sleep)
     with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
+        while chunk := handle.read(HASH_CHUNK):
             digest.update(chunk)
-            done += len(chunk)
-            slept = 0.0
-            if bytes_per_second:
-                ahead = start + done / bytes_per_second - clock()
-                if ahead > 0:
-                    sleep(ahead)
-                    slept = ahead
+            slept = pacer.wait(len(chunk))
             if on_read is not None:
                 on_read(len(chunk), slept)
     return digest.hexdigest()

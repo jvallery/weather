@@ -46,7 +46,16 @@ from .ffmpeg import (
 )
 from .intake import utc
 from .recipe import Recipe
-from .render import SegmentRenderer, canonical, durable_write, file_sha256, fsync_dir, micros
+from .render import (
+    HASH_CHUNK,
+    Pacer,
+    SegmentRenderer,
+    canonical,
+    durable_write,
+    file_sha256,
+    fsync_dir,
+    micros,
+)
 from .result import (
     EMBARGO,
     Build,
@@ -224,18 +233,25 @@ def damaged_blocks(metas: list[dict[str, Any]], blocks: list[Path]) -> list[tupl
 
 
 def verify_rate(
-    cap: float | None, remaining_bytes: int, seconds_left: float | None
+    cap: float | None,
+    remaining_bytes: int,
+    seconds_left: float | None,
+    ceiling: float | None = None,
 ) -> float | None:
     """The read rate for the rest of the hash check: `cap`, raised just enough to finish the
-    remaining bytes by the check's budget (`seconds_left`), so pacing never pushes the encode
-    past the publication deadline. None (unpaced) without a cap or once the budget is spent."""
+    remaining bytes by the check's budget (`seconds_left`), but never above `ceiling`, also once
+    the budget is spent. Every camera can be late at the same moment (a release restarts all
+    three pipelines), so each stays inside its own share of the total without knowing about the
+    others. A cap above the ceiling is kept; without a ceiling the cap is never raised. None
+    (unpaced) only without a cap."""
     if cap is None:
         return None
     if seconds_left is None:
         return cap
+    top = max(cap, ceiling or cap)
     if seconds_left <= 0:
-        return None
-    return max(cap, remaining_bytes / seconds_left)
+        return top
+    return max(cap, min(top, remaining_bytes / seconds_left))
 
 
 class HashedBlocks:
@@ -323,23 +339,18 @@ class HashedBlocks:
             remaining = sum(self.stats[block][0] for block in self.blocks)
             alive = True
             for index, (block, write) in enumerate(zip(self.blocks, self._writes, strict=True)):
-                rate = self.rate(remaining)
+                pacer = Pacer(self.rate(remaining), self.clock, self.sleep)
                 digest = hashlib.sha256()
-                start, done = self.clock(), 0
+                done = 0
                 with block.open("rb") as handle:
-                    while chunk := handle.read(1 << 20):
+                    while chunk := handle.read(HASH_CHUNK):
                         if self._stop.is_set():
                             return
                         digest.update(chunk)
                         done += len(chunk)
                         if alive:
                             alive = self._write(write, chunk)
-                        slept = 0.0
-                        if rate:
-                            ahead = start + done / rate - self.clock()
-                            if ahead > 0:
-                                self.sleep(ahead)
-                                slept = ahead
+                        slept = pacer.wait(len(chunk))
                         if self.on_read is not None:
                             self.on_read(len(chunk), slept)
                 self._close_write(write)
@@ -402,6 +413,7 @@ def prepare(
     expected_revision: int,
     verify_bytes_per_second: float | None = None,
     verify_until: datetime | None = None,
+    verify_ceiling_bytes_per_second: float | None = None,
 ) -> Prepared:
     """Everything up to the catalog: deterministic, CPU-bound, resumable.
 
@@ -409,7 +421,7 @@ def prepare(
     hash on the way; a changed block discards the encode and raises BlocksChanged. That read
     is the largest single read of the day (the whole daytime mezzanine at the dusk boundary),
     so it runs at `verify_bytes_per_second`, raised as needed to finish by `verify_until`
-    (`verify_rate`); None reads at full speed."""
+    but not above `verify_ceiling_bytes_per_second` (`verify_rate`); None reads at full speed."""
     path = renderer.directory / RESULT
     if path.exists():
         return Prepared.load(path)
@@ -480,7 +492,9 @@ def prepare(
                 if verify_until is not None
                 else None
             )
-            return verify_rate(verify_bytes_per_second, remaining, left)
+            return verify_rate(
+                verify_bytes_per_second, remaining, left, verify_ceiling_bytes_per_second
+            )
 
         source = HashedBlocks(
             blocks, [str(meta["mkv_sha256"]) for meta in metas], rate=rate, on_read=counted

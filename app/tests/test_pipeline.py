@@ -1633,17 +1633,109 @@ def test_verify_read_cap_configuration() -> None:
 def test_verify_rate_holds_the_cap_until_the_budget_needs_more() -> None:
     from weather.pipeline.finalize import verify_rate
 
-    cap = 16 * (1 << 20)
+    cap, ceiling = 16 * (1 << 20), 23 * (1 << 20)
     # A December skycam check (25 GB, 40 min left) stays at the cap.
-    assert verify_rate(cap, 25 * 10**9, 2400) == cap
+    assert verify_rate(cap, 25 * 10**9, 2400, ceiling) == cap
     # A 45 GB check with 40 min left needs 18.75 MB/s: raised just enough.
-    assert verify_rate(cap, 45 * 10**9, 2400) == pytest.approx(45 * 10**9 / 2400)
-    # Past its budget (a late finalize after a restart) the check runs unpaced.
-    assert verify_rate(cap, 45 * 10**9, 0) is None
-    assert verify_rate(cap, 1, -5) is None
+    assert verify_rate(cap, 45 * 10**9, 2400, ceiling) == pytest.approx(45 * 10**9 / 2400)
+    # Late after a restart, or past its budget: the ceiling, never unpaced.
+    assert verify_rate(cap, 45 * 10**9, 60, ceiling) == ceiling
+    assert verify_rate(cap, 45 * 10**9, 0, ceiling) == ceiling
+    assert verify_rate(cap, 1, -5, ceiling) == ceiling
+    # An ordinary cap above the ceiling is kept; without a ceiling the cap is never raised.
+    assert verify_rate(cap, 45 * 10**9, 60, 1.0) == cap
+    assert verify_rate(cap, 45 * 10**9, 60) == cap
     # No cap: unpaced; no budget: the cap alone.
-    assert verify_rate(None, 45 * 10**9, 2400) is None
-    assert verify_rate(cap, 45 * 10**9, None) == cap
+    assert verify_rate(None, 45 * 10**9, 2400, ceiling) is None
+    assert verify_rate(cap, 45 * 10**9, None, ceiling) == cap
+
+
+@pytest.mark.parametrize("late_minutes", [0, 57, 76], ids=["on_time", "restart", "past_budget"])
+def test_concurrent_verify_reads_stay_in_the_total_and_meet_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_minutes: int
+) -> None:
+    """Three cameras start their finalize read together, on time or late after a release. Bytes
+    are scaled down; the clock moves only in the pacing, so storage and encoder are infinitely
+    fast and pacing alone must hold the total, also after a stall that all three share."""
+    from weather.pipeline import finalize, render
+    from weather.pipeline.finalize import HashedBlocks, verify_rate
+    from weather.pipeline.worker import VERIFY_CEILING_MIBPS
+
+    scale, count, mib = 10_000, 52, 1 << 20
+    monkeypatch.setattr(render, "HASH_CHUNK", 1024)
+    monkeypatch.setattr(finalize, "HASH_CHUNK", 1024)
+    # The largest December daytime segments, and the deployed read cap and budget.
+    sizes = {
+        "skycam_east": 29_300_000_000,
+        "skycam_west": 27_500_000_000,
+        "frontyard_1": 50_300_000_000,
+    }
+    assert set(sizes) == set(VERIFY_CEILING_MIBPS)
+    cap, budget, tail, deadline = 8 * mib, 75 * 60, 6 * 60, 120 * 60
+    reads: list[tuple[float, int]] = []
+    for camera, size in sizes.items():
+        folder = tmp_path / camera
+        folder.mkdir()
+        blocks, digests = _feed_blocks(folder, (size // scale // count,) * count)
+        now = [late_minutes * 60.0]
+        stall = [now[0] + 600]
+
+        def sleep(seconds: float, now: list[float] = now) -> None:
+            now[0] += seconds
+
+        def rate(remaining: int, now: list[float] = now, camera: str = camera) -> float | None:
+            full = verify_rate(
+                cap, remaining * scale, budget - now[0], VERIFY_CEILING_MIBPS[camera] * mib
+            )
+            return None if full is None else full / scale
+
+        def on_read(
+            done: int, slept: float, now: list[float] = now, stall: list[float] = stall
+        ) -> None:
+            reads.append((now[0] - slept, done * scale))
+            if now[0] >= stall[0]:  # the share answers nobody for 40 s
+                now[0] += 40
+                stall[0] = float("inf")
+
+        source = HashedBlocks(
+            blocks, digests, rate=rate, on_read=on_read, clock=lambda now=now: now[0], sleep=sleep
+        )
+        source.close()
+        source.verdict()
+        assert source.hashed == count  # every block is still hashed
+        # The encode's end, validation and upload follow the read within `tail`.
+        assert now[0] + tail <= deadline, camera
+    reads.sort()
+    assert sum(done for _, done in reads) == pytest.approx(sum(sizes.values()), rel=0.01)
+    window = peak = first = 0
+    for at, done in reads:
+        window += done
+        while reads[first][0] <= at - 300:
+            window -= reads[first][1]
+            first += 1
+        peak = max(peak, window)
+    assert peak / 300 <= 60e6
+    if late_minutes:
+        assert peak / 300 > 50e6  # the catch-up really used the ceilings
+
+
+def test_pacer_makes_up_only_a_few_seconds_after_a_stall() -> None:
+    from weather.pipeline.render import PACE_CREDIT_SECONDS, Pacer
+
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    pacer = Pacer(10.0, lambda: now[0], sleep)
+    assert pacer.wait(10) == pytest.approx(1.0)
+    now[0] += 60  # a stall
+    burst = 0
+    while not pacer.wait(10):
+        burst += 10
+    assert burst <= 10 * PACE_CREDIT_SECONDS + 10
+    assert pacer.wait(10) == pytest.approx(1.0)  # back at the rate
+    assert Pacer(None, lambda: now[0], sleep).wait(10) == 0.0
 
 
 @needs_ffmpeg
