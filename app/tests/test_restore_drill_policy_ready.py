@@ -95,9 +95,17 @@ class PolicyReadyScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("failing closed", result.stdout)
 
-    def mocked(self, events: list, messages: list, resolve_error: bool = False, public=False):
+    def mocked(
+        self,
+        events: list,
+        messages: list,
+        resolve_error: bool = False,
+        public=False,
+        window="0.65",
+        setup="",
+    ):
         # Execute the manifest itself, replacing only the network. No cluster access.
-        setup = f"""
+        setup += f"""
 from unittest.mock import MagicMock, mock_open, patch
 import socket
 probe = MagicMock()
@@ -120,7 +128,7 @@ if {public!r}:
               'eth0 00000000 010200C0 0003 0 0 0 00000000\\n')
     patch('builtins.open', mock_open(read_data=routes)).start()
 """
-        return run(setup + self.script, "one.one.one.one" if public else "kubernetes", 443, "0.65")
+        return run(setup + self.script, "one.one.one.one" if public else "kubernetes", 443, window)
 
     @staticmethod
     def message(error=errno.ECONNREFUSED, origin=2, icmp_type=3, code=3, offender="127.0.0.1"):
@@ -129,10 +137,26 @@ if {public!r}:
         return (b"", [(socket.SOL_IP, 11, data)], 0, None)
 
     def test_requires_two_consecutive_cni_icmp_rejections(self):
-        result = self.mocked(["reject", "reject"], [self.message(), self.message()])
+        result = self.mocked(["reject"] * 2, [self.message()] * 2, window="10")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("attempt 2: confirmed ICMP rejections 2/2", result.stdout)
         self.assertIn("egress policy in force", result.stdout)
+
+    def test_success_disarms_the_alarm_before_a_slow_exit(self):
+        # Python drops its signal handlers before it clears the modules. An alarm that is still
+        # armed then kills the process (-14) although the policy is proven. The object below
+        # makes that last part of the exit longer than the window.
+        slow_exit = """
+import time
+class SlowExit:
+    def __del__(self, sleep=time.sleep):
+        sleep(5)
+slow_exit = SlowExit()
+"""
+        result = self.mocked(["reject"] * 2, [self.message()] * 2, window="4", setup=slow_exit)
+        self.assertIn("egress policy in force", result.stdout)
+        self.assertNotIn("failing closed", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_an_open_connect_resets_the_rejection_streak(self):
         result = self.mocked(["reject", "open", "reject"], [self.message(), self.message()])
@@ -141,10 +165,11 @@ if {public!r}:
         self.assertNotIn("egress policy in force", result.stdout)
 
     def test_public_rejection_must_come_from_the_pod_gateway(self):
-        for offender, expected in [("192.0.2.1", 0), ("192.0.2.2", 1)]:
+        # Only the refused case has to use up its window.
+        for offender, expected, window in [("192.0.2.1", 0, "10"), ("192.0.2.2", 1, "0.65")]:
             with self.subTest(offender=offender):
                 message = self.message(offender=offender)
-                result = self.mocked(["reject"] * 4, [message] * 4, public=True)
+                result = self.mocked(["reject"] * 4, [message] * 4, public=True, window=window)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_api_rejection_requires_the_reverse_nat_offender(self):

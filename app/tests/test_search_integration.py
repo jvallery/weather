@@ -537,19 +537,19 @@ def test_no_connection_is_held_while_the_query_embeds() -> None:
         names = await seed_fixture(worker)
         observed: list[tuple[int, int]] = []
 
+        # Awaited by the embedder, so the reading always falls inside the model call.
         async def probe() -> None:
-            async def later() -> None:
-                await asyncio.sleep(0.75)
-                async with admin.connect() as c:
-                    busy = await c.scalar(
-                        text("""SELECT count(*) FROM pg_stat_activity
-                                WHERE usename='weather_api' AND state <> 'idle'""")
-                    )
-                observed.append((api.sync_engine.pool.checkedout(), int(busy)))  # type: ignore[attr-defined]
+            await asyncio.sleep(0.25)
+            async with admin.connect() as c:
+                busy = await c.scalar(
+                    text("""SELECT count(*) FROM pg_stat_activity
+                            WHERE usename='weather_api' AND state <> 'idle'""")
+                )
+            observed.append((api.sync_engine.pool.checkedout(), int(busy)))  # type: ignore[attr-defined]
 
-            asyncio.get_running_loop().create_task(later())
-
-        for delay, mode in ((1.4, "hybrid_exact"), (1.6, "lexical")):
+        # Well inside the embedding budget, and far beyond it and the whole request's.
+        assert 0.5 < search_module.EMBED_SECONDS < search_module.REQUEST_SECONDS < 30
+        for delay, mode in ((0.5, "hybrid_exact"), (30, "lexical")):
             started = time.monotonic()
             result = await service(api, QueryEmbedder(delay, probe)).search(
                 ask(query=QUERIES["clear"][0])
