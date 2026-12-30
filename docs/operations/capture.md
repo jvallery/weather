@@ -94,6 +94,42 @@ chunks are renderer input, and other incarnations' tmp files are removed by the 
 after 6 h. At 0.90
 the collector itself stops writing JPEG payloads (below).
 
+## Collectors after a reverted release
+
+The collectors are StatefulSets with `podManagementPolicy: OrderedReady`. When a release leaves a
+collector pod that never becomes ready, reverting the release corrects the template, but the
+controller can go on waiting for the broken pod and never replace it
+([forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback)).
+The camera then records nothing until somebody deletes the pod. This was not reproduced here; do
+the check after every revert that changed a collector:
+
+1. Wait until Argo CD has applied the revert, then check that each template has the reverted image,
+   and note its update revision:
+
+   ```sh
+   kubectl --context <context> -n weather get statefulsets -l app.kubernetes.io/component=collector \
+     -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image,UPDATE:.status.updateRevision'
+   ```
+
+2. Compare each pod with it:
+
+   ```sh
+   kubectl --context <context> -n weather get pods -l app.kubernetes.io/component=collector \
+     -L controller-revision-hash
+   ```
+
+3. Delete each pod that is **not ready and still has another revision** than its StatefulSet's
+   update revision: `kubectl --context <context> -n weather delete pod <collector-pod>`. Use a normal
+   delete, never `--force` or a grace period of zero: a second writer must not start beside the
+   first. Leave a ready pod alone, the controller replaces it. When the pod's node is lost, follow
+   [placement and recovery](#placement-and-recovery) instead.
+4. Check that the pod is Ready at the update revision and that pictures are fresh:
+   `weather_capture_last_good_frame_age_seconds` of each camera is not `-1` and stays small, and new
+   chunks are sealed. Ready alone does not prove capture.
+
+`KubeStatefulSetReplicasMismatch` and `WeatherCaptureFrameStale` warn after 15 to 20 minutes when
+this step was missed.
+
 ## Runbook
 
 - **Pause/resume one camera or all:** set `replicas: 0` (or back to 1) in

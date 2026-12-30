@@ -101,8 +101,10 @@ do not bypass admission or alert rules.
   standby) to ObjectStore `weather-pg-archive` (bucket `<nas-backup-bucket>` on the
   NAS-backed Garage, `retentionPolicy: 7d`; see "WAL archive" below).
   The declared PITR window is **7 days** (`recovery.pitr_window_days` in
-  `ConfigMap/weather-database-policy`). The declared offsite age target is
-  **26 h** (`recovery.db_offsite_age_target_hours`).
+  `ConfigMap/weather-database-policy`). A restore from the offsite copy must lose at
+  most **24 h** (`recovery.drill_rpo_target_hours`) and take at most **24 h**
+  (`recovery.drill_rto_target_hours`); the weekly restore drill fails above either.
+  The alert thresholds below are separate: they watch the copies, not a restore.
 - **Two copies.** The estate's rule is two backup copies, one on the NAS and one
   in Backblaze B2, and no backup on a Longhorn volume or on `garage-k3s` (which
   runs on Longhorn). The archive bucket is the NAS copy; the B2 copy is the
@@ -300,12 +302,14 @@ weather-pg from the off-site copy every Tuesday at 11:40 UTC. One run
    row. History reads use read-only transactions and require the comparison source to
    be a standby. Every count must match. The installed pgvector version must equal
    the restored image's `pg_available_extensions.default_version` (both must exist), the copy out of
-   recovery, and the RPO within 26 h (`recovery.db_offsite_age_target_hours`).
+   recovery, and RPO and RTO within 24 h each (`recovery.drill_rpo_target_hours`,
+   `recovery.drill_rto_target_hours`; the CronJob passes them in seconds).
 5. Deletes the copy and waits until its claims are gone. A failed run keeps the copy for
    inspection until the Job's TTL (one day) deletes the Job and, with it, the copy.
 
 The log ends with one line `weather_pg_restore_drill_receipt {...}`: `source_tier`,
-`rto_seconds`, `rpo_seconds`, `rows`, `history_cutoff`, `step` and `result`. A failed
+`rto_seconds`, `rpo_seconds`, their limits `max_rto_seconds` and `max_rpo_seconds`,
+`rto_within_target`, `rpo_within_target`, `rows`, `history_cutoff`, `step` and `result`. A failed
 operation includes its exception type in `error`; the last `step` names the failing
 phase without exposing database content. The Job fails on any mismatch, and the
 generic `KubeCronJobSuccessStale` alert fires when no run has succeeded for two intervals.

@@ -291,6 +291,10 @@ spec:
             # The run id is the Job's name.
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            # Protection tier P1, 24 h each: recovery.drill_{rpo,rto}_target_hours in
+            # weather-database-policy.
+            - {name: MAX_RPO_SECONDS, value: '86400'}
+            - {name: MAX_RTO_SECONDS, value: '86400'}
             - {name: CUSTODY_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_ACCESS_KEY_ID}}}
             - {name: CUSTODY_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_SECRET_ACCESS_KEY}}}
             - {name: CUSTODY_REGION, valueFrom: {secretKeyRef: {name: weather-custody-restore-reader, key: AWS_REGION}}}

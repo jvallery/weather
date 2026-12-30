@@ -161,7 +161,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 1. A segment is published within 2 h of its boundary for at least 95 % of segments.
 2. Current-conditions age is at most 90 s for 99 % of the time while the station is reporting.
 3. Public page and media probe availability is at least 99.5 %. A 24-hour check means that ratio over the trailing 24 hours; one failure counts against the ratio and does not reset it.
-4. Database offsite age is at most 26 h.
+4. The offsite copies were verified at most 36 h ago. This is the age of the verification, and the alert uses the same number. What a restore from them achieves is measured by the weekly restore drills, which fail above 24 h for the recovery point or the recovery time.
 
 Everything else is a signal, not an objective. Weather exposes `/metrics`; the scrape jobs, rules, probes and dashboards are kept outside this repository.
 

@@ -11,7 +11,8 @@ catalog copy from custody and picked the drill day (/work/drill-day). One run:
 2. Negative test: deletes one restored still from the drill Garage, runs
    `weather reconcile-objects` for both buckets and requires the rows marked unavailable to be
    exactly that still (plus any object custody lacks, which already fails the drill).
-3. Measures the achieved media RPO (the newest catalog object custody holds) and probes the
+3. Measures the achieved media RPO (the age of the oldest catalog object custody lacks), holds
+   RPO and RTO against their limits (MAX_RPO_SECONDS, MAX_RTO_SECONDS) and probes the
    restored api and web over the pod's loopback: the day page renders with media, the restored
    still is served, the deleted still and an original are not.
 
@@ -70,10 +71,12 @@ def verdict(
     exact: bool,
     reconcile: dict[str, dict[str, Any]],
     rpo_ok: bool,
+    targets_met: bool,
     probes: dict[str, int],
 ) -> bool:
     """Pass only when the positive pass copied every object of both buckets, the negative test
-    marked exactly the deleted still, the RPO read is clean and the restored site serves."""
+    marked exactly the deleted still, the RPO read is clean, RPO and RTO are inside their
+    limits and the restored site serves."""
     return (
         set(tally) == set(BUCKETS)
         and all(t["catalog_rows"] > 0 and t["copied"] == t["catalog_rows"] for t in tally.values())
@@ -83,6 +86,7 @@ def verdict(
         and exact
         and all(v["rc"] == 0 for v in reconcile.values())
         and rpo_ok
+        and targets_met
         and probes_ok(probes)
     )
 
@@ -91,6 +95,7 @@ def rpo_read(
     candidates: list[dict[str, Any]],
     states: list[str],
     start: float,
+    replay_epoch: int,
     control_ok: bool,
     control_failure: str | None = None,
 ) -> tuple[dict[str, object], list[str]]:
@@ -101,8 +106,14 @@ def rpo_read(
     is judged on its own because custody copies them one after the other, so one can be current
     to a later hour than the other without a gap in either. A 403 on an expected-present key,
     a failed positive control, or a bucket with no present key fails the read:
-    a permission regression must never read as clean. The achieved RPO is that
-    of the bucket that trails further.
+    a permission regression must never read as clean.
+
+    A bucket's achieved RPO is the age of the oldest object custody lacks: the first catalog row
+    after the newest present key (at most an hour early, the candidates' resolution), or an
+    older key that is absent for certain (404). When custody lacks nothing, it is the age of the
+    catalog's own recovery point, because the copy is complete up to there: a bucket in which
+    nothing was recorded for a day is quiet, not late. The achieved RPO of the drill is that of
+    the bucket that trails further.
     """
     failures = []
     if not control_ok:
@@ -124,10 +135,18 @@ def rpo_read(
                 + ", ".join(late_403[:5])
             )
         newer = own_states[:newest]
-        created = own[newest][0]["created_epoch"]
+        missing = [c["created_epoch"] for c, s in own[newest + 1 :] if s == "404"]
+        if newer:
+            # Rows of one transaction share a time and can sort either way: then no next row.
+            newest_row = own[newest][0]
+            missing.append(newest_row["next_created_epoch"] or newest_row["created_epoch"])
+        if not missing and not replay_epoch:
+            failures.append(f"{bucket}: the catalog's recovery point is unknown")
+            continue
         buckets[bucket] = {
-            "newest_present_created_epoch": created,
-            "achieved_rpo_seconds": round(start - created),
+            "newest_present_created_epoch": own[newest][0]["created_epoch"],
+            "oldest_missing_created_epoch": min(missing, default=None),
+            "achieved_rpo_seconds": round(start - min(missing, default=replay_epoch)),
             "newer_catalog_objects_not_yet_in_custody": newest,
             "newer_absent_by_status": {k: newer.count(k) for k in ("403", "404") if k in newer},
             "older_candidates_checked": len(own) - newest - 1,
@@ -139,6 +158,13 @@ def rpo_read(
         "positive_control_present": control_ok,
     }
     return rpo, failures
+
+
+def rpo_within(rpo: dict[str, Any], failures: list[str], limit: int) -> bool | None:
+    """False when a bucket that was read is too old, None when the age could not be read."""
+    if any(b["achieved_rpo_seconds"] > limit for b in rpo["buckets"].values()):
+        return False
+    return None if failures else True
 
 
 DRILL_GARAGE = "http://127.0.0.1:3900"
@@ -162,9 +188,7 @@ def get(url: str) -> tuple[int, bytes]:
         return 0, b""
 
 
-def probe(
-    day: str, ids: dict[str, str | None], deadline: float
-) -> tuple[dict[str, int], float]:
+def probe(day: str, ids: dict[str, str | None], deadline: float) -> tuple[dict[str, int], float]:
     """Wait for the restored web to render the day page, then probe the three media ids."""
     status, body = 0, b""
     while time.time() < deadline:
@@ -213,6 +237,8 @@ async def main() -> int:
     from weather.publish.objects import ObjectStore, StoreError
 
     start = time.time()
+    max_rpo = int(os.environ.get("MAX_RPO_SECONDS", "86400"))
+    max_rto = int(os.environ.get("MAX_RTO_SECONDS", "86400"))
     run = os.environ.get("JOB_NAME", "")
     day = (WORK / "drill-day").read_text().strip()
     day_date = datetime.date.fromisoformat(day)  # asyncpg binds a date, not a string
@@ -387,8 +413,11 @@ async def main() -> int:
             if err.status != 403:
                 raise
             states.append("403")
-    rpo, rpo_failures = rpo_read(candidates, states, start, control_ok, control_failure)
+    rpo, rpo_failures = rpo_read(
+        candidates, states, start, catalog["replay_epoch"], control_ok, control_failure
+    )
     rpo_ok = not rpo_failures
+    rpo_within_target = rpo_within(rpo, rpo_failures, max_rpo)
     await custody.aclose()
     for store in drill.values():
         await store.aclose()
@@ -401,7 +430,20 @@ async def main() -> int:
         "original": next((str(r.id) for r in rows if r.bucket == "weather-originals"), None),
     }
     probes, rendered = probe(day, ids, time.time() + 600)
-    ok = verdict(tally, mismatches, custody_missing, deleted, exact, reconcile, rpo_ok, probes)
+    # The whole restore counts against the limit, from the start of the catalog restore.
+    rto_with_catalog = round(rendered - catalog["start_epoch"])
+    rto_within_target = rto_with_catalog <= max_rto
+    ok = verdict(
+        tally,
+        mismatches,
+        custody_missing,
+        deleted,
+        exact,
+        reconcile,
+        rpo_ok,
+        rpo_within_target is True and rto_within_target,
+        probes,
+    )
     receipt = {
         "event": "weather_media_drill_receipt",
         "result": "pass" if ok else "fail",
@@ -416,7 +458,9 @@ async def main() -> int:
         # From the driver's start (catalog copy ready) to the first rendered day page.
         "rto_seconds": round(rendered - start),
         # The same, counted from the start of the catalog restore.
-        "rto_with_catalog_seconds": round(rendered - catalog["start_epoch"]),
+        "rto_with_catalog_seconds": rto_with_catalog,
+        "max_rto_seconds": max_rto,
+        "rto_within_target": rto_within_target,
         "buckets": tally,
         "sha256_mismatches": len(mismatches),
         "mismatched_keys": mismatches[:20],
@@ -431,6 +475,8 @@ async def main() -> int:
         "rpo": rpo,
         "rpo_ok": rpo_ok,
         "rpo_failures": rpo_failures,
+        "max_rpo_seconds": max_rpo,
+        "rpo_within_target": rpo_within_target,
         "probes": probes,
     }
     log(**receipt)

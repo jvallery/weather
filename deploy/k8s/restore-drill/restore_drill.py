@@ -20,8 +20,8 @@ it):
    until the Job's TTL collects it.
 
 It exits 0 only when the copy is healthy and out of recovery, pgvector matches, every count
-matches, the RPO is inside its limit and cleanup finished. Output is counts, times and object
-names only, never a Secret value or row data. Standard library plus asyncpg (in weather-app).
+matches, RPO and RTO are inside their limits and cleanup finished. Output is counts, times and
+object names only, never a Secret value or row data. Standard library plus asyncpg (in weather-app).
 
   restore_drill.py --plan [--operation ID]   print the rendered manifest (no cluster access)
   restore_drill.py                           run (in the cluster, with the Job's ServiceAccount)
@@ -266,7 +266,9 @@ class Drill:
         self.operation = operation_from(self.job_name)
         self.name = COPY
         self.recovery_timeout = int(os.environ.get("RECOVERY_TIMEOUT_SECONDS", "7200"))
-        self.max_rpo = int(os.environ.get("MAX_RPO_SECONDS", "93600"))
+        # Protection tier P1 for both; the alert thresholds are separate and wider.
+        self.max_rpo = int(os.environ.get("MAX_RPO_SECONDS", "86400"))
+        self.max_rto = int(os.environ.get("MAX_RTO_SECONDS", "86400"))
         self.kube = Kube()
         self.created_uid: str | None = None
         user = Path(os.environ["DATABASE_CREDENTIAL_DIRECTORY"])
@@ -389,6 +391,8 @@ class Drill:
     def run(self) -> bool:
         started = now()
         self.receipt["started_at"] = started.isoformat()
+        self.receipt["max_rpo_seconds"] = self.max_rpo
+        self.receipt["max_rto_seconds"] = self.max_rto
         ok = False
         try:
             self.receipt["step"] = "create copy"
@@ -402,6 +406,7 @@ class Drill:
             healthy = now()
             self.receipt["ready"] = True
             self.receipt["rto_seconds"] = round((healthy - created).total_seconds())
+            self.receipt["rto_within_target"] = self.receipt["rto_seconds"] <= self.max_rto
             copy_dsn = {**self.credentials, "host": self.name + "-rw", "ssl": "require"}
             tls = ssl.create_default_context(cafile=self.ca)
             source_dsn = {**self.credentials, "host": self.source_host, "ssl": tls}
@@ -414,6 +419,7 @@ class Drill:
             self.receipt["last_restored_transaction"] = point.isoformat()
             self.receipt["restored_point_source"] = "recovery-log" if last else "newest-row"
             self.receipt["rpo_seconds"] = round((started - point).total_seconds())
+            self.receipt["rpo_within_target"] = self.receipt["rpo_seconds"] <= self.max_rpo
             self.receipt["last_transaction_before_healthy_seconds"] = round(
                 (healthy - point).total_seconds()
             )
@@ -464,7 +470,8 @@ class Drill:
                 not problems
                 and not copy["in_recovery"]
                 and vector_matches
-                and self.receipt["rpo_seconds"] <= self.max_rpo
+                and self.receipt["rpo_within_target"]
+                and self.receipt["rto_within_target"]
             )
         except Exception as err:  # report; the Job fails below
             self.receipt["error"] = type(err).__name__

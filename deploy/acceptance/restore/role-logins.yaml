@@ -12,6 +12,8 @@ metadata:
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 300
+  # The pod mounts every database login: collect it an hour after it ends.
+  ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
