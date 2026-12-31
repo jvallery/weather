@@ -45,13 +45,26 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 60
-      # Two soft rules, so a single-replica Recreate pod is never left Pending by them:
+      # Two soft rules:
       # 1. Prefer the general storage workers (label storage.vallery.net/jbod), where the database runs.
       # 2. Among those, keep the three pipelines on different Proxmox hosts when there is room (weather#285).
       # Rule 1 must win. It is a pod affinity because the scheduler scales node affinity and pod affinity
       # to 0-100 separately: a preferred node affinity would only tie with rule 2. Here the weights add up:
       # +100 for each database pod (three), -80 for each pipeline on a host (its term and ours).
-      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
+      # Two hard rules, which can leave a pod Pending (docs/operations/pipeline.md#placement):
+      # - This program writes kept data and stays off nodes marked for temporary heavy writes.
+      # - At most two of the three pipelines share a node. Tainted and cordoned nodes count as empty nodes
+      #   (nodeTaintsPolicy Ignore), so the lowest count is 0 and maxSkew is the largest number on one node.
+      topologySpreadConstraints:
+      - maxSkew: 2
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        nodeAffinityPolicy: Honor
+        nodeTaintsPolicy: Ignore
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/part-of: weather
+            app.kubernetes.io/component: pipeline
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -266,13 +279,26 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 60
-      # Two soft rules, so a single-replica Recreate pod is never left Pending by them:
+      # Two soft rules:
       # 1. Prefer the general storage workers (label storage.vallery.net/jbod), where the database runs.
       # 2. Among those, keep the three pipelines on different Proxmox hosts when there is room (weather#285).
       # Rule 1 must win. It is a pod affinity because the scheduler scales node affinity and pod affinity
       # to 0-100 separately: a preferred node affinity would only tie with rule 2. Here the weights add up:
       # +100 for each database pod (three), -80 for each pipeline on a host (its term and ours).
-      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
+      # Two hard rules, which can leave a pod Pending (docs/operations/pipeline.md#placement):
+      # - This program writes kept data and stays off nodes marked for temporary heavy writes.
+      # - At most two of the three pipelines share a node. Tainted and cordoned nodes count as empty nodes
+      #   (nodeTaintsPolicy Ignore), so the lowest count is 0 and maxSkew is the largest number on one node.
+      topologySpreadConstraints:
+      - maxSkew: 2
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        nodeAffinityPolicy: Honor
+        nodeTaintsPolicy: Ignore
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/part-of: weather
+            app.kubernetes.io/component: pipeline
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -487,13 +513,26 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 60
-      # Two soft rules, so a single-replica Recreate pod is never left Pending by them:
+      # Two soft rules:
       # 1. Prefer the general storage workers (label storage.vallery.net/jbod), where the database runs.
       # 2. Among those, keep the three pipelines on different Proxmox hosts when there is room (weather#285).
       # Rule 1 must win. It is a pod affinity because the scheduler scales node affinity and pod affinity
       # to 0-100 separately: a preferred node affinity would only tie with rule 2. Here the weights add up:
       # +100 for each database pod (three), -80 for each pipeline on a host (its term and ours).
-      # The node rule is hard: this program writes kept data and stays off nodes marked for temporary heavy writes.
+      # Two hard rules, which can leave a pod Pending (docs/operations/pipeline.md#placement):
+      # - This program writes kept data and stays off nodes marked for temporary heavy writes.
+      # - At most two of the three pipelines share a node. Tainted and cordoned nodes count as empty nodes
+      #   (nodeTaintsPolicy Ignore), so the lowest count is 0 and maxSkew is the largest number on one node.
+      topologySpreadConstraints:
+      - maxSkew: 2
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        nodeAffinityPolicy: Honor
+        nodeTaintsPolicy: Ignore
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/part-of: weather
+            app.kubernetes.io/component: pipeline
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
