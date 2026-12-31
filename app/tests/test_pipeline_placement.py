@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Keep the camera pipelines on at least two nodes, on every release."""
 
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 MANIFEST = Path(__file__).resolve().parents[2] / "deploy/k8s/pipeline/deployments.yaml"
-FIRST = "pipeline-skycam-west"
-UNITS = {"Mi": 1, "Gi": 1024}
 
 
 def pipelines() -> dict[str, dict[str, Any]]:
@@ -23,12 +22,6 @@ def pipelines() -> dict[str, dict[str, Any]]:
 
 def wave(deployment: dict[str, Any]) -> int:
     return int(deployment["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
-
-
-def memory_request(deployment: dict[str, Any]) -> int:
-    containers = deployment["spec"]["template"]["spec"]["containers"]
-    quantity = containers[0]["resources"]["requests"]["memory"]
-    return int(quantity[:-2]) * UNITS[quantity[-2:]]
 
 
 def test_at_most_two_pipelines_share_a_node() -> None:
@@ -50,11 +43,11 @@ def test_at_most_two_pipelines_share_a_node() -> None:
             assert selected <= other["spec"]["template"]["metadata"]["labels"].items()
 
 
-def test_the_smallest_pipeline_finds_its_place_first() -> None:
-    # While the other two still share a node, the first to restart has to find room elsewhere.
-    deployments = pipelines()
-    first = deployments.pop(FIRST)
-    for deployment in deployments.values():
-        assert wave(first) < wave(deployment)
-        assert memory_request(first) <= memory_request(deployment)
-        assert deployment["spec"]["strategy"]["type"] == "Recreate"
+def test_no_pipeline_waits_in_an_earlier_sync_wave() -> None:
+    # Argo CD gates every wave but the last on health: a Pending pipeline would hold a revert.
+    waves = [
+        int(match)
+        for path in MANIFEST.parents[1].rglob("*.yaml")
+        for match in re.findall(r"argocd\.argoproj\.io/sync-wave: '(-?\d+)'", path.read_text())
+    ]
+    assert {wave(deployment) for deployment in pipelines().values()} == {max(waves)}

@@ -412,7 +412,7 @@ are mounted files. The pipeline holds the only originals key; it does not start 
 `deploy/k8s/pipeline/deployments.yaml` runs `pipeline-skycam-east`,
 `pipeline-skycam-west` and `pipeline-frontyard-1` at one replica each (live since #124):
 non-root, read-only root, tokenless, 2.5 CPU and about 4 GiB requested, a memory limit of about
-9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), placed as [below](#placement), with the staging PVC, the worker DB role and the media writer key. Their
+9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), sync wave 2, placed as [below](#placement), with the staging PVC, the worker DB role and the media writer key. Their
 NetworkPolicy (`network-policy.yaml`) allows DNS, CNPG and Garage only. To pause a camera's
 pipeline, set its replicas to 0 in Git (an unpublished segment goes `unavailable` after its
 deadline). Each pod mounts only its camera's
@@ -428,20 +428,17 @@ Two rules are hard: no pipeline runs on a node marked for temporary heavy writes
 the three share a node (`topologySpreadConstraints`, `maxSkew: 2`). When no other node has room, the
 third pipeline stays Pending instead of joining the other two.
 
-`pipeline-skycam-west` rolls out first (sync wave 2) and the other two after it is Ready (wave 3). It
-has the smallest memory request, and while the other two still run together it is the one that has to
-find room elsewhere. If it stays Pending, the sync stops there: the other two keep running
-the version before, and Argo CD reports the sync as failed after the Deployment's 10-minute
-progress deadline. The order holds only for a sync; after a node failure any of the three can be the
-one that waits.
+All three stay in the last sync wave, and any of them can be the one that has to find room elsewhere.
+Do not order them with an earlier wave: Argo CD waits until everything in an earlier wave is healthy,
+so one unready pod there would hold the rest of the release, and its revert too.
 
 A waiting pipeline loses no frame at first: its collector goes on and the sealed input stays on
 staging. A film whose boundary passes shows as `unavailable` two hours later, until the pipeline
 catches up. The staging runway is in [media.md](media.md#staging-cleanup-and-pressure).
 
-Before a release that restarts the pipelines, check that a node other than the one with two
-pipelines has free memory for the request of `pipeline-skycam-west`, counting what that pipeline
-itself gives back there. When a pipeline is Pending, `kubectl -n weather describe pod <pod>` names
+Before a change to placement or memory requests, check that a node other than the one with two
+pipelines has free memory for the largest pipeline request, counting what a pipeline already there
+gives back. When a pipeline is Pending, `kubectl -n weather describe pod <pod>` names
 the rule or the resource. Free room or revert the release; do not delete another pipeline to make
 its place.
 

@@ -16,8 +16,7 @@ metadata:
     agent-fleet.vallery.net/owner: jvallery
     agent-fleet.vallery.net/project: weather
   annotations:
-    # After skycam-west, which must find its place first (docs/operations/pipeline.md#placement).
-    argocd.argoproj.io/sync-wave: '3'
+    argocd.argoproj.io/sync-wave: '2'
 spec:
   replicas: 1
   strategy:
@@ -485,8 +484,7 @@ metadata:
     agent-fleet.vallery.net/owner: jvallery
     agent-fleet.vallery.net/project: weather
   annotations:
-    # After skycam-west, which must find its place first (docs/operations/pipeline.md#placement).
-    argocd.argoproj.io/sync-wave: '3'
+    argocd.argoproj.io/sync-wave: '2'
 spec:
   replicas: 1
   strategy:
