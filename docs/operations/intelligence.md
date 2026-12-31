@@ -50,7 +50,7 @@ their evidence fresh or changing their public description.
 
 ## Metrics
 
-`/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules belong to monitoring-stack.
+`/metrics` on port 9000: `weather_ai_queue_depth`, `weather_ai_oldest_pending_seconds`, `weather_ai_outcomes_total{outcome}`, `weather_ai_calls_total{stage,result}`, `weather_ai_call_seconds{stage}`, `weather_ai_rejections_total{stage,code}`, `weather_ai_raw_purged_last` and `weather_intel_database_ready`. Alert rules are in `<private-monitoring-repository>`.
 
 `weather_intel_periodic_failures_total{step,reason}` counts failed upkeep passes (`step` is
 `tick` or `evidence`; `reason` is `error` or `timeout`). `weather_ai_evidence_failures_total`
@@ -104,7 +104,7 @@ A non-200 result prints only its class (`unavailable`, `busy`, `auth`, `media`).
 
 ## Operations
 
-- **Pending for a long time.** Check `reason` in `weather.analysis`: `cortex_unavailable` and `cortex_busy` point at Cortex (cortex-ai-compute), `cortex_auth` at the key, `slot_busy` and `slot_unavailable` at the advisory lock or the database. A `degraded` head with `call_budget` kept failing until its calls ran out. After fixing Cortex, restart the `intel` pod to clear the breaker before forcing a retry. To retry now instead of at 02:00, run `UPDATE weather.analysis SET next_attempt_at=now() WHERE video_id='<id>' AND state='pending'`. The next tick queues it.
+- **Pending for a long time.** Check `reason` in `weather.analysis`: `cortex_unavailable` and `cortex_busy` point at Cortex (the inference owner), `cortex_auth` at the key, `slot_busy` and `slot_unavailable` at the advisory lock or the database. A `degraded` head with `call_budget` kept failing until its calls ran out. After fixing Cortex, restart the `intel` pod to clear the breaker before forcing a retry. To retry now instead of at 02:00, run `UPDATE weather.analysis SET next_attempt_at=now() WHERE video_id='<id>' AND state='pending'`. The next tick queues it.
 - **Why was a reply rejected?** For 24 h, `SELECT stage,window_start,call,outcome,finish_reason FROM weather.ai_raw_response WHERE video_id='<id>' ORDER BY created_at` (as the worker or migrator role). Read `body` only when debugging, and never copy it into issues or logs.
 - **Re-analysing on purpose** (new prompt or model) is a decision, not a routine: a new prompt revision applies to new publications only. Backfills are bounded runs.
 - **Withdrawal.** `weather media withdraw` withdraws the video. The `media.withdrawn` hook then withdraws its search documents and visual events, and the public view hides the analysis.

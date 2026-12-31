@@ -37,6 +37,9 @@ flowchart LR
   HUB[Tempest hub, UDP] --> RX[tempest-receiver with local spool] --> DB
   SCHED[scheduler] <--> DB
   DB <--> INTEL[intel: AI descriptions]
+  MAINT[media-maintenance] <--> DB
+  MAINT --> MEDIA
+  MAINT --> ORIG
   DB --> API[api]
   MEDIA --> API
   MEDIA --> INTEL
@@ -50,9 +53,10 @@ flowchart LR
 1. A **collector** requests a snapshot from its own camera on a timer and seals the frames in TAR chunks on the staging share. It can reach nothing but its camera.
 2. The **pipeline** of that camera turns chunks into finished frames, keogram columns, hourly candidates and previews. At civil dawn or dusk it encodes, validates and publishes the segment: objects first, then the catalog row that makes them visible. It deletes staged frames only when every product that needs them is safe.
 3. The **tempest-receiver** writes each UDP datagram to a SQLite spool and then to PostgreSQL, so a database outage loses nothing that fits in the spool.
-4. The **scheduler** is the single writer of the job queue: it plans the segments from the sun, closes hour slots, derives weather events and hands out follow-up work.
-5. The **intel** worker describes new videos and builds the search documents.
-6. The **api** serves JSON and media from the catalog; **weather-preview** serves only previews; **web** renders pages from the public API alone.
+4. The **scheduler** plans the segments from the sun, closes hour slots, derives weather events and hands out follow-up work through the job queue.
+5. The **intel** worker describes new videos and builds the search documents. It adds its own description and search jobs to the same queue.
+6. **media-maintenance** settles interrupted uploads and lists the media that would expire. It deletes nothing today.
+7. The **api** serves JSON and media from the catalog; **weather-preview** serves only previews; **web** renders pages from the public API alone.
 
 Every Python role is the same image, `weather-app`, with another command. The web role is the image `weather-web`. All times are UTC inside and America/Denver for calendar days; a segment includes its start and excludes its end.
 
@@ -175,7 +179,7 @@ The [service objectives](docs/architecture.md#design-rules) cover publication ti
 | Private hourly originals | 5 years by policy | Off-site copy: [recovery.md](docs/operations/recovery.md) |
 | Staged frames; previews | Until their products are safe; about an hour | None: they can be lost |
 
-Automatic deletion of expired media is built but not switched on ([media.md](docs/operations/media.md)). Two weekly drills restore the database and a sample of the media from the off-site copies and check the result. The runbooks describe these drills and the building blocks of a restore, not yet one complete procedure for a real loss. Recorded telemetry cannot be collected again.
+Automatic deletion of expired media is built but not switched on ([media.md](docs/operations/media.md)). Two weekly drills restore the database and a sample of the media from the off-site copies and check the result. For a real loss, follow the [recovery sequence](docs/operations/recovery.md#real-loss-recovery-sequence); its production cut-over is not rehearsed yet. Recorded telemetry cannot be collected again.
 
 ## Privacy
 

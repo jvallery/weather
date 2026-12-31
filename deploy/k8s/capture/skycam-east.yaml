@@ -44,7 +44,7 @@ spec:
                   app.kubernetes.io/component: collector
       imagePullSecrets:
       - name: zot-origin-cluster-pull
-      # The staging share is owned by UID 1025 / GID 100 (storage-infra#1106).
+      # The staging share is owned by UID 1025 / GID 100.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1025

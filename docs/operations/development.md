@@ -8,8 +8,8 @@ The three Node packages set `engineStrict: true` and `strictPeerDependencies: tr
 Node release fails with `ERR_PNPM_UNSUPPORTED_ENGINE`. Keep these files in the Docker install layers too.
 
 Locally, run only `scripts/ci.sh lint typecheck unit` and the image-free supply-chain scan.
-`integration`, `all`, image builds, SBOM generation and browser suites run only on the estate-ci
-ARC runners through `.github/workflows/`, which set `WEATHER_CI_IN_CLUSTER=1`.
+`integration`, `all`, image builds, SBOM generation and browser suites run only on the
+self-hosted runners through `.github/workflows/`, which set `WEATHER_CI_IN_CLUSTER=1`.
 The CI entrypoint is `WEATHER_CI_IN_CLUSTER=1 bash scripts/bootstrap-ci.sh bash scripts/ci.sh all`;
 it takes uv, Node, pnpm and Python from the CI image. Each mode fetches the other tools that it needs,
 checksum-verified, into disposable `/tmp` storage. To raise a tool, change its address and checksum in

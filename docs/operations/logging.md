@@ -13,11 +13,19 @@ logs only its type (`error`). Steady state stays below about one line a minute p
 |---|---|---|---|
 | collector | `staging_stop` / `staging_resume` | warning / info | `camera`, `ratio` (the 90% stop and 75% resume) |
 | collector | `capture_loss` | warning | `camera`, `window_seconds`, one count per lost result (`overdue`, `timeout`, `staging_full`, …); only minutes that lost slots |
-| pipeline | `index_ready` | info | `camera`, `seconds` since start, `chunks`, `segments` (once per start; the restart-time check for #146) |
+| pipeline | `index_ready` | info | `camera`, `seconds` since start, `chunks`, `segments`, and the same time split into phases (once per start; the restart-time check for #146) |
 | pipeline | `segment_started` | info | `camera`, `segment_id`, `cycle_date`, `segment`, `recipe`, `resumed` (once per renderer, so also after a restart) |
 | pipeline | `segment_finished` | info | `camera`, `segment_id`, `cycle_date`, `segment`, `state`, `reason`, `slot_coverage`, `gap_frames`, `frames`, `late_seconds` (finalized and published, or the recorded outcome) |
 | pipeline | `segment_retry` / `segment_stuck` | warning / error | `camera`, `segment_id`, `stage`, `error`, `detail` (the FFmpeg step or validation reason, a fixed name), `failures`, `retry_seconds`; `segment_stuck` once the backoff reaches its 30-minute maximum |
+| pipeline | `mezzanine_block_damaged` | error | `camera`, `block_first_frame`, `frame`, `failed_stage` (one line per damaged block; the finalize attempt fails) |
+| pipeline | `poster_published` / `poster_withdrawn` | info | `camera`, `video_id`, `frame`, `editorial_revision` (an editor's poster choice went live, or was dropped because the video was withdrawn) |
 | pipeline | `cleanup_pass` | info | `camera`, `apply`, `seconds`, and the pass report counts (`deleted_*`, `deleted_bytes`, `pinned_*`, `eligible`, …) |
+| pipeline | `staging_abandoned_render` | info | `camera`, `directory` (its name only), `reason`, `bytes`, `idle_hours`, `action` (`grace`, `dry_run`, `deleted` or why it stayed); one line per directory and pass |
+| pipeline | `staging_orphan` | info | `camera`, `area` (`sealed`, `tmp`, …; never the file name), `bytes`, `action`; one line per file and pass |
+| pipeline | `staging_statvfs_failed` | warning | `camera`, `error`, `errno`; at most once in 5 minutes |
+| api | `api_starting` | info | none (once per start) |
+| api | `api_read_failed` | warning | `reader`, `reason`; at most once a minute for each reason |
+| api, preview | `media_read_failed` | warning | `route`, `source`, `phase`, `reason`; at most once in 30 seconds for each combination |
 | scheduler, intel | `job_finished` | info | `kind`, `attempt`, `state` |
 | scheduler, intel | `job_failed` | warning (retry) / error (last attempt) | `kind`, `attempt`, `error`, `retry`, `retry_seconds` |
 | scheduler, intel | `job_lease_lost` | warning | `kind`, `attempt` |

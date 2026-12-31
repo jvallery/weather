@@ -34,8 +34,8 @@ spec:
       serviceAccountName: pipeline-skycam-east
       imagePullSecrets:
       - name: zot-origin-cluster-pull
-      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100
-      # (storage-infra#1106), and the pipeline creates render/ beside sealed/.
+      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100,
+      # and the pipeline creates render/ beside sealed/.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1025
@@ -221,7 +221,8 @@ spec:
                 path: weather-media/access_key_id
               - key: AWS_SECRET_ACCESS_KEY
                 path: weather-media/secret_access_key
-          # The only originals key (#38); no web identity can read weather-originals.
+          # The originals writer key (#38), also held by media-maintenance; no web identity can read
+          # weather-originals.
           - secret:
               name: weather-originals-s3-writer-v2
               items:
@@ -268,8 +269,8 @@ spec:
       serviceAccountName: pipeline-skycam-west
       imagePullSecrets:
       - name: zot-origin-cluster-pull
-      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100
-      # (storage-infra#1106), and the pipeline creates render/ beside sealed/.
+      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100,
+      # and the pipeline creates render/ beside sealed/.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1025
@@ -455,7 +456,8 @@ spec:
                 path: weather-media/access_key_id
               - key: AWS_SECRET_ACCESS_KEY
                 path: weather-media/secret_access_key
-          # The only originals key (#38); no web identity can read weather-originals.
+          # The originals writer key (#38), also held by media-maintenance; no web identity can read
+          # weather-originals.
           - secret:
               name: weather-originals-s3-writer-v2
               items:
@@ -502,8 +504,8 @@ spec:
       serviceAccountName: pipeline-frontyard-1
       imagePullSecrets:
       - name: zot-origin-cluster-pull
-      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100
-      # (storage-infra#1106), and the pipeline creates render/ beside sealed/.
+      # Same identity as the collectors: the staging share is owned by UID 1025 / GID 100,
+      # and the pipeline creates render/ beside sealed/.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1025
@@ -689,7 +691,8 @@ spec:
                 path: weather-media/access_key_id
               - key: AWS_SECRET_ACCESS_KEY
                 path: weather-media/secret_access_key
-          # The only originals key (#38); no web identity can read weather-originals.
+          # The originals writer key (#38), also held by media-maintenance; no web identity can read
+          # weather-originals.
           - secret:
               name: weather-originals-s3-writer-v2
               items:

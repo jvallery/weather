@@ -57,12 +57,12 @@ flowchart LR
 | Store | Contents | Writers | Readers | Recovery |
 |---|---|---|---|---|
 | `weather-pg` | Telemetry raw + normalized, catalog, jobs/outbox, events, editorial revisions, search documents/vectors | migrator, ingest, worker roles; api operator functions | api role (public views), worker roles | WAL (`archive_timeout` 300 s) and a daily base backup to a NAS-backed store (7 days); the storage owner mirrors it to B2. See the [database runbook](operations/database.md#backups-and-wal) |
-| Garage media bucket | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline | api (read-only key); media-maintenance | custody `mirror` → B2 |
-| Garage originals bucket | One native JPEG per camera per local hour (5 years) | pipeline | media-maintenance; custody | custody `mirror` → B2 |
+| Garage media bucket | Renditions, posters, keograms, sanitized stills, sidecars; content-addressed and immutable | pipeline, media-maintenance | api, intel (read-only key) | custody `mirror` → B2 |
+| Garage originals bucket | One native JPEG per camera per local hour (5 years) | pipeline, media-maintenance | custody | custody `mirror` → B2 |
 | NFS `weather-staging` | Sealed chunks, per-segment mezzanine, `previews/` (about 1 h of generations; pointer rows in `camera_preview` expire at capture + 3,600 s) | collectors (own dir), pipelines | pipelines; `weather-preview` (previews, read-only) | Disposable; never backed up |
 | Spool PVC | Undrained UDP datagrams | receiver | receiver | Drains to CNPG |
 
-Browsers never see S3, the media origin serves only committed allowlisted asset IDs, and no web identity can read backups or originals (R18). The PITR window is 7 days and object GC grace is 90 days. After a restore, a reconcile job marks missing objects `unavailable`.
+Browsers never see S3, the media origin serves only committed allowlisted asset IDs, and no web identity can read backups or originals (R18). The PITR window is 7 days and object GC grace is 90 days. After a restore, a person runs `weather reconcile-objects`, which marks missing objects `unavailable` ([media runbook](operations/media.md#reconcile-objects)).
 
 ## Time model (invariants)
 
@@ -139,7 +139,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 
 - The media bucket holds videos, posters, keograms, sanitized stills and sidecars; the media origin holds only its read-only key. The originals bucket holds the private hourly JPEGs. The pipelines and media-maintenance workload project the per-bucket writer keys; no public reader gets the originals key. Keys are content-addressed and immutable (`<class>/<sha256>.<ext>`); a writer never overwrites a different hash.
 - Previews are not stored in object storage or backed up. The pipeline writes them to the staging share's `previews/` directory with a database pointer, and only `weather-preview` mounts that directory. The `api` never mounts NFS, so a NAS outage cannot block its start-up or current conditions.
-- No object referenced by any restorable catalog state is deleted: GC grace (90 days) exceeds the PITR window and the B2 version retention. After a restore, the reconcile job checks every referenced object and marks missing ones `unavailable`, a state the UI already shows. Keograms follow the stills lifecycle, not video expiry.
+- No object referenced by any restorable catalog state is deleted: GC grace (90 days) exceeds the PITR window and the B2 version retention. After a restore, a person runs `weather reconcile-objects` for each bucket. It checks every available object and marks missing ones `unavailable`, a state the UI already shows; no job does this by itself. Keograms follow the stills lifecycle, not video expiry.
 - Retention: videos 365 days, hourly originals 5 years. A hard purge for third-party privacy overrides GC grace only on Jason's explicit instruction and leaves an audit row ([media runbook](operations/media.md)).
 - Media maintenance is a separate single-process, `Recreate` workload with one replica. Its 120-second cycle recovers stale pending intents and explicitly dry-runs expiry and GC in both buckets. All three deletion/expiry flags remain false; it neither scans/repairs sidecars nor aborts multipart uploads. Explicit GC dry runs can inventory without configured recovery windows; this does not establish that deletion is safe. Write-capable GC requires verified recovery windows and the grace guard. The metrics server survives individual pass failures; [the runbook](operations/media.md#scheduled-media-maintenance) defines enablement and verification.
 
@@ -162,6 +162,7 @@ These rules hold across the code base. A change that breaks one is a design chan
 2. Current-conditions age is at most 90 s for 99 % of the time while the station is reporting.
 3. Public page and media probe availability is at least 99.5 %. A 24-hour check means that ratio over the trailing 24 hours; one failure counts against the ratio and does not reset it.
 4. The offsite copies were verified at most 36 h ago. This is the age of the verification, and the alert uses the same number. What a restore from them achieves is measured by the weekly restore drills, which fail above 24 h for the recovery point or the recovery time.
+5. At least 95 % of page answers arrive within 2.5 s. The home page and all other pages are judged apart, and the worse one counts. Refused requests (429) and server errors (5xx) are not counted, and the History page is not part of it: it reads long periods, is slower and has no latency objective.
 
 Everything else is a signal, not an objective. Weather exposes `/metrics`; the scrape jobs, rules, probes and dashboards are kept outside this repository.
 
@@ -222,7 +223,7 @@ app/tests/        pytest (unit + integration against ephemeral Postgres/pgvector
 web/              React Router (TypeScript), Vitest, Playwright + axe
 deploy/k8s/       Kustomize rendered by Argo: namespace, quotas, netpols, CNPG, workloads
 docs/             architecture, contracts, operations (runbooks), design records
-scripts/ci.sh     single check entrypoint, called by .github/workflows/ci.yml on the estate-ci runners
+scripts/ci.sh     single check entrypoint, called by .github/workflows/ci.yml on the self-hosted runners
 Dockerfile.app, Dockerfile.web
 ```
 
@@ -232,4 +233,4 @@ Pins start from [backend](research/backend-pin-evidence.json) and [frontend](res
 
 - **Ownership.** This repository owns namespace `weather` and what `deploy/k8s` renders into it. The neighbouring owners (Argo CD Applications and Secrets, network attachment and tunnel, buckets and NFS, monitoring, cameras, inference) are listed in [AGENTS.md](../AGENTS.md#neighbours).
 - **Standards.** The maintainer's platform standards are met through the usual patterns: restricted Pod Security, default-deny NetworkPolicies, SOPS-encrypted Secrets, digest-pinned in-cluster builds, a public read-only route with the editor behind Authentik forward-auth, a 7-day PITR archive with an offsite mirror and restore drills, and custody mirrors with their own backup-age alerts.
-- **Execution placement.** Builds, test suites, render pilots and media processing run in the cluster through GitHub Actions on the estate-ci runners or as `weather` workloads, not on a workstation. Pilots run in disposable namespaces.
+- **Execution placement.** Builds, test suites, render pilots and media processing run in the cluster through GitHub Actions on the self-hosted runners or as `weather` workloads, not on a workstation. Pilots run in disposable namespaces.

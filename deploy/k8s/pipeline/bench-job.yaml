@@ -1,4 +1,4 @@
-# In-cluster throughput check for #15; never in any kustomization and never run on a Mac.
+# In-cluster throughput check for #15; never in any kustomization and never run on a workstation.
 # Usage and limits: docs/operations/pipeline.md#throughput-check. Replace the image digest
 # with the weather-app build under test and the expiry date before applying. It needs no
 # Secret, database or network: the pipeline policy is not selected and default-deny holds.
@@ -57,9 +57,9 @@ spec:
         - name: TMPDIR
           value: /work
         resources:
-          # The three pipelines' combined budget (docs/operations/deploy.md).
-          # One camera per Job at a production pipeline's resources; the namespace LimitRange
-          # caps a container at 8 CPU / 16 GiB, so three cameras never fit one container.
+          # One camera per Job, with limits of its own: a production pipeline has no CPU limit
+          # (docs/operations/pipeline.md#throughput-check). The namespace LimitRange caps a
+          # container at 16 GiB of memory, so three cameras never fit one container.
           requests:
             cpu: '1'
             memory: 2Gi

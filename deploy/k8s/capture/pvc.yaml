@@ -1,4 +1,4 @@
-# Binds the storage-infra#1106 PV (Retain, 300 GiB hard quota, soft NFS mount). tmp/ and
+# Binds the storage owner's PV (Retain, 300 GiB hard quota, soft NFS mount). tmp/ and
 # sealed/ live on this one claim: the collector's seal is a same-filesystem rename.
 apiVersion: v1
 kind: PersistentVolumeClaim

@@ -17,7 +17,7 @@ spec:
   enableSuperuserAccess: false
   enablePDB: true
   primaryUpdateStrategy: unsupervised
-  # estate-platform#294: a rollout that reaches the primary switches over to an
+  # A rollout that reaches the primary switches over to an
   # updated replica instead of restarting it in place (smart shutdown held auth-pg writes ~3-4 min). Not part of
   # the pod spec, so it rolls no instance.
   primaryUpdateMethod: switchover

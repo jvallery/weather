@@ -405,14 +405,15 @@ before changing the renderer or removing any previously committed blocks.
 
 Database (`weather-pg-worker`) and Garage (`weather-media-s3-writer-v2` and
 `weather-originals-s3-writer-v2`, projected to `/var/run/weather-garage/<bucket>/`) credentials
-are mounted files. The pipeline holds the only originals key; it does not start without it.
+are mounted files. `media-maintenance` holds the same two writer keys. The pipeline
+does not start without the originals key.
 
 ## Deploying (#49)
 
 `deploy/k8s/pipeline/deployments.yaml` runs `pipeline-skycam-east`,
 `pipeline-skycam-west` and `pipeline-frontyard-1` at one replica each (live since #124):
 non-root, read-only root, tokenless, 2.5 CPU and about 4 GiB requested, a memory limit of about
-9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), sync wave 2, placed as [below](#placement), with the staging PVC, the worker DB role and the media writer key. Their
+9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), sync wave 2, placed as [below](#placement), with the staging PVC, the worker DB role and the writer keys of both media buckets. Their
 NetworkPolicy (`network-policy.yaml`) allows DNS, CNPG and Garage only. To pause a camera's
 pipeline, set its replicas to 0 in Git (an unpublished segment goes `unavailable` after its
 deadline). Each pod mounts only its camera's
@@ -445,12 +446,12 @@ its place.
 ## Throughput check
 
 `deploy/k8s/pipeline/bench-job.yaml` runs `weather pipeline bench --cameras 1` in
-`weather` as a disposable Job (no Secret, no network) at one production pipeline's
-resources. It times the streaming renderer over 600 s of synthetic 4096×1856 frames at the
+`weather` as a disposable Job (no Secret, no network) with limits of its
+own (4 CPU and 8 GiB; a production pipeline has no CPU limit). It times the streaming renderer over 600 s of synthetic 4096×1856 frames at the
 commissioned 0.5 Hz (`--cadence-ms 1000` for 1 Hz) (target ≥ 3× real time) and a
 1,200-frame finalize extrapolated to 4,200 frames (target ≤ 2 h). Run three copies at once
 (`weather-pipeline-bench-1` to `-3`) for the three-camera case: the namespace LimitRange
-caps one container at 8 CPU / 16 GiB, so three cameras never fit a single Job. Set the image
+caps one container at 16 GiB of memory and sets no CPU limit, so three cameras never fit a single Job. Set the image
 digest under test and the expiry date, keep the Jobs off busy hosts, apply, read each JSON
 line from the logs (`"pass": true`), record them in the task and delete the Jobs. Never run
 it on a workstation.
@@ -478,5 +479,5 @@ it on a workstation.
 | `weather_schedule_failures_total{reason}`, `weather_schedule_site_configured`, `weather_schedule_anchored_total` | Schedule freezing |
 | `weather_segments_deadline_missed_total{camera}` | Segments still unpublished at boundary + 2 h |
 
-Alert rules belong to monitoring-stack at #49. Logs carry fixed stage names
+Alert rules are in `<private-monitoring-repository>` (#49). Logs carry fixed stage names
 and exception types only, never paths, payloads or credentials.

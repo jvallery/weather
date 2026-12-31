@@ -11,14 +11,14 @@ inventories expiry and GC candidates ([scheduled maintenance](#scheduled-media-m
 
 | Bucket | Classes | Writers | Readers |
 |---|---|---|---|
-| `weather-media` | `video`, `poster`, `keogram`, `still`, `sidecar` | pipeline (media key) | api (read-only key, #20) |
-| `weather-originals` | `original` | pipeline (`weather-originals-s3-writer-v2`, its only key) | none online; custody only |
+| `weather-media` | `video`, `poster`, `keogram`, `still`, `sidecar` | pipeline, media-maintenance (media key) | api, intel (read-only key, #20) |
+| `weather-originals` | `original` | pipeline, media-maintenance (`weather-originals-s3-writer-v2`, the bucket's only key in the service) | none online; custody only |
 
 Object keys are `<class>/<sha256>.<ext>`, where the hash is computed locally
 from the bytes, never taken from an ETag. Public URLs are same-origin
 `/media/{asset_id}` (see [Serve](#serve)); no bucket name or key leaves the service.
 
-Each bucket has its own key. The pipeline reads them from
+Each bucket has its own key. The pipelines and `media-maintenance` read them from
 `$GARAGE_CREDENTIAL_DIRECTORY/<bucket>/access_key_id` and `secret_access_key`
 (default `/var/run/weather-garage`). `GARAGE_ENDPOINT` defaults to
 `https://s3.vallery.net` and `GARAGE_REGION` to `garage`. Never print or
@@ -236,7 +236,7 @@ The `api` streams published media itself (#20); code in `app/weather/media/`
   `public_api.stills`, so every embargo and withdrawal rule applies. It is
   re-resolved on every request, `no-store`, HEAD-able and ranged like any
   asset, and answers 404 while nothing qualifies. It never reaches a camera.
-  Blackbox probes it as `component: media` (monitoring-stack `weather-probes`).
+  Blackbox probes it as `component: media` (the probe `weather-probes` in `<private-monitoring-repository>`).
 - **Breach detector.** Just before a response's first body bytes are sent, if
   they are less than 600 s past the capture upper bound (by the database clock
   that authorized them), `weather_embargo_served_before_total{product}`
@@ -273,11 +273,11 @@ kubectl --context vallery -n weather exec deploy/api -- python -c \
 | Metric | Meaning and action |
 |---|---|
 | `weather_media_requests_total{route,method,status}` | Responses by route (`media`, `download`, `latest`) |
-| `weather_media_streams{route}` | Requests in progress; near 32 per pod means saturation (503s) |
+| `weather_media_streams{route}` | Requests in progress; near 48 per pod means saturation (503s, `overload`). One visitor holds at most 32 of them |
 | `weather_media_bytes_total{route}` | Body bytes written |
-| `weather_media_denials_total{route,reason}` | `ineligible` (unknown, embargoed, withdrawn, original), `path`, `method`, `range` (400), `unsatisfiable` (416), `overload` (503) |
+| `weather_media_denials_total{route,reason}` | `ineligible` (unknown, embargoed, withdrawn, original), `path`, `method`, `range` (400), `unsatisfiable` (416), `client_limit` (429, one visitor has 32 requests open), `overload` (503) |
 | `weather_media_upstream_errors_total{route,source,phase}` | `catalog` or `store` failures before (`open`, a 503) or after (`stream`, a cut connection) the headers. Counts failed requests, not individual attempts. Check `weather-pg`, then Garage and `api-garage-egress` |
-| `weather_media_cancels_total{route,reason}` | `disconnect` or `stalled` clients |
+| `weather_media_cancels_total{route,reason}` | `disconnect`, `stalled` (no progress for 60 s) or `slow` (under 16 KiB/s on average over 60 s) clients |
 | `weather_media_ttfb_seconds{route}` | Request start to first body byte |
 | `weather_embargo_served_before_total{product}` | Bytes served less than 600 s after capture, from previews and `/media/latest/` (not `/media/{asset_id}`); always 0. Any increment is a privacy breach: withdraw the product, then find which check let it through |
 
@@ -432,7 +432,7 @@ Garage or custody: disposable files on the staging share plus `camera_preview` p
 |---|---|---|
 | Pointer `no_preview` for every camera | Pipelines stopped, no sealed input, or every frame's timing unknown | `kubectl --context vallery -n weather get deploy -l app.kubernetes.io/component=pipeline`; `weather_preview_failures_total`; collector metrics |
 | Pointer `too_old` | No new eligible frame for 30 min: collectors paused, NAS writes refused, or clock offset | [capture runbook](capture.md); [clock offset](#clock-offset) |
-| Pointer `media_unavailable` | `previews/` missing, stalled, or a file differs from its row | `weather_preview_file_failures_total{reason}`; check the NAS (storage-infra); the next generation recovers by itself |
+| Pointer `media_unavailable` | `previews/` missing, stalled, or a file differs from its row | `weather_preview_file_failures_total{reason}`; check the NAS (the storage owner); the next generation recovers by itself |
 | 503 on the pointer | No Ready preview reader or an unavailable catalog | Check the `weather-preview` EndpointSlice and `kubectl --context vallery -n weather get clusters.postgresql.cnpg.io weather-pg`. |
 | `weather_preview_failures_total{stage="catalog"}` rising | Catalog load/commit, ownership grant or file installation failed; a clock mismatch can refuse rows | Check the fixed exception type, [ownership](#camera-publication-ownership), share health and [clock offset](#clock-offset) |
 | `weather_preview_failures_total{stage="write"}` rising | An immutable generation already contains different bytes | Preserve that generation; the producer skips it and tries the next eligible minute |
@@ -467,9 +467,8 @@ The pointer answers `no_preview` if no eligible generation remains.
 ### Clock offset
 
 The embargo depends on two clocks: the collector's (capture bounds) and the database's
-(`first_published_at`, request-time eligibility). Node clocks are owned by
-proxmox-infrastructure and alerted by `WeatherNodeClockOffset` (monitoring-stack#1072); there is
-no clock adapter.
+(`first_published_at`, request-time eligibility). Node clocks are set in
+`<private-node-repository>` and watched by the alert `WeatherNodeClockOffset`; there is no clock adapter.
 
 - `skew_margin` is 30 s by default (`WEATHER_PREVIEW_SKEW_SECONDS` on the pipelines, ≥ 30). The
   database floor is fixed at 630 s; raising the margin only delays publication.
@@ -497,7 +496,7 @@ no clock adapter.
 | `weather_preview_file_failures_total{reason}` | `missing`, `mismatch`, `timeout`, `busy`, `error` |
 | `weather_media_*{route="preview"}` | The shared origin metrics for preview bytes |
 
-Alert rules and the scrape belong to monitoring-stack at #49.
+Alert rules and the scrape are in `<private-monitoring-repository>` (#49).
 
 ### Detecting a stalled preview producer
 
@@ -879,7 +878,7 @@ Measured 2026-10-26 on the 300 GiB `weather-staging` share (NAS Volume 2), three
 - **Without cleanup:** about 200–230 GiB a day. The share went from 0% to 90% in about 36 hours, and at 90% the collectors refuse every capture until it falls below 75% (2026-10-26 08:50–16:30Z, no frames).
 - **With cleanup:** a raw chunk goes once its slot window is in a durable mezzanine block, its hour's still is archived, its preview window has passed and its keogram bins are committed. That is usually under 3 hours behind capture, so about 12 GiB of raw input. A render directory goes once its segment publishes and reads back.
   - The peak comes as a daytime segment ends: its full mezzanine (up to about 36 GiB per camera, about 110 GiB for three) plus the overnight segment rendering behind it plus raw input. That is about 150–160 GiB, or 50–55% of the share.
-  - That leaves 65–110 GiB before the 75% and 90% marks, which is 8–13 hours of growth with no cleanup. `WeatherStagingCleanupStale` (monitoring-stack, 30 minutes) fires long before that.
+  - That leaves 65–110 GiB before the 75% and 90% marks, which is 8–13 hours of growth with no cleanup. `WeatherStagingCleanupStale` (30 minutes) fires long before that.
 - **NAS Volume 2:** the share oscillates between about 20 and 160 GiB a day instead of filling to its 300 GiB quota. Its worst case is about 140 GiB less than the 2026-10-26 incident (270 GiB).
 
 **Restarts and pass scheduling (#146).**
@@ -1134,7 +1133,7 @@ instruction.
 | `weather_staging_oldest_eligible_chunk_seconds{camera}` | Above 1 h with cleanup enabled: passes are failing; check `weather_staging_cleanup_failures_total` |
 | `weather_staging_oldest_pinned_chunk_seconds{camera,condition}` | Above 48 h: the named product is stuck (a stopped pipeline, a missing schedule, an unwired feature) |
 | `weather_staging_pinned_bytes{camera,condition}` | Bytes kept by each condition: alert on its growth before the 90 % stop |
-| `weather_staging_oldest_unfinalized_segment_seconds{camera}`, `weather_staging_unfinalized_render_bytes{camera}` | A started segment that has not finalized (see stuck segments); `WeatherStagingSegmentStuck` above 24 h |
+| `weather_staging_oldest_unfinalized_segment_seconds{camera}`, `weather_staging_unfinalized_render_bytes{camera}` | A started segment that has not finalized (see stuck segments); `WeatherStagingSegmentStuck` above 6 h |
 | `weather_staging_unindexed_files{camera}` | Sealed files no row covers; never deleted |
 | `weather_staging_deletions_total{camera,class}` | `chunk`, `tmp`, `render`, `orphan` deletions |
 | `weather_staging_abandoned_render_dirs{camera}`, `weather_staging_abandoned_render_bytes{camera}` | Abandoned render directories still present (in grace, due, or waiting for the switch) |
@@ -1196,7 +1195,7 @@ weather reconcile-objects --bucket weather-media [--rate 20] [--max-missing-rati
 ```
 
 Run it after any restore, from a pod holding that bucket's key (a pipeline pod for
-`weather-media`; `weather-originals` needs the originals key, pipeline role only). It HEADs
+`weather-media` or `weather-originals`; `media-maintenance` holds both keys too). It HEADs
 every `available` asset of the bucket in keyset pages, at most `--rate` per second, and marks
 a missing or wrong-size object `unavailable`. Circuit breaker: the bucket must exist, every
 row is checked before any is marked, and if more than `--max-missing-ratio` of them are
@@ -1294,7 +1293,7 @@ GC candidate again from its next tombstone; purged bytes never revive. A write-c
 invocation **refuses** (exit 3)
 unless
 `WEATHER_RECOVERY_PITR_WINDOW_DAYS` (7, ConfigMap `weather-database-policy`) and
-`WEATHER_RECOVERY_B2_VERSION_RETENTION_DAYS` (storage-infra's custody version retention) are
+`WEATHER_RECOVERY_B2_VERSION_RETENTION_DAYS` (the version retention of the storage owner's custody copy) are
 set and grace ≥ max(both) + 7 days. Originals need `WEATHER_HOURLY_ARCHIVE_DELETION_ENABLED`.
 With `WEATHER_GC_ENABLED` false (the default) it only counts candidates but still applies
 the recovery-window guard unless explicit `--dry-run` was requested. Explicit dry runs
@@ -1434,7 +1433,7 @@ Third-party privacy can override grace, **only on Jason's explicit instruction**
    eligible; if not, delete `/staging/sealed/<camera>/<chunk>` by hand only after that
    segment's mezzanine is past it (`segment.mezzanine_through` ≥ the chunk's slot-window end),
    and record it in the task. The next pass marks the row `missing`.
-3. Ask storage-infra to purge the same object key from the B2 custody mirror, including its
+3. Ask the storage owner to purge the same object key from the B2 custody mirror, including its
    hidden versions; Weather keys cannot. If a strict retention lock applies, ask for the object
    to be hidden immediately: the hidden versions cannot be removed before their locks expire,
    even by the account owner. Lifecycle cleanup normally removes them about 45 days after
@@ -1464,7 +1463,7 @@ cameras keep publishing.
 | `weather_object_put_unresolved{bucket}` | Durable uploads without a terminal answer; deletion of those keys is refused. Above zero for 30 minutes: follow the same section |
 | `weather_publish_oldest_pending_seconds` | Oldest uncommitted intent, a ready but unpublished product; set by each reconcile run |
 
-Alert rules and the scrape belong to monitoring-stack at #49.
+Alert rules and the scrape are in `<private-monitoring-repository>` (#49).
 
 ## Network
 
@@ -1478,4 +1477,4 @@ Deployments, and the root kustomization includes `pipeline`.
 `scripts/ci_integration.sh` starts a loopback, single-node Garage v2.3.0 next
 to each disposable PostgreSQL, with both bucket names and one test key. The
 checksum-pinned binary comes from `scripts/bootstrap_ci.py`. These tests run
-only in-cluster on the estate-ci ARC runners.
+only in-cluster on the self-hosted runners.

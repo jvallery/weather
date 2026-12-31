@@ -18,14 +18,14 @@ Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 - StatefulSets `collector-<camera>`, `replicas: 1`, image `weather-app` at the pinned digest,
   command `weather capture collect --camera <id>`. They run as UID 1025 / GID 100 (the share
   owner), read-only root FS, all capabilities dropped, seccomp RuntimeDefault, no SA token,
-  priority `estate-app`, grace period 30 s.
+  priority `estate-production`, grace period 30 s.
 - ConfigMap `collector-capture-<hash>` (from `capture/capture.json`) plus the Downward API
   `POD_UID` are projected read-only at `/etc/weather/capture`. The hash suffix rolls the
   three collectors on any change. `phase_ms` defaults per camera: 0, 333, 667 ms.
 - Secret `weather-camera-<camera>` (bundle `<private-weather-bundle>`) is mounted as files at
   `/run/secrets/camera`, mode 0440.
 - Network: namespace `default-deny`, NetworkPolicy `collector` (metrics ingress on 9000 from
-  `observability` only, no egress), and the agents-owned `collector-<camera>-egress`, which
+  `observability` only, no egress), and `collector-<camera>-egress` from `<private-weather-bundle>`, which
   selects `app.kubernetes.io/name: collector-<camera>` and allows that camera's address and
   snapshot port only. No DNS, database, Garage or API access. The NFS mount is made by the
   kubelet, not the pod.
@@ -236,7 +236,7 @@ commissioning; no alert delivery is claimed by this file.
 Validation: `scripts/ci.sh lint typecheck unit` covers small pure checks. The
 `integration` mode requires `WEATHER_CI_IN_CLUSTER=1` and runs the fake-camera
 Digest, five-second trickle, nonoverlap, malformed-response and body-cap cases.
-Never run those HTTP/latency tests or image builds on the Mac.
+Never run those HTTP/latency tests or image builds on a workstation.
 
 The collector does not decode frames. It checks size, `Content-Type: image/jpeg`,
 SOI/EOI markers and that the SOF geometry equals the mounted native geometry, then
