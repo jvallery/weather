@@ -412,7 +412,7 @@ are mounted files. The pipeline holds the only originals key; it does not start 
 `deploy/k8s/pipeline/deployments.yaml` runs `pipeline-skycam-east`,
 `pipeline-skycam-west` and `pipeline-frontyard-1` at one replica each (live since #124):
 non-root, read-only root, tokenless, 2.5 CPU and about 4 GiB requested, a memory limit of about
-9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), preferring separate Proxmox hosts, sync wave 2, with the staging PVC, the worker DB role and the media writer key. Their
+9 GiB and no CPU limit each (rendering a video takes 5 to 10 cores for less than an hour, #434), placed as [below](#placement), with the staging PVC, the worker DB role and the media writer key. Their
 NetworkPolicy (`network-policy.yaml`) allows DNS, CNPG and Garage only. To pause a camera's
 pipeline, set its replicas to 0 in Git (an unpublished segment goes `unavailable` after its
 deadline). Each pod mounts only its camera's
@@ -420,6 +420,30 @@ deadline). Each pod mounts only its camera's
 and `previews/<camera>` owned
 by UID 1025 / GID 100 first (from a pod running as that identity), or the kubelet creates
 it as root.
+
+### Placement
+
+Each pipeline prefers the general storage workers and, among those, a host without another pipeline.
+Two rules are hard: no pipeline runs on a node marked for temporary heavy writes, and at most two of
+the three share a node (`topologySpreadConstraints`, `maxSkew: 2`). When no other node has room, the
+third pipeline stays Pending instead of joining the other two.
+
+`pipeline-skycam-west` rolls out first (sync wave 2) and the other two after it is Ready (wave 3). It
+has the smallest memory request, and while the other two still run together it is the one that has to
+find room elsewhere. If it stays Pending, the sync stops there: the other two keep running
+the version before, and Argo CD reports the sync as failed after the Deployment's 10-minute
+progress deadline. The order holds only for a sync; after a node failure any of the three can be the
+one that waits.
+
+A waiting pipeline loses no frame at first: its collector goes on and the sealed input stays on
+staging. A film whose boundary passes shows as `unavailable` two hours later, until the pipeline
+catches up. The staging runway is in [media.md](media.md#staging-cleanup-and-pressure).
+
+Before a release that restarts the pipelines, check that a node other than the one with two
+pipelines has free memory for the request of `pipeline-skycam-west`, counting what that pipeline
+itself gives back there. When a pipeline is Pending, `kubectl -n weather describe pod <pod>` names
+the rule or the resource. Free room or revert the release; do not delete another pipeline to make
+its place.
 
 ## Throughput check
 
