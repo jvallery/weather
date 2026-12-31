@@ -80,9 +80,13 @@ on:
 permissions:
   contents: read
 
-# No concurrency group on purpose: a shared group drops a pending run when a
-# third push arrives, and that run's images would never build. Runs queue on
-# the weather-build set instead.
+# A new push to a pull request cancels its older check. Every other run shares its
+# group only with a run of the same commit and inputs: a wider group drops a
+# pending run when a third push arrives, and that run's images would never build.
+# Those runs queue on the weather-build set instead.
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}-{2}', github.event_name, github.sha, inputs.images) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The shared estate-ci planner (estate-ci#156) reads ci/images.tsv. On main and
