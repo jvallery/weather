@@ -175,7 +175,7 @@ FROM weather.editorial_audit ORDER BY recorded_at DESC LIMIT 10;
 ## Operations
 
 - **Allowlist.** One row, `jason` via `weather-editor`, seeded by `0013_editorial`. Change it
-  only with a new migration; Authentik's own binding (agents) stays the first gate.
+  only with a new migration; Authentik's own binding (kept outside this repository) stays the first gate.
 - **Editor credentials.** The operator listener reads `weather-pg-editor` at
   `/var/run/weather-db-editor`. Without them every operator route answers 503 and the public
   API is unaffected.

@@ -157,7 +157,7 @@ spec:
         - name: site
           mountPath: /var/run/weather-site
           readOnly: true
-        # Read-only weather-media key (storage-infra#1107); optional, so the API starts and
+        # Read-only weather-media key; optional, so the API starts and
         # media GET answers 503 while the Secret is absent. Never the originals bucket.
         - name: garage-media
           mountPath: /var/run/weather-garage/weather-media

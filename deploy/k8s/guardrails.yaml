@@ -14,7 +14,7 @@ spec:
     # rolled every weather-pg instance, so a Recreate pipeline pod is never refused by quota.
     requests.cpu: '15'
     # weather#358: the three pipelines requested 8Gi each (24Gi); weather#430 requests each at the
-    # larger of its median and half its peak (12Gi together) and limits each above its peak
+    # larger of its median and half its peak (about 13Gi together) and limits each above its peak
     # (27776Mi together, inside limits.memory). The rest of the namespace is about 4.6Gi.
     # 40Gi leaves room for restore drills and a weather-pg roll.
     requests.memory: 40Gi

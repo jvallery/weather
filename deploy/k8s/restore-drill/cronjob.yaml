@@ -1,6 +1,6 @@
 # weather#33: the weekly weather-pg restore drill from the B2 custody copy. See
 # restore_drill.py for what one run does and docs/operations/database.md for its record.
-# KubeCronJobSuccessStale (generic, monitoring-stack) fires when no run succeeded for twice
+# KubeCronJobSuccessStale (a generic rule kept outside this repository) fires when no run succeeded for twice
 # the interval plus slack. A one-off run:
 #   kubectl -n weather create job weather-pg-restore-drill-<id> --from=cronjob/weather-pg-restore-drill
 apiVersion: batch/v1

@@ -1,5 +1,5 @@
 # Collectors: no ingress except metrics from observability, and no egress here. The only
-# egress each collector gets is its own camera, from collector-<camera>-egress (agents overlay).
+# egress each collector gets is its own camera, from collector-<camera>-egress (the private Secret bundle).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

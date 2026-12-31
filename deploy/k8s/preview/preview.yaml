@@ -54,7 +54,7 @@ spec:
         nodeTaintsPolicy: Honor
         labelSelector:
           matchLabels: *preview-selector
-      # The staging share's owner (storage-infra#1106); the mount is read-only regardless.
+      # The staging share's owner; the mount is read-only regardless.
       securityContext:
         runAsNonRoot: true
         runAsUser: 1025

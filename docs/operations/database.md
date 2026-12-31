@@ -32,8 +32,8 @@ Names in angle brackets stand for values kept outside this repository; see [priv
 - Database `weather` is owned by `weather_migrator`. Managed login roles are
   `weather_ingest`, `weather_worker`, `weather_api` (40-connection limit) and
   `weather_editor`. None is superuser, createdb or createrole, and superuser
-  access is disabled. Passwords live in `weather-pg-<role>` Secrets (agents
-  KSOPS); never print them or put them in a URI.
+  access is disabled. Passwords live in `weather-pg-<role>` Secrets
+  (`<private-weather-bundle>`); never print them or put them in a URI.
 - Logging is terse, with no statement or parameter logging, so private packet
   identifiers never reach PostgreSQL logs. Don't enable verbose logging on
   production.
@@ -135,7 +135,9 @@ do not bypass admission or alert rules.
   `kubectl -n weather get backups.postgresql.cnpg.io,scheduledbackups,objectstores`
   (use the qualified `backups` name; other CRDs share it) and
   `pg_stat_archiver`. Never delete WAL by hand, disable archiving, or mint a
-  replacement key; recover the existing identity from KSOPS custody.
+  replacement key. The storage owner delivers the archive writer key straight into the
+  namespace, and Weather's own Secret bundle has no copy: ask the storage owner to deliver
+  the existing key again.
 - WAL floor: 288 × 16 MiB ≈ 4.5 GiB/day at idle. Re-measure
   `pg_stat_wal.wal_bytes` after Tempest ingest starts, and expand storage
   through source if needed.
@@ -169,8 +171,8 @@ Read archiving state with
    usual causes are NAS-backed Garage reachability or a writer authentication failure.
    A standby that is not ready also skips the run.
 3. Re-run once with a one-off `Backup` (`method: plugin`, plugin `barman-cloud.cloudnative-pg.io`)
-   after fixing the cause. Never mint a replacement key; recover the existing identity from KSOPS
-   custody. If bases fail for more than 7 days, have the storage owner check the retained
+   after fixing the cause. Never mint a replacement key; ask the storage owner,
+   who delivers it, to deliver the existing key again. If bases fail for more than 7 days, have the storage owner check the retained
    base/WAL chain and applicable retention before any pruning. The current archive's
    declared retention is the ObjectStore's `retentionPolicy: 7d`.
 
@@ -187,7 +189,7 @@ Read archiving state with
 
 ## Switchover
 
-There is no `kubectl cnpg` plugin on the operator Mac. Pick a healthy streaming
+Do not expect the `kubectl cnpg` plugin on the operator's workstation. Pick a healthy streaming
 standby, then:
 
 ```sh
@@ -347,7 +349,7 @@ kubectl -n weather get cronjob weather-pg-restore-drill -o custom-columns=NAME:.
 | 2026-11-20, storage owner's custody drill 2 (manual) | B2 | 1135 s to healthy, 548 WAL segments replayed | last restored transaction 5 min 46 s before healthy | equal to the standby |
 | 2026-11-28, `weather-pg-restore-drill-proof-1` (first scheduled-template run, a Job from the CronJob) | B2 | 122 s to healthy | 8965 s (last restored transaction 07:36:41 UTC, the end of the base backup copied to B2; the custody copy's WAL then ran daily) | equal: station 1, `obs_st` 1439, `rapid_wind` 28754 in the day before the restored point |
 
-Before weather#33 the drill was a sentinel PITR drill run from the operator Mac. Measured
+Before weather#33 the drill was a sentinel PITR drill run from a workstation. Measured
 on 2026-10-24 (`pitr20261024a`, the then-current B2 store): **RTO 74 s** (restore start to
 verified readback), **RPO 1 s** against the target (60 s sentinel resolution); a NAS-archive
 run of it proved `weather-pg-archive` under weather#334. Production RPO for an unplanned loss
@@ -687,6 +689,7 @@ on port 9000. It has no Kubernetes token or RBAC.
 | `weather_scheduler_tick_failures_total` | Periodic work or retention failed; check DB health and the sanitized log class |
 | `weather_jobs_failed_total{reason="handler"}` | Failed handler attempts, including retries and attempts whose failure update does not commit; inspect the sanitized exception class and retained job |
 | `weather_jobs_terminal_failures_total{kind,reason="handler"}` | Owned running jobs whose final handler failure committed as `failed`; inspect the retained job and its handler |
+| `weather_jobs_terminal_failures_total{kind,reason="attempts_exhausted"}` | Jobs whose last attempt never reported back: its lease ran out and the job was marked `failed`. Check restarts, memory kills and handler duration of the process that ran it |
 | `weather_job_leases_lost_total` | Check node/DB latency and handler transaction duration; never force a stale completion |
 | `weather_outbox_dispatch_failures_total` | Dispatch transaction failed; check DB availability. Events remain durable |
 | `weather_outbox_quarantined_total` | A producer emitted a topic with no route; ship the route, then re-queue the rows |
@@ -726,4 +729,4 @@ those tests, each with a server of its own that starts from a copy of the upgrad
 test database. The script checks exact PG/extension versions
 and the integration marker before destructive **test-only** truncation. A trap
 stops each disposable server and removes only its unique temporary directory.
-Never run PostgreSQL, these integration tests or image builds on the Mac.
+Never run PostgreSQL, these integration tests or image builds on a workstation.

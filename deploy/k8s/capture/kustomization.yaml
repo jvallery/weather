@@ -9,7 +9,7 @@ resources:
 - skycam-east.yaml
 - skycam-west.yaml
 - frontyard-1.yaml
-# Config epoch 2026-10-25: 0.5 Hz until #19 staging cleanup runs, then 1 Hz. phase_ms
+# Config epoch 2026-10-25: 0.5 Hz, and no change is planned (docs/operations/capture.md). phase_ms
 # defaults per camera (0/333/667 ms). The hash suffix rolls the collectors on any change.
 configMapGenerator:
 - name: collector-capture
