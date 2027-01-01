@@ -188,7 +188,7 @@ spec:
             resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
           - name: keys
             # barman-cloud ships in the CNPG "system" image of the same major (weather-pg runs "standard").
-            image: &pg registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-202612210809-system-trixie-c4bf4931e38a@sha256:c4bf4931e38a78a063f7f258f29d91321ea1cd2e01cd628a4f785deea3a4f0cc
+            image: &pg registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-202612280809-system-trixie-b535986d897e@sha256:b535986d897e97c1b29c5f4ea5a7655ca8a3ff6a88cab348a0c8b7d6304a7f1d
             command: [/bin/bash, /drill/keys.sh]
             securityContext: &restricted {runAsUser: 26, runAsGroup: 26, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
             resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}
@@ -234,7 +234,7 @@ spec:
             - {name: drill, mountPath: /drill, readOnly: true}
             - {name: tmp, mountPath: /tmp}
           - name: garage
-            image: registry.vallery.net/jvallery/garage-runtime-deadline@sha256:f7ad879a09fdb7a3d9360169ef13e221f77f75bb888d13403f89d0db1f9e9d5c
+            image: registry.vallery.net/jvallery/garage-runtime-deadline@sha256:e89483ffadba4875beb66cecef887099f9e7cf2d42c20ef0e9231612ba4d7c44
             restartPolicy: Always
             command: [/bin/bash, /drill/garage.sh]
             startupProbe:

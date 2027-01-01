@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: logins
-          image: registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-202612210809-standard-trixie-710cad96fcad@sha256:710cad96fcad1be7e3906d4a151a253b6ffe11ec987171067ec8699351b8fb75
+          image: registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql:16.16-202612280809-standard-trixie-dd9d2295fb06@sha256:dd9d2295fb0687cd98b3bf16cdea2db2bbb31b79c3044a214bdd2b71e2d57e7f
           command: [sh, -eu, -c]
           args:
             - |
