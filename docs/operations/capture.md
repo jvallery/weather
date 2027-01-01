@@ -11,7 +11,7 @@ Names in angle brackets stand for values kept outside this repository; see [priv
 
 Source: `deploy/k8s/capture/`, rendered by Argo Application `weather`.
 
-- PVC `weather-staging` binds the storage owner's static PV (300 GiB hard quota, soft
+- The persistent volume claim `weather-staging` binds the storage owner's static volume (300 GiB hard quota, soft
   NFSv4.1 mount, Retain, `Prune=false,Delete=false`). Each collector mounts it once at
   `/staging`; `tmp/` and `sealed/` must stay on that one mount (a cross-mount seal rename
   fails with EXDEV).
@@ -134,8 +134,10 @@ this step was missed.
 
 - **Pause/resume one camera or all:** set `replicas: 0` (or back to 1) in
   `deploy/k8s/capture/<camera>.yaml`, merge, and let Argo sync. On SIGTERM the collector seals
-  its current chunk within the grace period. Never `kubectl scale` against Argo except as an
-  emergency stop, then follow with the Git change.
+  its current chunk within the grace period. Do not use `kubectl scale`: Argo CD puts the replica
+  back within minutes, so it is no stop. When damage goes on and Git cannot be used, the one
+  live stop is step 1 of the [recovery sequence](recovery.md#1-stop-the-writers-then-preserve-the-recovery-point),
+  which holds Argo CD first.
 - **Cadence change:** edit `capture.json` and the pipelines' `WEATHER_PIPELINE_CADENCE_MS`
   together, record the epoch above, merge.
 - **Credential rotation (with Sentinel):** the camera credential is the Sentinel/Frigate

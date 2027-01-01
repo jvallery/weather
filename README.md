@@ -152,7 +152,7 @@ Argo CD renders `deploy/k8s` from `main`.
 
 After a release, `https://weather.vallery.net/api/healthz` must answer and the changed behavior must show on the site. [deploy.md](docs/operations/deploy.md#after-a-rollout) has the full list.
 
-To roll back, revert the digest commit. Before you change a workload, read the [hazards](AGENTS.md#hazards): one writer per camera, one scheduler, cameras never driven by visitors. Never delete the database, a volume or the namespace to make a deployment work.
+To roll back, revert the digest commit; with a migration in between, follow [this section](docs/operations/deploy.md#roll-back-across-a-migration). Before you change a workload, read the [hazards](AGENTS.md#hazards): one writer per camera, one scheduler, cameras never driven by visitors. Never delete the database, a volume or the namespace to make a deployment work.
 
 ## Monitoring and troubleshooting
 

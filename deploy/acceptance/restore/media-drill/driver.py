@@ -11,7 +11,8 @@ catalog copy from custody and picked the drill day (/work/drill-day). One run:
 2. Negative test: deletes one restored still from the drill Garage, runs
    `weather reconcile-objects` for both buckets and requires the rows marked unavailable to be
    exactly that still (plus any object custody lacks, which already fails the drill).
-3. Measures the achieved media RPO (the age of the oldest catalog object custody lacks), holds
+3. Measures the achieved media RPO on a sample (the age of the oldest sampled catalog object that
+   custody lacks when it is asked; an object outside the sample is not looked for), holds
    RPO and RTO against their limits (MAX_RPO_SECONDS, MAX_RTO_SECONDS) and probes the
    restored api and web over the pod's loopback: the day page renders with media, the restored
    still is served, the deleted still and an original are not.
@@ -107,6 +108,9 @@ def rpo_read(
     to a later hour than the other without a gap in either. A 403 on an expected-present key,
     a failed positive control, or a bucket with no present key fails the read:
     a permission regression must never read as clean.
+
+    The candidates are a sample (catalog-init.sh): an absent object that is not one of them, such
+    as a gap in the middle of an hour, is not seen here.
 
     A bucket's achieved RPO is the age of the oldest object custody lacks: the first catalog row
     after the newest present key (at most an hour early, the candidates' resolution), or an
@@ -407,6 +411,7 @@ async def main() -> int:
         except StoreError as err:
             control_failure = f"positive control HEAD failed ({err.status})"
     states: list[str] = []
+    read_start = time.time()
     for c in candidates:
         try:
             info = await custody.head(f"object-custody/{c['bucket']}/{c['object_key']}")
@@ -418,6 +423,14 @@ async def main() -> int:
     rpo, rpo_failures = rpo_read(
         candidates, states, start, catalog["replay_epoch"], control_ok, control_failure
     )
+    # What this was: a sample, read over some minutes that begin after the drill's start. An object
+    # that reached custody meanwhile counts as present.
+    rpo["measured"] = {
+        "scope": "sample",
+        "candidates_checked": len(candidates),
+        "custody_read_start_epoch": round(read_start),
+        "custody_read_end_epoch": round(time.time()),
+    }
     rpo_ok = not rpo_failures
     rpo_within_target = rpo_within(rpo, rpo_failures, max_rpo)
     await custody.aclose()

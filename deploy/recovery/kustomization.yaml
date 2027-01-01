@@ -1,0 +1,51 @@
+# The stop of docs/operations/recovery.md, "Real loss", step 1, as declared state. Not rendered until
+# `../recovery` stands under `components:` in deploy/k8s/kustomization.yaml: every writer at zero,
+# staging cleanup off, both drills suspended. To start again (step 6), take out one entry of
+# `replicas` at a time. To turn cleanup on (step 7), set a flag to 'true'; never remove one, because
+# the pipelines' own files say 'true'. At the end put this file back and remove the line. The
+# manifests check renders the stop, and app/tests/test_recovery_pages.py keeps it complete.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+replicas:
+- name: api
+  count: 0
+- name: intel
+  count: 0
+- name: media-maintenance
+  count: 0
+- name: pipeline-frontyard-1
+  count: 0
+- name: pipeline-skycam-east
+  count: 0
+- name: pipeline-skycam-west
+  count: 0
+- name: scheduler
+  count: 0
+- name: tempest-receiver
+  count: 0
+patches:
+- target:
+    kind: Deployment
+    labelSelector: app.kubernetes.io/component=pipeline
+  patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: pipeline
+    spec:
+      template:
+        spec:
+          containers:
+          - name: pipeline
+            env:
+            - name: WEATHER_CLEANUP_ENABLED
+              value: 'false'
+            - name: WEATHER_CLEANUP_STALE_ENABLED
+              value: 'false'
+- target:
+    kind: CronJob
+    name: weather-(pg|media)-restore-drill
+  patch: |-
+    - op: add
+      path: /spec/suspend
+      value: true

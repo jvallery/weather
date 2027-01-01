@@ -16,6 +16,22 @@ if [[ ! -x "$tools/kustomize" ]]; then
 fi
 rendered="$("$tools/kustomize" build deploy/k8s)"
 echo "deploy/k8s renders"
+# The prepared stop of a recovery (deploy/recovery) is never rendered in normal times, so prove here
+# that one line turns it on: cleanup is off in all three pipelines and no writer runs.
+if ! grep -qx -- '- ../recovery' deploy/k8s/kustomization.yaml; then
+  stopped="$(mktemp -d)"
+  cp -r deploy "$stopped/"
+  sed -i 's|^components:$|components:\n- ../recovery|' "$stopped/deploy/k8s/kustomization.yaml"
+  stop="$("$tools/kustomize" build "$stopped/deploy/k8s")"
+  rm -rf "$stopped"
+  off="$(grep -cA1 -E 'name: WEATHER_CLEANUP_(STALE_)?ENABLED' <<<"$stop" || true)"
+  false_values="$(grep -A1 -E 'name: WEATHER_CLEANUP_(STALE_)?ENABLED' <<<"$stop" | grep -c 'value: "false"' || true)"
+  zero="$(grep -c '^  replicas: 0$' <<<"$stop" || true)"
+  suspended="$(grep -c '^  suspend: true$' <<<"$stop" || true)"
+  [[ "$off/$false_values/$zero/$suspended" == 6/6/8/2 ]] \
+    || { echo "deploy/recovery does not stop every writer: $off flags, $false_values off, $zero at zero, $suspended drills suspended" >&2; exit 1; }
+  echo "deploy/recovery stops 8 writers, both cleanup flags and both drills"
+fi
 # Every pod deploy/k8s renders, plus one run of each Job and CronJob and the largest
 # RollingUpdate surge, fits the namespace ResourceQuota in deploy/k8s/guardrails.yaml, so a
 # request or replica change that the quota would refuse fails here, not after the merge.
