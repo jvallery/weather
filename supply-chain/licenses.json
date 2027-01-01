@@ -2,16 +2,16 @@
   {
     "ecosystem": "npm",
     "name": "@asamuzakjp/css-color",
-    "version": "7.1.7",
+    "version": "7.2.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40asamuzakjp%2Fcss-color/7.1.7"
+    "source": "https://registry.npmjs.org/%40asamuzakjp%2Fcss-color/7.2.0"
   },
   {
     "ecosystem": "npm",
     "name": "@asamuzakjp/dom-selector",
-    "version": "10.0.4",
+    "version": "10.0.10",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40asamuzakjp%2Fdom-selector/10.0.4"
+    "source": "https://registry.npmjs.org/%40asamuzakjp%2Fdom-selector/10.0.10"
   },
   {
     "ecosystem": "npm",
@@ -23,6 +23,13 @@
   {
     "ecosystem": "npm",
     "name": "@babel/code-frame",
+    "version": "7.29.20",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40babel%2Fcode-frame/7.29.20"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@babel/code-frame",
     "version": "7.29.7",
     "license": "MIT",
     "source": "https://registry.npmjs.org/%40babel%2Fcode-frame/7.29.7"
@@ -30,58 +37,65 @@
   {
     "ecosystem": "npm",
     "name": "@babel/compat-data",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fcompat-data/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fcompat-data/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/core",
-    "version": "7.29.7",
+    "version": "7.29.21",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fcore/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fcore/7.29.21"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/generator",
-    "version": "7.29.8",
+    "version": "7.29.21",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fgenerator/7.29.8"
+    "source": "https://registry.npmjs.org/%40babel%2Fgenerator/7.29.21"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helper-compilation-targets",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-compilation-targets/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-compilation-targets/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helper-globals",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-globals/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-globals/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helper-module-imports",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-module-imports/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-module-imports/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helper-module-transforms",
-    "version": "7.29.7",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-module-transforms/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-module-transforms/7.29.20"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helper-string-parser",
-    "version": "7.29.7",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-string-parser/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-string-parser/7.29.20"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "@babel/helper-validator-identifier",
+    "version": "7.29.20",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-validator-identifier/7.29.20"
   },
   {
     "ecosystem": "npm",
@@ -93,100 +107,100 @@
   {
     "ecosystem": "npm",
     "name": "@babel/helper-validator-option",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelper-validator-option/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelper-validator-option/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/helpers",
-    "version": "7.29.10",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fhelpers/7.29.10"
+    "source": "https://registry.npmjs.org/%40babel%2Fhelpers/7.29.20"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/parser",
-    "version": "7.29.9",
+    "version": "7.29.21",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fparser/7.29.9"
+    "source": "https://registry.npmjs.org/%40babel%2Fparser/7.29.21"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/runtime",
-    "version": "7.29.10",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Fruntime/7.29.10"
+    "source": "https://registry.npmjs.org/%40babel%2Fruntime/7.29.20"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/template",
-    "version": "7.29.7",
+    "version": "7.29.17",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Ftemplate/7.29.7"
+    "source": "https://registry.npmjs.org/%40babel%2Ftemplate/7.29.17"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/traverse",
-    "version": "7.29.10",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Ftraverse/7.29.10"
+    "source": "https://registry.npmjs.org/%40babel%2Ftraverse/7.29.20"
   },
   {
     "ecosystem": "npm",
     "name": "@babel/types",
-    "version": "7.29.8",
+    "version": "7.29.20",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40babel%2Ftypes/7.29.8"
+    "source": "https://registry.npmjs.org/%40babel%2Ftypes/7.29.20"
   },
   {
     "ecosystem": "npm",
     "name": "@bramus/specificity",
-    "version": "2.4.3",
+    "version": "2.4.7",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40bramus%2Fspecificity/2.4.3"
+    "source": "https://registry.npmjs.org/%40bramus%2Fspecificity/2.4.7"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/color-helpers",
-    "version": "6.1.2",
+    "version": "6.1.3",
     "license": "MIT-0",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcolor-helpers/6.1.2"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcolor-helpers/6.1.3"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/css-calc",
-    "version": "3.4.3",
+    "version": "3.4.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcss-calc/3.4.3"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcss-calc/3.4.4"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/css-color-parser",
-    "version": "4.2.6",
+    "version": "4.2.8",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcss-color-parser/4.2.6"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcss-color-parser/4.2.8"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/css-parser-algorithms",
-    "version": "4.0.2",
+    "version": "4.0.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcss-parser-algorithms/4.0.2"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcss-parser-algorithms/4.0.3"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/css-syntax-patches-for-csstree",
-    "version": "1.1.15",
+    "version": "1.1.17",
     "license": "MIT-0",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcss-syntax-patches-for-csstree/1.1.15"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcss-syntax-patches-for-csstree/1.1.17"
   },
   {
     "ecosystem": "npm",
     "name": "@csstools/css-tokenizer",
-    "version": "4.0.2",
+    "version": "4.0.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40csstools%2Fcss-tokenizer/4.0.2"
+    "source": "https://registry.npmjs.org/%40csstools%2Fcss-tokenizer/4.0.3"
   },
   {
     "ecosystem": "npm",
@@ -219,9 +233,9 @@
   {
     "ecosystem": "npm",
     "name": "@eslint-community/regexpp",
-    "version": "4.12.2",
+    "version": "4.12.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40eslint-community%2Fregexpp/4.12.2"
+    "source": "https://registry.npmjs.org/%40eslint-community%2Fregexpp/4.12.4"
   },
   {
     "ecosystem": "npm",
@@ -317,9 +331,9 @@
   {
     "ecosystem": "npm",
     "name": "@isaacs/nonrecursive-glob-match",
-    "version": "1.1.13",
+    "version": "1.1.14",
     "license": "BlueOak-1.0.0",
-    "source": "https://registry.npmjs.org/%40isaacs%2Fnonrecursive-glob-match/1.1.13"
+    "source": "https://registry.npmjs.org/%40isaacs%2Fnonrecursive-glob-match/1.1.14"
   },
   {
     "ecosystem": "npm",
@@ -338,9 +352,9 @@
   {
     "ecosystem": "npm",
     "name": "@jridgewell/resolve-uri",
-    "version": "3.1.2",
+    "version": "3.1.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40jridgewell%2Fresolve-uri/3.1.2"
+    "source": "https://registry.npmjs.org/%40jridgewell%2Fresolve-uri/3.1.3"
   },
   {
     "ecosystem": "npm",
@@ -653,9 +667,9 @@
   {
     "ecosystem": "npm",
     "name": "@rolldown/pluginutils",
-    "version": "1.0.1",
+    "version": "1.1.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40rolldown%2Fpluginutils/1.0.1"
+    "source": "https://registry.npmjs.org/%40rolldown%2Fpluginutils/1.1.2"
   },
   {
     "ecosystem": "npm",
@@ -709,9 +723,9 @@
   {
     "ecosystem": "npm",
     "name": "@types/body-parser",
-    "version": "1.19.6",
+    "version": "2.2.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40types%2Fbody-parser/1.19.6"
+    "source": "https://registry.npmjs.org/%40types%2Fbody-parser/2.2.0"
   },
   {
     "ecosystem": "npm",
@@ -737,9 +751,9 @@
   {
     "ecosystem": "npm",
     "name": "@types/estree",
-    "version": "1.0.9",
+    "version": "1.0.11",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40types%2Festree/1.0.9"
+    "source": "https://registry.npmjs.org/%40types%2Festree/1.0.11"
   },
   {
     "ecosystem": "npm",
@@ -751,9 +765,9 @@
   {
     "ecosystem": "npm",
     "name": "@types/express-serve-static-core",
-    "version": "5.1.3",
+    "version": "5.1.5",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40types%2Fexpress-serve-static-core/5.1.3"
+    "source": "https://registry.npmjs.org/%40types%2Fexpress-serve-static-core/5.1.5"
   },
   {
     "ecosystem": "npm",
@@ -947,9 +961,9 @@
   {
     "ecosystem": "npm",
     "name": "acorn",
-    "version": "8.19.0",
+    "version": "8.19.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/acorn/8.19.0"
+    "source": "https://registry.npmjs.org/acorn/8.19.2"
   },
   {
     "ecosystem": "npm",
@@ -968,9 +982,9 @@
   {
     "ecosystem": "npm",
     "name": "ajv",
-    "version": "6.15.0",
+    "version": "6.15.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/ajv/6.15.0"
+    "source": "https://registry.npmjs.org/ajv/6.15.1"
   },
   {
     "ecosystem": "npm",
@@ -1023,10 +1037,24 @@
   },
   {
     "ecosystem": "npm",
+    "name": "async-function",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/async-function/1.0.0"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "async-generator-function",
+    "version": "1.0.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/async-generator-function/1.0.0"
+  },
+  {
+    "ecosystem": "npm",
     "name": "axe-core",
-    "version": "4.14.0",
+    "version": "4.14.1",
     "license": "MPL-2.0",
-    "source": "https://registry.npmjs.org/axe-core/4.14.0"
+    "source": "https://registry.npmjs.org/axe-core/4.14.1"
   },
   {
     "ecosystem": "npm",
@@ -1052,9 +1080,9 @@
   {
     "ecosystem": "npm",
     "name": "baseline-browser-mapping",
-    "version": "2.11.31",
+    "version": "2.11.46",
     "license": "Apache-2.0",
-    "source": "https://registry.npmjs.org/baseline-browser-mapping/2.11.31"
+    "source": "https://registry.npmjs.org/baseline-browser-mapping/2.11.46"
   },
   {
     "ecosystem": "npm",
@@ -1080,9 +1108,9 @@
   {
     "ecosystem": "npm",
     "name": "brace-expansion",
-    "version": "1.1.21",
+    "version": "1.1.22",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/brace-expansion/1.1.21"
+    "source": "https://registry.npmjs.org/brace-expansion/1.1.22"
   },
   {
     "ecosystem": "npm",
@@ -1101,9 +1129,9 @@
   {
     "ecosystem": "npm",
     "name": "browserslist",
-    "version": "4.29.4",
+    "version": "4.30.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/browserslist/4.29.4"
+    "source": "https://registry.npmjs.org/browserslist/4.30.0"
   },
   {
     "ecosystem": "npm",
@@ -1136,9 +1164,9 @@
   {
     "ecosystem": "npm",
     "name": "caniuse-lite",
-    "version": "1.0.30001819",
+    "version": "1.0.30001835",
     "license": "CC-BY-4.0",
-    "source": "https://registry.npmjs.org/caniuse-lite/1.0.30001819"
+    "source": "https://registry.npmjs.org/caniuse-lite/1.0.30001835"
   },
   {
     "ecosystem": "npm",
@@ -1199,9 +1227,9 @@
   {
     "ecosystem": "npm",
     "name": "confbox",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/confbox/0.3.1"
+    "source": "https://registry.npmjs.org/confbox/0.3.2"
   },
   {
     "ecosystem": "npm",
@@ -1262,9 +1290,9 @@
   {
     "ecosystem": "npm",
     "name": "csstype",
-    "version": "3.2.3",
+    "version": "3.2.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/csstype/3.2.3"
+    "source": "https://registry.npmjs.org/csstype/3.2.4"
   },
   {
     "ecosystem": "npm",
@@ -1346,23 +1374,23 @@
   {
     "ecosystem": "npm",
     "name": "electron-to-chromium",
-    "version": "1.5.463",
+    "version": "1.5.517",
     "license": "ISC",
-    "source": "https://registry.npmjs.org/electron-to-chromium/1.5.463"
+    "source": "https://registry.npmjs.org/electron-to-chromium/1.5.517"
   },
   {
     "ecosystem": "npm",
     "name": "encodeurl",
-    "version": "2.0.0",
+    "version": "2.0.3",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/encodeurl/2.0.0"
+    "source": "https://registry.npmjs.org/encodeurl/2.0.3"
   },
   {
     "ecosystem": "npm",
     "name": "entities",
-    "version": "8.1.0",
+    "version": "9.0.0",
     "license": "BSD-2-Clause",
-    "source": "https://registry.npmjs.org/entities/8.1.0"
+    "source": "https://registry.npmjs.org/entities/9.0.0"
   },
   {
     "ecosystem": "npm",
@@ -1521,9 +1549,9 @@
   {
     "ecosystem": "npm",
     "name": "exsolve",
-    "version": "1.1.3",
+    "version": "1.3.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/exsolve/1.1.3"
+    "source": "https://registry.npmjs.org/exsolve/1.3.1"
   },
   {
     "ecosystem": "npm",
@@ -1531,6 +1559,13 @@
     "version": "3.1.3",
     "license": "MIT",
     "source": "https://registry.npmjs.org/fast-deep-equal/3.1.3"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "fast-deep-equal",
+    "version": "3.1.5",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/fast-deep-equal/3.1.5"
   },
   {
     "ecosystem": "npm",
@@ -1584,9 +1619,9 @@
   {
     "ecosystem": "npm",
     "name": "flatted",
-    "version": "3.4.4",
+    "version": "3.6.1",
     "license": "ISC",
-    "source": "https://registry.npmjs.org/flatted/3.4.4"
+    "source": "https://registry.npmjs.org/flatted/3.6.1"
   },
   {
     "ecosystem": "npm",
@@ -1618,6 +1653,13 @@
   },
   {
     "ecosystem": "npm",
+    "name": "generator-function",
+    "version": "2.0.1",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/generator-function/2.0.1"
+  },
+  {
+    "ecosystem": "npm",
     "name": "gensync",
     "version": "1.0.0-beta.2",
     "license": "MIT",
@@ -1626,9 +1668,9 @@
   {
     "ecosystem": "npm",
     "name": "get-intrinsic",
-    "version": "1.3.0",
+    "version": "1.3.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/get-intrinsic/1.3.0"
+    "source": "https://registry.npmjs.org/get-intrinsic/1.3.2"
   },
   {
     "ecosystem": "npm",
@@ -1703,9 +1745,9 @@
   {
     "ecosystem": "npm",
     "name": "iconv-lite",
-    "version": "0.7.3",
+    "version": "0.7.4",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/iconv-lite/0.7.3"
+    "source": "https://registry.npmjs.org/iconv-lite/0.7.4"
   },
   {
     "ecosystem": "npm",
@@ -1717,9 +1759,9 @@
   {
     "ecosystem": "npm",
     "name": "ignore",
-    "version": "7.0.13",
+    "version": "7.0.18",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/ignore/7.0.13"
+    "source": "https://registry.npmjs.org/ignore/7.0.18"
   },
   {
     "ecosystem": "npm",
@@ -1787,9 +1829,9 @@
   {
     "ecosystem": "npm",
     "name": "isbot",
-    "version": "5.2.2",
+    "version": "5.2.11",
     "license": "Unlicense",
-    "source": "https://registry.npmjs.org/isbot/5.2.2"
+    "source": "https://registry.npmjs.org/isbot/5.2.11"
   },
   {
     "ecosystem": "npm",
@@ -1818,6 +1860,13 @@
     "version": "4.3.2",
     "license": "MIT",
     "source": "https://registry.npmjs.org/js-yaml/4.3.2"
+  },
+  {
+    "ecosystem": "npm",
+    "name": "js-yaml",
+    "version": "4.3.3",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/js-yaml/4.3.3"
   },
   {
     "ecosystem": "npm",
@@ -1990,9 +2039,9 @@
   {
     "ecosystem": "npm",
     "name": "lru-cache",
-    "version": "11.5.3",
+    "version": "11.6.8",
     "license": "BlueOak-1.0.0",
-    "source": "https://registry.npmjs.org/lru-cache/11.5.3"
+    "source": "https://registry.npmjs.org/lru-cache/11.6.8"
   },
   {
     "ecosystem": "npm",
@@ -2060,9 +2109,9 @@
   {
     "ecosystem": "npm",
     "name": "minimatch",
-    "version": "11.0.27",
+    "version": "11.0.31",
     "license": "BlueOak-1.0.0",
-    "source": "https://registry.npmjs.org/minimatch/11.0.27"
+    "source": "https://registry.npmjs.org/minimatch/11.0.31"
   },
   {
     "ecosystem": "npm",
@@ -2109,16 +2158,16 @@
   {
     "ecosystem": "npm",
     "name": "node-releases",
-    "version": "2.0.60",
+    "version": "2.0.71",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/node-releases/2.0.60"
+    "source": "https://registry.npmjs.org/node-releases/2.0.71"
   },
   {
     "ecosystem": "npm",
     "name": "object-inspect",
-    "version": "1.13.4",
+    "version": "1.14.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/object-inspect/1.13.4"
+    "source": "https://registry.npmjs.org/object-inspect/1.14.0"
   },
   {
     "ecosystem": "npm",
@@ -2172,9 +2221,9 @@
   {
     "ecosystem": "npm",
     "name": "p-map",
-    "version": "7.1.1",
+    "version": "7.1.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/p-map/7.1.1"
+    "source": "https://registry.npmjs.org/p-map/7.1.2"
   },
   {
     "ecosystem": "npm",
@@ -2193,9 +2242,9 @@
   {
     "ecosystem": "npm",
     "name": "parse5",
-    "version": "8.0.1",
+    "version": "8.1.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/parse5/8.0.1"
+    "source": "https://registry.npmjs.org/parse5/8.1.1"
   },
   {
     "ecosystem": "npm",
@@ -2326,9 +2375,9 @@
   {
     "ecosystem": "npm",
     "name": "qs",
-    "version": "6.16.1",
+    "version": "6.17.2",
     "license": "BSD-3-Clause",
-    "source": "https://registry.npmjs.org/qs/6.16.1"
+    "source": "https://registry.npmjs.org/qs/6.17.2"
   },
   {
     "ecosystem": "npm",
@@ -2410,9 +2459,9 @@
   {
     "ecosystem": "npm",
     "name": "router",
-    "version": "2.2.0",
+    "version": "2.3.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/router/2.2.0"
+    "source": "https://registry.npmjs.org/router/2.3.0"
   },
   {
     "ecosystem": "npm",
@@ -2438,16 +2487,16 @@
   {
     "ecosystem": "npm",
     "name": "semver",
-    "version": "6.3.1",
+    "version": "6.3.2",
     "license": "ISC",
-    "source": "https://registry.npmjs.org/semver/6.3.1"
+    "source": "https://registry.npmjs.org/semver/6.3.2"
   },
   {
     "ecosystem": "npm",
     "name": "semver",
-    "version": "7.8.5",
+    "version": "7.8.6",
     "license": "ISC",
-    "source": "https://registry.npmjs.org/semver/7.8.5"
+    "source": "https://registry.npmjs.org/semver/7.8.6"
   },
   {
     "ecosystem": "npm",
@@ -2529,13 +2578,6 @@
   {
     "ecosystem": "npm",
     "name": "source-map-js",
-    "version": "1.2.2",
-    "license": "BSD-3-Clause",
-    "source": "https://registry.npmjs.org/source-map-js/1.2.2"
-  },
-  {
-    "ecosystem": "npm",
-    "name": "source-map-js",
     "version": "1.3.0",
     "license": "BSD-3-Clause",
     "source": "https://registry.npmjs.org/source-map-js/1.3.0"
@@ -2599,9 +2641,9 @@
   {
     "ecosystem": "npm",
     "name": "tinyexec",
-    "version": "1.3.1",
+    "version": "1.6.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/tinyexec/1.3.1"
+    "source": "https://registry.npmjs.org/tinyexec/1.6.0"
   },
   {
     "ecosystem": "npm",
@@ -2613,23 +2655,23 @@
   {
     "ecosystem": "npm",
     "name": "tinyrainbow",
-    "version": "3.2.0",
+    "version": "3.2.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/tinyrainbow/3.2.0"
+    "source": "https://registry.npmjs.org/tinyrainbow/3.2.1"
   },
   {
     "ecosystem": "npm",
     "name": "tldts",
-    "version": "7.4.19",
+    "version": "7.6.10",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/tldts/7.4.19"
+    "source": "https://registry.npmjs.org/tldts/7.6.10"
   },
   {
     "ecosystem": "npm",
     "name": "tldts-core",
-    "version": "7.4.19",
+    "version": "7.6.10",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/tldts-core/7.4.19"
+    "source": "https://registry.npmjs.org/tldts-core/7.6.10"
   },
   {
     "ecosystem": "npm",
@@ -2641,9 +2683,9 @@
   {
     "ecosystem": "npm",
     "name": "tough-cookie",
-    "version": "6.0.2",
+    "version": "6.1.1",
     "license": "BSD-3-Clause",
-    "source": "https://registry.npmjs.org/tough-cookie/6.0.2"
+    "source": "https://registry.npmjs.org/tough-cookie/6.1.1"
   },
   {
     "ecosystem": "npm",
@@ -2655,9 +2697,9 @@
   {
     "ecosystem": "npm",
     "name": "ts-api-utils",
-    "version": "2.5.0",
+    "version": "2.5.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/ts-api-utils/2.5.0"
+    "source": "https://registry.npmjs.org/ts-api-utils/2.5.1"
   },
   {
     "ecosystem": "npm",
@@ -2711,9 +2753,9 @@
   {
     "ecosystem": "npm",
     "name": "undici",
-    "version": "8.12.3",
+    "version": "8.14.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/undici/8.12.3"
+    "source": "https://registry.npmjs.org/undici/8.14.1"
   },
   {
     "ecosystem": "npm",
@@ -2732,9 +2774,9 @@
   {
     "ecosystem": "npm",
     "name": "update-browserslist-db",
-    "version": "1.3.4",
+    "version": "1.4.1",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/update-browserslist-db/1.3.4"
+    "source": "https://registry.npmjs.org/update-browserslist-db/1.4.1"
   },
   {
     "ecosystem": "npm",
@@ -2760,9 +2802,9 @@
   {
     "ecosystem": "npm",
     "name": "valibot",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/valibot/1.5.0"
+    "source": "https://registry.npmjs.org/valibot/1.6.0"
   },
   {
     "ecosystem": "npm",
@@ -2809,9 +2851,9 @@
   {
     "ecosystem": "npm",
     "name": "whatwg-url",
-    "version": "17.3.0",
+    "version": "17.3.2",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/whatwg-url/17.3.0"
+    "source": "https://registry.npmjs.org/whatwg-url/17.3.2"
   },
   {
     "ecosystem": "npm",
