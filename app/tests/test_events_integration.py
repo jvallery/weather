@@ -432,6 +432,98 @@ def test_evidence_changing_mid_generation_and_withdrawal(monkeypatch: pytest.Mon
     database(check)
 
 
+@pytest.mark.parametrize("visibility", ["private", "withdrawn"])
+def test_private_choice_survives_returning_evidence(visibility: Any) -> None:
+    async def check(
+        admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, devices: list[UUID]
+    ) -> None:
+        end = utc("2026-07-01T19:00:00Z")
+        async with admin.begin() as c:
+            onset = await insert(c, devices[0], "evt_precip", end - timedelta(hours=1))
+        await reconcile(worker, end)
+        service = feed(api, end)
+        (event,) = (await service.events(EventQuery())).items
+        editor = engine("weather_editor")
+        try:
+            async with editor.begin() as c:
+                await store.override(c, UUID(event.id), visibility=visibility, now=end, **OPERATOR)
+            invalid = {"valid": False, "reason": "unknown", "invalid": []}
+            for quality in (invalid, VALID):
+                async with admin.begin() as c:
+                    await c.execute(
+                        text(
+                            "UPDATE weather.evt_precip SET quality=CAST(:q AS jsonb) WHERE id=:id"
+                        ),
+                        {"q": json.dumps(quality), "id": onset},
+                    )
+                await reconcile(worker, end)
+                assert (await reconcile(worker, end))["unchanged"] == 1
+                assert await service.event(UUID(event.id)) is None
+            async with admin.begin() as c:
+                assert await scalar(
+                    c,
+                    "SELECT withdrawal_reason FROM weather.weather_event_revision "
+                    "WHERE event_id=:id ORDER BY revision DESC LIMIT 1",
+                    id=UUID(event.id),
+                ) == ("override_stale" if visibility == "private" else "operator")
+        finally:
+            await editor.dispose()
+
+    database(check)
+
+
+def test_event_edit_and_rebase_compare_the_displayed_revision() -> None:
+    from weather.editorial import store as editorial
+    from weather.editorial.models import SubjectPatch
+
+    async def check(
+        admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, devices: list[UUID]
+    ) -> None:
+        day = weather_day(date(2026, 7, 1))
+        end = day.end + job.GRACE
+        editor = engine("weather_editor")
+
+        async def gust(value: int) -> None:
+            async with admin.begin() as c:
+                await insert(
+                    c,
+                    devices[0],
+                    "obs_st",
+                    day.start + timedelta(hours=value),
+                    {"wind_gust": value},
+                )
+            await reconcile(worker, end)
+
+        async def save(expected: int, displayed: int) -> Any:
+            changes = {"rebase": True} if expected else {"event": {"visibility": "private"}}
+            body = SubjectPatch.model_validate(
+                {"expected_revision": expected, "changes": changes, "reason": "Reviewed"}
+            ).model_copy(update={"expected_evidence": displayed})
+            async with editor.begin() as c:
+                return await editorial.patch(
+                    c, event_id, body, actor="operator", profile_id="test", now=end
+                )
+
+        try:
+            await gust(1)
+            (event,) = (await feed(api, end).events(EventQuery())).items
+            event_id = UUID(event.id)
+            await gust(2)
+            with pytest.raises(editorial.RebaseRequired):
+                await save(0, 1)
+            assert (await save(0, 2)).event.current.visibility == "private"
+            await gust(3)
+            await gust(4)
+            with pytest.raises(editorial.RebaseRequired):
+                await save(1, 4)
+            assert (await save(1, 5)).event.current.visibility == "private"
+            assert await feed(api, end).event(event_id) is None
+        finally:
+            await editor.dispose()
+
+    database(check)
+
+
 def test_operator_override_unchanged_and_changed_evidence_and_manual_events() -> None:
     async def check(
         admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, devices: Any
@@ -627,9 +719,7 @@ def test_feed_skips_withdrawn_pages_and_can_serve_a_republished_snapshot_revisio
             async with editor.begin() as c:
                 # Remove a whole page and its lookahead, or the entire remaining feed.
                 for event_id in ids[2 : 8 if withdraw_tail else 6]:
-                    await store.override(
-                        c, event_id, visibility="withdrawn", now=now, **OPERATOR
-                    )
+                    await store.override(c, event_id, visibility="withdrawn", now=now, **OPERATOR)
             page = await service.events(query)
             expected = [] if withdraw_tail else [str(item) for item in ids[6:]]
             assert [item.id for item in page.items] == expected
@@ -670,3 +760,54 @@ def test_event_video_links_read_the_public_catalog_as_the_api_role() -> None:
         assert await reader.segments(start, start + timedelta(days=1)) == []
 
     database(body)
+
+
+def test_backfill_continues_until_nothing_is_deferred() -> None:
+    from weather.db import jobs
+    from weather.scheduler.registry import JobContext
+
+    async def check(
+        admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, devices: list[UUID]
+    ) -> None:
+        end = utc("2025-07-01T19:00:00Z")
+        payload = {"end": end.isoformat()}
+        async with admin.begin() as c:
+            for seconds in range(1, 1002):
+                await insert(c, devices[0], "evt_precip", end - timedelta(seconds=seconds))
+        async with worker.begin() as c:
+            now = await scalar(c, "SELECT clock_timestamp()")
+            await jobs.enqueue(
+                c,
+                kind=job.KIND,
+                key="events-backfill:test",
+                payload=payload,
+                not_before=now,
+                deadline=now + timedelta(minutes=30),
+            )
+            first = await jobs.claim(c, kinds={job.KIND})
+            assert first is not None
+        partial = await job.events(JobContext(worker, first))
+        assert (partial["created"], partial["deferred"]) == (1000, 1)
+
+        # No periodic tick will ever revisit this window. Retry the continuation itself.
+        async with worker.begin() as c:
+            child = await jobs.claim(c, kinds={job.KIND})
+            assert child is not None and child.payload == payload
+            assert await jobs.fail(c, child, reason="test", retry=True, delay_seconds=0)
+        async with worker.begin() as c:
+            retry = await jobs.claim(c, kinds={job.KIND})
+            assert retry is not None and retry.id == child.id and retry.attempt == 2
+        final = await job.events(JobContext(worker, retry))
+        assert (final["created"], final["unchanged"], final["deferred"]) == (1, 1000, 0)
+        async with worker.begin() as c:
+            assert await jobs.claim(c, kinds={job.KIND}) is None
+        async with admin.begin() as c:
+            assert await scalar(c, "SELECT count(*) FROM weather.weather_event_revision") == 1001
+            assert (
+                await scalar(
+                    c, "SELECT count(*) FROM weather.outbox WHERE deadline > clock_timestamp()"
+                )
+                == 1001
+            )
+
+    database(check)
