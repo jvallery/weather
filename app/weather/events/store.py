@@ -28,6 +28,7 @@ Action = Literal["created", "revised", "withdrawn", "unchanged"]
 # A rule run never undoes an operator decision on unchanged evidence; on changed evidence it
 # withdraws with this reason and keeps the human revision for review until an operator settles.
 OVERRIDE_STALE = "override_stale"
+OVERRIDE_MISSING = "override_missing"
 
 
 @dataclass(frozen=True)
@@ -41,8 +42,17 @@ class Current:
     row: Mapping[str, Any]
 
 
+# Persist override_stale even while evidence is absent so an older writer also keeps it
+# withdrawn. Empty IDs prevent publication and distinguish a missing comparison. Older
+# writers used evidence_invalid even for overrides, so recover those pending reviews too.
 CURRENT_SQL = """SELECT e.id,e.logical_key,e.rule_family,e.revision,r.visibility,
-  r.withdrawal_reason,r.origin,r.basis,r.camera_id,r.starts_at,r.ends_at,r.time_precision,
+  CASE WHEN r.withdrawal_reason='override_stale' AND cardinality(r.evidence_ids)=0
+    THEN 'override_missing'
+    WHEN r.withdrawal_reason='evidence_invalid' AND EXISTS (
+    SELECT 1 FROM weather.weather_event_revision prior
+    WHERE prior.event_id=e.id AND prior.revision=e.revision-1 AND prior.author_kind='operator'
+  ) THEN 'override_missing' ELSE r.withdrawal_reason END AS withdrawal_reason,
+  r.origin,r.basis,r.camera_id,r.starts_at,r.ends_at,r.time_precision,
   r.rule_revision,r.author_kind,r.author,r.reason,r.label,r.measurement,r.evidence_ids,
   r.evidence_hash
 FROM weather.weather_event e
@@ -79,7 +89,12 @@ async def current_states(connection: AsyncConnection, keys: list[str]) -> dict[s
 
 def decide(candidate: Candidate | None, current: Current | None) -> Visibility | None:
     """What a rule run should write: a visibility, or None for a no-op (retries are no-ops)."""
+    if current is not None and current.withdrawal_reason == OVERRIDE_MISSING:
+        return None if candidate is None else "withdrawn"
     if current is not None and current.withdrawal_reason == OVERRIDE_STALE:
+        # Keep the comparison current without ever settling it on the operator's behalf.
+        if candidate is None or current.evidence_hash != candidate.evidence_hash:
+            return "withdrawn"
         return None
     if candidate is None:
         return None if current is None or current.visibility == "withdrawn" else "withdrawn"
@@ -257,19 +272,28 @@ async def settle(
     visibility = decide(candidate, current)
     if visibility is None:
         return "unchanged"
+    stale = current is not None and (
+        current.author_kind == "operator"
+        or current.withdrawal_reason in (OVERRIDE_STALE, OVERRIDE_MISSING)
+    )
     if candidate is None:
         assert current is not None
         await _append(
             connection,
             key=key,
             family=family,
-            content=_copy(current, author_kind=author_kind, author=None, reason=None),
+            content=_copy(
+                current,
+                author_kind=author_kind,
+                author=None,
+                reason=None,
+                evidence_ids=[] if stale else current.row["evidence_ids"],
+            ),
             visibility="withdrawn",
-            withdrawal_reason="evidence_invalid",
+            withdrawal_reason=OVERRIDE_STALE if stale else "evidence_invalid",
             now=now,
         )
         return "withdrawn"
-    stale = current is not None and current.author_kind == "operator"
     await _append(
         connection,
         key=key,
@@ -315,6 +339,10 @@ def _operator(author: str, reason: str) -> None:
         raise ValueError("An authenticated operator and a reason are required")
 
 
+class EvidenceChanged(Exception):
+    """The event advanced between reading the comparison and acquiring its lock."""
+
+
 async def override(
     connection: AsyncConnection,
     event_id: UUID,
@@ -323,6 +351,7 @@ async def override(
     reason: str,
     visibility: Literal["public", "private", "withdrawn"],
     label: str | None = None,
+    expected_revision: int | None = None,
     now: datetime | None = None,
 ) -> int:
     """Operator hook (#44): change visibility or label only; never a station measurement."""
@@ -335,6 +364,12 @@ async def override(
     current = await _lock(connection, key)
     if current is None:
         raise LookupError("No such event")
+    if expected_revision is not None and current.revision != expected_revision:
+        raise EvidenceChanged
+    if current.withdrawal_reason == OVERRIDE_MISSING or (
+        current.withdrawal_reason == "evidence_invalid" and visibility == "public"
+    ):
+        raise EvidenceChanged
     _, revision = await _append(
         connection,
         key=key,

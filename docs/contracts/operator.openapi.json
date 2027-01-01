@@ -809,6 +809,20 @@
           "changes": {
             "$ref": "#/components/schemas/Changes"
           },
+          "expected_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Evidence"
+          },
           "expected_revision": {
             "maximum": 2147483647.0,
             "minimum": 0.0,

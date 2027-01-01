@@ -223,7 +223,8 @@ def test_override_survives_unchanged_evidence_and_yields_to_changed_evidence() -
     assert decide(higher, human) == "withdrawn"
     # Once stale, only an operator settles it; reruns write nothing.
     stale = current(gust, visibility="withdrawn", withdrawal_reason=OVERRIDE_STALE)
-    assert decide(higher, stale) is None and decide(None, stale) is None
+    assert decide(gust, stale) is None
+    assert decide(higher, stale) == decide(None, stale) == "withdrawn"
 
 
 def test_withdrawal_is_immediate_and_idempotent() -> None:

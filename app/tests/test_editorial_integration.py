@@ -80,6 +80,14 @@ def change(expected: int, reason: str = "Checked against the footage", **changes
 
 
 async def edit(editor: AsyncEngine, subject: UUID, body: SubjectPatch) -> Any:
+    if "expected_evidence" not in body.model_fields_set and (
+        body.changes.event or body.changes.rebase or body.changes.description
+    ):
+        displayed = await read(editor, subject)
+        binding = (
+            displayed.event.current.revision if displayed.event else displayed.description.current
+        )
+        body = body.model_copy(update={"expected_evidence": binding})
     async with editor.begin() as c:
         return await store.patch(
             c, subject, body, actor=OPERATOR, profile_id=PROFILE, now=datetime.now(UTC)
@@ -244,6 +252,47 @@ def test_concurrent_patches_with_one_expected_revision_one_wins_with_no_side_eff
             )
             == 0
         )
+
+    database(body)
+
+
+@pytest.mark.parametrize("rebase", [False, True])
+def test_first_edit_and_rebase_require_the_displayed_evidence(rebase: bool) -> None:
+    async def body(admin: AsyncEngine, worker: AsyncEngine, api: AsyncEngine, editor: Any) -> None:
+        video, publication_id = await seed(admin)
+        first = await read(editor, video)
+        async with worker.begin() as c:
+            await analysis.on_published(c, publication_id, datetime.now(UTC))
+        weather = StaticWeather(station(START, END))
+        await described(worker, admin, weather)
+        edit_text = change(0, description="Low clouds")
+        if not rebase:
+            with pytest.raises(store.RebaseRequired):
+                await edit(
+                    editor,
+                    video,
+                    edit_text.model_copy(update={"expected_evidence": first.description.current}),
+                )
+            assert (await read(editor, video)).revision == 0
+            return
+        edited = await edit(editor, video, edit_text)
+        async with admin.begin() as c:
+            await c.execute(text("UPDATE weather.analysis SET evidence_checked_at=NULL"))
+        weather.items = station(START, END, humidity_mean=71.0)
+        analyzer = make(worker, Script(by_task()), weather)
+        assert await analyzer.check_evidence(datetime.now(UTC)) == 1
+        await analyzer.synthesize(await claim(worker, analysis.SYNTHESIZE_KIND, admin))
+        with pytest.raises(store.RebaseRequired):
+            await edit(
+                editor,
+                video,
+                change(1, rebase=True).model_copy(
+                    update={"expected_evidence": edited.description.current}
+                ),
+            )
+        stale = await read(editor, video)
+        assert stale.revision == 1 and stale.description.stale
+        assert (await edit(editor, video, change(1, rebase=True))).description.active
 
     database(body)
 
@@ -498,9 +547,12 @@ def test_event_corrections_withdrawals_and_manual_events_go_through_the_hooks() 
         assert again.event.current.label == "Corrected"
         with pytest.raises(store.Invalid, match="already stored"):
             await send(request.model_copy(update={"label": "Another event"}))
-        assert await scalar(
-            admin, "SELECT count(*) FROM weather.weather_event WHERE rule_family='manual'"
-        ) == 2
+        assert (
+            await scalar(
+                admin, "SELECT count(*) FROM weather.weather_event WHERE rule_family='manual'"
+            )
+            == 2
+        )
         # A manual event describes only the settled past (the public 600 s embargo).
         recent = manual.model_copy(
             update={

@@ -326,6 +326,8 @@ export interface components {
         /** SubjectPatch */
         readonly SubjectPatch: {
             readonly changes: components["schemas"]["Changes"];
+            /** Expected Evidence */
+            readonly expected_evidence?: components["schemas"]["Evidence"] | number | null;
             /** Expected Revision */
             readonly expected_revision: number;
             /** Reason */

@@ -48,15 +48,20 @@ before its slot end and every day that closed in it, inside its fenced job trans
    evidence, then write a new revision or nothing. Evidence that changed while the job prepared
    is therefore re-read, and invalid evidence withdraws the public claim in the same transaction.
    At most 1,000 keys are settled per job (the write transaction holds the job row, so its
-   lease cannot be extended meanwhile); the rest show as `deferred` in the job result and finish
-   in the next slots.
+   lease cannot be extended meanwhile). When the result shows `deferred` above zero, the same
+   transaction queues a continuation with the identical `end` and a fresh 24-hour deadline.
+   Already settled keys do not count against the next batch.
 3. Each revision writes its day links and one `weather_event.changed` outbox row. The scheduler
    routes that topic (kind `weather_event_changed`, a no-op until search #25 consumes it), so it
    is never quarantined.
 
 A retry with the same evidence writes nothing. An operator override survives reruns on unchanged
 evidence; changed evidence withdraws it with reason `override_stale` and keeps the human revision
-until an operator settles it.
+until an operator settles it. When evidence disappears, a private or public override stays
+withdrawn as `override_stale` with empty evidence IDs. The editor reports `override_missing`
+until a comparison is available. This keeps earlier rule versions from republishing it. Returning evidence updates the comparison to
+`override_stale` even when the evidence is identical. Later changes refresh the comparison
+without publishing it. A prior operator withdrawal stays withdrawn throughout.
 
 Late input older than 48 hours is not revisited automatically. To backfill, enqueue jobs with an
 older `end` as `weather_worker` (one per 48 hours, oldest first), for example:
@@ -66,6 +71,12 @@ INSERT INTO weather.job(kind,idempotency_key,payload,not_before,deadline)
 VALUES ('events','events-backfill:2026-10-20',
         '{"end":"2026-10-20T06:00:00+00:00"}',now(),now()+interval '30 minutes');
 ```
+
+Follow each continuation by its idempotency key `events-continue:<parent job UUID>` in
+`weather.job`. The window is complete when the last job succeeds with `deferred` zero.
+If a job fails or expires, enqueue the same window with a fresh key and deadline. Already
+settled evidence produces no duplicate revisions. Outbox deadlines run from processing time,
+even for historical windows.
 
 ## Feed
 

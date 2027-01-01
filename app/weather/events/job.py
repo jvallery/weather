@@ -22,7 +22,7 @@ from weather.timemodel import day_for, weather_day
 
 from . import rules
 from .rules import Authority, Candidate, Observation
-from .store import TOPIC, current_states, decide, settle
+from .store import OVERRIDE_STALE, TOPIC, current_states, decide, settle
 
 KIND = "events"
 CHANGED_KIND = "weather_event_changed"
@@ -32,8 +32,8 @@ LOOKBACK = timedelta(hours=48)
 GRACE = timedelta(minutes=15)
 DEADLINE = timedelta(minutes=15)
 # Keys settled per job. The job's write transaction holds its own row, so its heartbeat cannot
-# extend the 60 s lease meanwhile; a backlog (a storm's strikes, a backfill) continues in the
-# next slot, where already-settled keys are no-ops.
+# extend the 60 s lease meanwhile; a backlog (a storm's strikes, a backfill) continues in a
+# new job for the same window, where already-settled keys are no-ops.
 MAX_SETTLES = 1000
 WRITES = Counter(
     "weather_events_revisions_total", "Event revisions written by the measured rules", ["action"]
@@ -118,6 +118,8 @@ async def reconcile(
     max_settles: int = MAX_SETTLES,
 ) -> dict[str, int]:
     """Bring measured events for [end - LOOKBACK, end) and its closed days up to date."""
+    # A historical window still needs a live outbox delivery deadline.
+    now = (await connection.execute(text("SELECT clock_timestamp()"))).scalar_one()
     start = end - LOOKBACK
     prepared: dict[str, Candidate | None] = {}
     window = "o.source_ts >= :start AND o.source_ts < :end"
@@ -157,7 +159,7 @@ async def reconcile(
             derive.deriver(key),
             family=key.partition(":")[0],
             author_kind="rule",
-            now=end,
+            now=now,
         )
         counts[action] += 1
         if action != "unchanged":
@@ -174,14 +176,20 @@ async def _existing(
         text("""
         SELECT e.logical_key FROM weather.weather_event e
         JOIN weather.weather_event_revision r ON r.event_id=e.id AND r.revision=e.revision
-        WHERE r.visibility <> 'withdrawn' AND (
+        WHERE (r.visibility <> 'withdrawn' OR
+               (r.withdrawal_reason = :stale AND cardinality(r.evidence_ids)>0)) AND (
           (e.rule_family IN ('precipitation_onset','lightning_strike')
             AND r.starts_at >= :start AND r.starts_at < :end)
           OR (e.rule_family = 'lightning_interval' AND r.ends_at >= :start AND r.ends_at < :end)
           OR (e.rule_family = 'daily_gust_max'
             AND r.measurement->>'day' = ANY(CAST(:days AS text[]))))
     """),
-        {"start": start, "end": end, "days": [day.isoformat() for day in days]},
+        {
+            "start": start,
+            "end": end,
+            "days": [day.isoformat() for day in days],
+            "stale": OVERRIDE_STALE,
+        },
     )
     return [str(key) for key in result.scalars()]
 
@@ -192,6 +200,18 @@ async def events(context: JobContext) -> dict[str, int]:
 
     async def write(connection: AsyncConnection) -> None:
         counts.update(await reconcile(connection, end=end))
+        if counts["deferred"]:
+            # The child and parent completion commit together. A retry after rollback
+            # reuses the parent ID, and settled keys cost no slots in the next batch.
+            now = (await connection.execute(text("SELECT clock_timestamp()"))).scalar_one()
+            await jobs.enqueue(
+                connection,
+                kind=KIND,
+                key=f"events-continue:{context.job.id}",
+                payload={"end": end.isoformat()},
+                not_before=now,
+                deadline=now + timedelta(days=1),
+            )
 
     await context.commit(write, result=counts)
     return counts

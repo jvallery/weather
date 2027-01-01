@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The operator listener (#44): `/api/v1/operator/*` on its own port, behind Authentik.
 
-Traefik routes `/api/v1/operator/*` here only through `apps-strip-auth-headers` then
-`network-infra/ak-forwardauth`, and a NetworkPolicy admits this port only from traefik-apps,
+Traefik routes `/api/v1/operator/*` here only after stripping identity headers and
+applying forward authentication, and a NetworkPolicy admits this port only from the ingress,
 so the `X-authentik-*` identity can only have come from Authentik. The public listener has no
 operator routes (404) and never reads identity headers.
 
@@ -272,7 +272,9 @@ def build_operator_app(
     @app.exception_handler(store.RebaseRequired)
     async def rebase(_request: Request, _error: store.RebaseRequired) -> JSONResponse:
         return _problem(
-            409, "rebase_required", "Media or evidence changed; review it and rebase explicitly."
+            409,
+            "rebase_required",
+            "Reload and compare the current media or evidence before saving.",
         )
 
     @app.exception_handler(store.Invalid)
