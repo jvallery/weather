@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 import EditorRoute, { Editor } from "./editor";
-import { buildPatch, draftFrom, reloadDraft, posterCandidates, type Subject } from "../lib/operator-api";
+import { buildPatch, draftAfterSave, draftFrom, reloadDraft, posterCandidates, type Subject } from "../lib/operator-api";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const VIDEO = "11111111-2222-4333-8444-555555555555";
@@ -264,4 +264,93 @@ test("an evidence conflict keeps the draft and requires a fresh comparison befor
   expect(JSON.parse(String(patches(fetcher)[1][1]?.body))).toMatchObject({
     expected_evidence: current, changes: { description: "Thin fog", rebase: true },
   });
+});
+
+/** A server whose answer to one method waits until the test gives it. */
+function slow(method: string, answer: () => Response, more?: (url: string) => Response | undefined) {
+  let give = () => {};
+  const waiting = new Promise<void>((resolve) => { give = resolve; });
+  const quick = server((url) => more?.(url));
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => { if (init?.method !== method) return quick(url, init); await waiting; return answer(); });
+  return { fetcher, answer: () => act(async () => { give(); }) };
+}
+const field = (name: RegExp | string) => screen.getByLabelText(name) as HTMLTextAreaElement;
+const type = (name: RegExp | string, value: string) => fireEvent.change(field(name), { target: { value } });
+
+test("text typed during a slow save stays and is still unsaved", async () => {
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("confirm", confirm);
+  const saved = { ...subject, revision: 4, description: { ...subject.description!, human: "Fog." }, favorite: true };
+  const { fetcher, answer } = slow("PATCH", () => json(200, saved), other);
+  await open(fetcher);
+  type(/Human description/, "Fog."); type(/Reason for this change/, "Correct the AI");
+  fireEvent.click(screen.getByLabelText("Favorite"));
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  type(/Human description/, "Fog. It lifted by noon.");
+  await answer();
+  expect(field(/Human description/).value).toBe("Fog. It lifted by noon.");
+  expect(screen.getByText(/Saved\. Editorial revision 4\. What you changed during the save is still here and not saved yet\./)).toBeTruthy();
+  // What was sent is stored: its reason is used up, and the favorite is no edit any more.
+  expect(field(/Reason for this change/).value).toBe("");
+  await pick(OTHER);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  type(/Reason for this change/, "More");
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  expect(JSON.parse(String(patches(fetcher)[1][1]?.body))).toMatchObject({ expected_revision: 4, reason: "More", changes: { description: "Fog. It lifted by noon." } });
+  expect(JSON.parse(String(patches(fetcher)[1][1]?.body)).changes).not.toHaveProperty("favorite");
+});
+
+test("a save that ends after another subject was opened leaves that subject and its text alone", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  const { fetcher, answer } = slow("PATCH", () => json(200, { ...subject, revision: 4, note: "Sent" }), other);
+  await open(fetcher);
+  type(/Private note/, "Sent"); type(/Reason for this change/, "Why");
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  await pick(OTHER);
+  type(/Private note/, "For the other one");
+  await answer();
+  expect(screen.getByText(`${VIDEO}: Saved. Editorial revision 4.`)).toBeTruthy();
+  expect(screen.getByText(OTHER)).toBeTruthy();
+  expect(field(/Private note/).value).toBe("For the other one");
+});
+
+test("taking back a clear during its save wants the text again", () => {
+  const sent = { ...draftFrom(subject), clearDescription: true, clearNote: true, reason: "Wrong" };
+  const saved: Subject = { ...subject, revision: 4, note: null, description: { ...subject.description!, human: null } };
+  expect(draftAfterSave(sent, sent, saved)).toEqual(draftFrom(saved));
+  expect(draftAfterSave(sent, { ...sent, clearDescription: false, clearNote: false }, saved)).toEqual({ ...draftFrom(saved), description: subject.description!.human, note: subject.note });
+});
+
+test("text typed into the manual event form during a slow save stays", async () => {
+  const { fetcher, answer } = slow("POST", () => json(201, { ...subject, subject_id: OTHER, revision: 1 }));
+  await act(async () => { render(<Editor fetcher={fetcher} />); });
+  fillEvent(); await createEvent();
+  type(/^Reason \(required/, "Seen from the yard");
+  await answer();
+  expect(field(/^Reason \(required/).value).toBe("Seen from the yard");
+  expect(field(/^Start \(UTC/).value).toBe("");
+  expect(screen.getByText(/It is not part of the stored event/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Clear the form"));
+  expect(field(/^Reason \(required/).value).toBe("");
+  expect(screen.queryByText(/It is not part of the stored event/)).toBeNull();
+});
+
+test("a save refused after another subject was opened does not block that subject", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  const { fetcher, answer } = slow("PATCH", () => json(409, { code: "revision_conflict", message: "The subject changed; reload it." }), other);
+  await open(fetcher);
+  type(/Private note/, "Sent"); type(/Reason for this change/, "Why");
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  await pick(OTHER);
+  await answer();
+  expect(screen.getByText(`${VIDEO}: The subject changed; reload it.`)).toBeTruthy();
+  expect(screen.queryByText(/Review the latest subject/)).toBeNull();
+  expect((screen.getByText("Save") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("text typed during a save stays under a clear that is ticked and unticked", () => {
+  const sent = { ...draftFrom(subject), description: "X", note: "N", reason: "Why" };
+  const saved: Subject = { ...subject, revision: 4, note: "N", description: { ...subject.description!, human: "X" } };
+  const next = draftAfterSave(sent, { ...sent, description: "X and more", note: "N and more", clearDescription: true, clearNote: true }, saved);
+  expect(next).toMatchObject({ description: "X and more", note: "N and more", clearDescription: true, clearNote: true });
 });

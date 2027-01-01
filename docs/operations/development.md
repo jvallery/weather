@@ -85,8 +85,10 @@ The Python and Node bases are digest-preserving mirrors listed in `mirrors.txt` 
 `Dockerfile.web` and `Dockerfile.ci` equal the upstream digests. To move a base, change its
 `mirrors.txt` line and the matching `FROM` lines in one PR, after the mirror line has merged once.
 
-One TypeScript, 6.0.3, serves both `tsc --noEmit` (the typecheck) and ESLint's typescript-eslint, whose
-supported range stops below 6.1; move to TypeScript 7 when typescript-eslint supports it.
+In `web/`, one TypeScript, 6.0.3, serves both `tsc --noEmit` (the typecheck) and ESLint's typescript-eslint,
+whose supported range stops below 6.1; move to TypeScript 7 when typescript-eslint supports it.
+The contract generator in `web/contract-tools/` has its own, 5.9.3: `openapi-typescript` 7 accepts only
+TypeScript 5, so a rule in `renovate.json` holds it below 6 until a release accepts a newer one.
 
 `mypy-extensions` 1.1.0 omits license metadata. Its distributed wheel LICENSE was reviewed as MIT;
 SHA-256 of that LICENSE: `a50450da1d53cd777b80ced77c58ff96abe0ccd879706bd142c3ec20e245f0b4`.

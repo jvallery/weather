@@ -127,3 +127,25 @@ test("the almanac waits as long as the document's budget allows", async () => {
   expect(Math.max(...timeout.mock.calls.map(([ms]) => ms))).toBeGreaterThan(11_000);
   timeout.mockRestore(); router.dispose();
 });
+
+const rainDays = (...values: (number | null)[]) => {
+  const items = values.map((value, index) => ({ ...rain.items[index], value, complete: value !== null, coverage: { fraction: value === null ? 0 : 1, support_seconds: value === null ? 0 : 86_400, expected_seconds: 86_400 }, missing_reasons: value === null ? ["no_observations"] : [] }));
+  const share = values.filter((value) => value !== null).length / values.length;
+  return { ...rain, items, coverage: { fraction: share, support_seconds: share * values.length * 86_400, expected_seconds: values.length * 86_400 } };
+};
+const rainText = async (...values: (number | null)[]) => {
+  const router = await page("?product=rain_day&units=metric", rainDays(...values));
+  const text = screen.getByRole("heading", { name: "Rain calendar" }).nextElementSibling?.textContent;
+  router.dispose(); cleanup();
+  return text;
+};
+test("shows no total when every day is missing", async () => {
+  const text = await rainText(null, null);
+  expect(text).toContain("No observed total: none of these days has rain data.");
+  expect(text).not.toMatch(/\d mm|coverage/);
+});
+test("dry days total 0, and some missing days show the total with its coverage", async () => {
+  expect(await rainText(0, 0)).toMatch(/Observed total over these days: 0(\.0+)? mm at 100(\.0)?% coverage\./);
+  expect(await rainText(0, null)).toMatch(/Observed total over these days: 0(\.0+)? mm at 50(\.0)?% coverage\./);
+  expect(await rainText(4, null)).toMatch(/Observed total over these days: 4(\.0+)? mm at 50(\.0)?% coverage\./);
+});

@@ -61,6 +61,11 @@ The Argo CD Application `weather` must report the release's merge commit as its 
 Check the preview EndpointSlice for endpoints on separate hosts. Every running container's image ID must match its pinned digest. A merged commit or a completed build
 alone does not prove a deployment.
 
+Thirty minutes after a release that replaces the pipelines, check that each camera is rendered again.
+Each of the three new `pipeline-<camera>` pods must be Ready, and
+`weather_pipeline_output_frames_total{result="rendered"}` must have increased on that pod: frames of a
+pod from before the release do not count. At most two of the three pods may share a node.
+
 Probe the public root and `/api/healthz`, including HSTS. Public `/metrics` must return 404. From
 the monitoring namespace, API and web port 9000 return Prometheus text and the API Service on port
 80 serves `/readyz` (container port 8000). The web Service also exposes HTTP port 80, targeting

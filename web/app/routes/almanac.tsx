@@ -51,9 +51,10 @@ function rainLevel(item: RainDayItem): string {
 function Rain({ almanac, units, definition }: View) {
   const items = almanac.items.filter((item): item is RainDayItem => item.product === "rain_day");
   const amount = (value: number | null) => metricValue(value, "mm", units, definition);
-  const observed = items.reduce((total, item) => total + (item.value || 0), 0);
+  // A dry day is a measured 0; a day without data adds nothing, and only such days give no total.
+  const measured = items.flatMap((item) => item.value === null ? [] : [item.value]);
   return <section aria-labelledby="rain-heading"><h2 id="rain-heading">Rain calendar</h2>
-    <p>{almanac.label}. Observed total over these days: <strong>{amount(observed)}</strong>{almanac.coverage && <> at {percent(almanac.coverage.fraction)} coverage</>}.</p>
+    <p>{almanac.label}. {measured.length === 0 ? "No observed total: none of these days has rain data." : <>Observed total over these days: <strong>{amount(measured.reduce((total, value) => total + value, 0))}</strong>{almanac.coverage && <> at {percent(almanac.coverage.fraction)} coverage</>}.</>}</p>
     <ol className="calendar rain-calendar" aria-hidden="true">{items.map((item) => <li key={item.start} className={`${rainLevel(item)}${item.complete ? "" : " rain-partial"}`}><span>{item.local_date.slice(5)}</span><small>{item.value === null ? "no data" : amount(item.value)}</small></li>)}</ol>
     <div className="table-wrap" tabIndex={0} role="region" aria-label="Rain by local day"><table><caption>Rain by local day (text alternative to the calendar)</caption><thead><tr><th scope="col">Local date</th><th scope="col">Observed rain</th><th scope="col">Coverage</th><th scope="col">Notes</th></tr></thead>
       <tbody>{items.map((item) => <tr key={item.start}><th scope="row">{item.local_date}</th><td>{item.value === null ? "—" : amount(item.value)}</td><td>{percent(item.coverage.fraction)}</td><td>{reasonText(item.missing_reasons) || "Complete"}</td></tr>)}</tbody></table></div>

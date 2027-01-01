@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { localTime } from "../lib/format";
 import { parseEvents, parseTimelapses } from "../lib/weather-api";
 import {
-  buildPatch, draftChanged, draftFrom, reloadDraft, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
+  buildPatch, draftAfterSave, draftChanged, draftFrom, reloadDraft, MAX_DESCRIPTION, MAX_NOTE, manualEventProblems, operatorApi, posterCandidates, UUID_PATTERN,
   type Draft, type ManualEvent, type OperatorProblem, type Result, type Subject, type Tag,
 } from "../lib/operator-api";
 
@@ -68,7 +68,11 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
 
   // What is on screen now, also for a read that began before the last keystroke.
   const unsaved = useRef(false);
-  useEffect(() => { unsaved.current = Boolean(subject && draft && draftChanged(subject, draft)); }, [subject, draft]);
+  const shown = useRef<{ subject: Subject | null; draft: Draft | null }>({ subject: null, draft: null });
+  useEffect(() => {
+    shown.current = { subject, draft };
+    unsaved.current = Boolean(subject && draft && draftChanged(subject, draft));
+  }, [subject, draft]);
 
   const loadVersion = useRef(0);
   async function load(id: string, keepDraft = false) {
@@ -87,16 +91,28 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     setDraft((current) => keepDraft && current && subject ? reloadDraft(subject, current, result.data) : draftFrom(result.data));
   }
 
-  function settle(result: Result<Subject>, saved: string) {
+  function settle(result: Result<Subject>, saved: string, sent?: { subject: Subject; draft: Draft }) {
+    const open = shown.current;
+    // The answer names its subject when another one was opened during the save.
+    const left = sent && open.subject && open.subject.subject_id !== sent.subject.subject_id ? `${sent.subject.subject_id}: ` : "";
     if (result.ok) {
+      const text = `${left}${saved} Editorial revision ${result.data.revision}.`;
+      // Another subject, or a newer read of this one, was opened during the save: it stays as it is.
+      if (sent && open.subject && open.subject !== sent.subject && (left || open.subject.revision >= result.data.revision)) {
+        setMessage({ kind: "notice", text });
+        return;
+      }
+      // The fields stay open during a save: what was typed since then is kept, as an unsaved draft.
+      const next = !sent || !open.subject || !open.draft ? draftFrom(result.data)
+        : open.subject === sent.subject ? draftAfterSave(sent.draft, open.draft, result.data) : reloadDraft(open.subject, open.draft, result.data);
       loadVersion.current++;
-      setSubject(result.data); setDraft(draftFrom(result.data)); setConflict(false);
-      setMessage({ kind: "notice", text: `${saved} Editorial revision ${result.data.revision}.` });
+      setSubject(result.data); setDraft(next); setConflict(false);
+      setMessage({ kind: "notice", text: draftChanged(result.data, next) ? `${text} What you changed during the save is still here and not saved yet.` : text });
       return;
     }
     // The draft is kept on every failure; nothing is resent automatically.
-    if (result.status === 409 && ["revision_conflict", "rebase_required"].includes(result.problem.code)) setConflict(true);
-    setMessage({ kind: "fault", text: problemText(result.problem, result.status) });
+    if (!left && result.status === 409 && ["revision_conflict", "rebase_required"].includes(result.problem.code)) setConflict(true);
+    setMessage({ kind: "fault", text: `${left}${problemText(result.problem, result.status)}` });
   }
 
   async function save(rebase: boolean) {
@@ -105,7 +121,7 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
     setErrors(found);
     if (!body) return;
     setSaving(true);
-    try { settle(await api.patch(subject.subject_id, body), "Saved."); } finally { setSaving(false); }
+    try { settle(await api.patch(subject.subject_id, body), "Saved.", { subject, draft }); } finally { setSaving(false); }
   }
 
   /** Whether the event is known to be stored; a refusal or a lost answer is not. */
@@ -247,7 +263,19 @@ function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (eve
   // whose answer was lost may be stored. Only clearing the form starts another event.
   const requestId = useRef<string | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
-  const clear = () => { requestId.current = null; setValue(BLANK_EVENT); setErrors([]); };
+  // What is in the form now, also for an answer to what was sent before the last keystroke.
+  const shown = useRef(value);
+  useEffect(() => { shown.current = value; }, [value]);
+  const [kept, setKept] = useState(false);
+  const clear = () => { requestId.current = null; setValue(BLANK_EVENT); setErrors([]); setKept(false); };
+  /** The sent event is stored: only the fields changed since then stay, as the start of another event. */
+  const stored = (sent: typeof value) => {
+    const now = shown.current;
+    const changed = (Object.keys(now) as (keyof typeof value)[]).filter((key) => now[key] !== sent[key]);
+    clear();
+    setValue({ ...BLANK_EVENT, ...Object.fromEntries(changed.map((key) => [key, now[key]])) });
+    setKept(changed.length > 0);
+  };
   const set = (changes: Partial<typeof value>) => setValue({ ...value, ...changes });
   return <section aria-labelledby="manual" className="card"><h2 id="manual">New manual event</h2>
     <form className="editor-form" onSubmit={(e) => {
@@ -256,10 +284,9 @@ function ManualEventForm({ saving, onCreate }: { saving: boolean; onCreate: (eve
       setErrors(found);
       if (found.length || saving) return;
       requestId.current ??= crypto.randomUUID();
-      void onCreate({ request_id: requestId.current, reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null }).then((stored) => {
-        if (stored) clear();
-      });
+      void onCreate({ request_id: requestId.current, reason: value.reason, label: value.label, basis: value.basis, start: value.start, end: value.end, camera: value.camera ? value.camera as ManualEvent["camera"] : null }).then((done) => { if (done) stored(value); });
     }}>
+      {kept && <p className="notice" role="status">What you changed during the save is still here. It is not part of the stored event.</p>}
       <label>Label<input name="manual-label" value={value.label} maxLength={240} onChange={(e) => set({ label: e.target.value })} /></label>
       <label>Basis<select name="basis" value={value.basis} onChange={(e) => set({ basis: e.target.value as ManualEvent["basis"] })}><option value="visual">Visual</option><option value="instrument">Instrument</option><option value="inference">Inference</option></select></label>
       <div className="filters"><label>Start (UTC)<input name="start" value={value.start} placeholder="2026-10-24T18:00:00Z" onChange={(e) => set({ start: e.target.value })} /></label>
