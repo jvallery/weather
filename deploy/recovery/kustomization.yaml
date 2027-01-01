@@ -1,8 +1,9 @@
 # The stop of docs/operations/recovery.md, "Real loss", step 1, as declared state. Not rendered until
 # `../recovery` stands under `components:` in deploy/k8s/kustomization.yaml: every writer at zero,
-# staging cleanup off, both drills suspended. Take out one entry at a time to start again (step 6)
-# and to turn cleanup on (step 7), then put this file back and remove the line. The manifests check
-# renders it as it stands, and app/tests/test_recovery_pages.py keeps it complete.
+# staging cleanup off, both drills suspended. To start again (step 6), take out one entry of
+# `replicas` at a time. To turn cleanup on (step 7), set a flag to 'true'; never remove one, because
+# the pipelines' own files say 'true'. At the end put this file back and remove the line. The
+# manifests check renders the stop, and app/tests/test_recovery_pages.py keeps it complete.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 replicas:

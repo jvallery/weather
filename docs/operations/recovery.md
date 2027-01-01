@@ -372,7 +372,9 @@ happened after its restore point, and both rules then delete the only copy of fr
   all is removed 37 hours after its last write.
 
 Start workloads by taking their entry out of `replicas:` in `deploy/recovery/kustomization.yaml`,
-one release at a time. The patch with the cleanup flags stays there until step 7.
+one release at a time. Leave the patch with the cleanup flags as it is until step 7:
+without it, the pipelines' own files turn cleanup on. The required checks refuse a recovery in which
+the patch does not set both flags.
 
 Check three places for all three cameras: the patch is in `main`, both flags are `false` in the live
 Deployment while it is at zero, and after the start
@@ -409,9 +411,14 @@ that it deleted since it started:
 
 ```sql
 SELECT name,class,reason,bytes,decided_at,unlinked_at FROM weather.staging_deletion
-WHERE camera_id='<camera>' AND (decided_at >= '<start>' OR unlinked_at >= '<start>')
+WHERE camera_id='<camera>'
+  AND (decided_at >= '<start>' OR unlinked_at >= '<start>' OR unlinked_at IS NULL)
 ORDER BY decided_at;
 ```
+
+A row without `unlinked_at` can be a file that is gone already: the pass removes the file first and
+writes the time afterwards. Look whether each of these files is still there, and compare with the
+saved list of step 7 when there is one.
 
 Continue at the first step whose check does not hold.
 
@@ -476,11 +483,11 @@ task has the evidence.
    the stale sweep can remove it. Copy away what is not explained.
 
 Then turn it on in two releases, and write the time of each, per camera, in the incident task. In the
-patch of `deploy/recovery/kustomization.yaml`, take out `WEATHER_CLEANUP_ENABLED` first and leave
-`WEATHER_CLEANUP_STALE_ENABLED` at `'false'`. After the first pass, compare the names in
+patch of `deploy/recovery/kustomization.yaml`, set `WEATHER_CLEANUP_ENABLED` to `'true'` first and leave
+`WEATHER_CLEANUP_STALE_ENABLED` at `'false'`. Change the values; do not remove the entries. After the first pass, compare the names in
 `weather.staging_deletion` since that time with the lists: one that is not on them means that the
-release goes back at once. Take out `WEATHER_CLEANUP_STALE_ENABLED` only when a day of passes brought
-no surprise. What a pass has deleted does not come back with the revert.
+release goes back at once. Set `WEATHER_CLEANUP_STALE_ENABLED` to `'true'` only when a day of passes
+brought no surprise. What a pass has deleted does not come back with the revert.
 
 When nothing is held any more, remove `- ../recovery` from `deploy/k8s/kustomization.yaml` and put
 `deploy/recovery/kustomization.yaml` back as it was, for the next time.

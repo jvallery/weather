@@ -123,6 +123,51 @@ def cleanup_flags() -> dict[str, set[str]]:
     return flags
 
 
+def recovery_fault(component: dict, used: set[str], *, active: bool) -> str | None:
+    """The stop as Git holds it. While a recovery runs, writers come back one by one and cleanup is
+    turned on by value: a flag that is missing would fall back to the pipelines' own "true"."""
+    writers = database_clients("Deployment", "StatefulSet") - {"weather-preview"}
+    stopped = {r["name"] for r in component.get("replicas", []) if r["count"] == 0}
+    pipelines = {"kind": "Deployment", "labelSelector": "app.kubernetes.io/component=pipeline"}
+    values: dict[str, str] = {}
+    for entry in component.get("patches", []):
+        if entry["target"] == pipelines:
+            (container,) = yaml.safe_load(entry["patch"])["spec"]["template"]["spec"]["containers"]
+            values = {e["name"]: e["value"] for e in container.get("env") or []}
+    if set(values) != used or not set(values.values()) <= {"true", "false"}:
+        return "a cleanup flag is not set"
+    if values["WEATHER_CLEANUP_STALE_ENABLED"] == "true" != values["WEATHER_CLEANUP_ENABLED"]:
+        return "the stale sweep comes last"
+    if active:
+        return None
+    return None if stopped == writers and set(values.values()) == {"false"} else "not the full stop"
+
+
+def test_a_recovery_under_way_cannot_lose_its_cleanup_flags():
+    used = set().union(*cleanup_flags().values())
+    text = (ROOT / "deploy/recovery/kustomization.yaml").read_text()
+    full = yaml.safe_load(text)
+    full["patches"][0]["patch"] = re.sub("'true'", "'false'", full["patches"][0]["patch"])
+    started = {**full, "replicas": full["replicas"][:-1]}
+    assert recovery_fault(started, used, active=True) is None
+    assert recovery_fault(started, used, active=False) == "not the full stop"
+    assert "not set" in recovery_fault({**full, "patches": full["patches"][1:]}, used, active=True)
+
+    def changed(old: str, new: str) -> dict:
+        target, patch = full["patches"][0]["target"], full["patches"][0]["patch"]
+        assert old in patch
+        return {**full, "patches": [{"target": target, "patch": patch.replace(old, new)}]}
+
+    ordinary = "WEATHER_CLEANUP_ENABLED\n          value: '{}'"
+    stale = "WEATHER_CLEANUP_STALE_ENABLED\n          value: '{}'"
+    on = changed(ordinary.format("false"), ordinary.format("true"))
+    assert recovery_fault(on, used, active=True) is None
+    early = changed(stale.format("false"), stale.format("true"))
+    assert "comes last" in recovery_fault(early, used, active=True)
+    gone = changed(f"\n        - name: {stale.format('false')}", "")
+    assert "not set" in recovery_fault(gone, used, active=True)
+
+
 def test_recovery_turns_off_every_cleanup_flag_before_a_pipeline_starts():
     flags = cleanup_flags()
     assert set(flags) == {"pipeline-skycam-east", "pipeline-skycam-west", "pipeline-frontyard-1"}
@@ -134,15 +179,10 @@ def test_recovery_turns_off_every_cleanup_flag_before_a_pipeline_starts():
         assert f"{name}=false" in commands
     for workload in flags:
         assert f"deployment/{workload}" in commands
-    # The same stop, as Git holds it. During a recovery its entries go one by one.
     root = yaml.safe_load((K8S / "kustomization.yaml").read_text())
-    if "../recovery" not in root["components"]:
-        component = yaml.safe_load((ROOT / "deploy/recovery/kustomization.yaml").read_text())
-        writers = database_clients("Deployment", "StatefulSet") - {"weather-preview"}
-        assert {r["name"] for r in component["replicas"] if r["count"] == 0} == writers
-        patch = yaml.safe_load(component["patches"][0]["patch"])
-        (container,) = patch["spec"]["template"]["spec"]["containers"]
-        assert {e["name"]: e["value"] for e in container["env"]} == dict.fromkeys(used, "false")
+    component = yaml.safe_load((ROOT / "deploy/recovery/kustomization.yaml").read_text())
+    active = "../recovery" in root["components"]
+    assert recovery_fault(component, used, active=active) is None
     assert "- ../recovery" in stop
     resume = section("recovery.md", "### 6. Cut over")
     settled = section("recovery.md", "### 7. Turn cleanup on again")
