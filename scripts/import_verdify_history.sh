@@ -29,8 +29,11 @@ src() { kubectl --context "$CONTEXT" -n "$SOURCE_NAMESPACE" "$@"; }
 dst() { kubectl --context "$CONTEXT" -n weather "$@"; }
 app=$(dst get pods -l app.kubernetes.io/name=api -o name | head -1)
 [ -n "$app" ] || app=$(dst get pods -o name | grep '^pod/api-' | head -1)
-primary=$(dst get pods -l cnpg.io/cluster=weather-pg,cnpg.io/instanceRole=primary -o name | head -1)
-[ -n "$app" ] && [ -n "$primary" ] || { echo "weather app pod or weather-pg primary not found" >&2; exit 1; }
+[ -n "$app" ] || { echo "weather app pod not found" >&2; exit 1; }
+# The database that the application uses now: after a recovery the old cluster is still there.
+host=$(dst exec "$app" -- python -c "from weather.db.connection import database_host; print(database_host())")
+primary=$(dst get pods -l "cnpg.io/cluster=${host%-rw},cnpg.io/instanceRole=primary" -o name | head -1)
+[ -n "$primary" ] || { echo "no primary of ${host%-rw} found" >&2; exit 1; }
 
 next_month() { python3 -c "import sys; y, m = map(int, sys.argv[1].split('-')); print(f'{y + m // 12:04d}-{m % 12 + 1:02d}')" "$1"; }
 

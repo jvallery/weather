@@ -941,8 +941,9 @@ for a current segment, its unreleased input stay on staging. Resolve it:
    revision conflict); the pipeline retries every 30 min at most and publishes it.
 3. `stage="prepare"` with `error=BlocksChanged`: one block no longer matches its recorded
    `mkv_sha256`. Its input is already released, so the changed block is the best that is left.
-   1. **Stop that camera's pipeline first,** through Git (`replicas: 0`), and wait until its pod
-      is gone: it writes the same directory. The collector goes on; watch the
+   1. **Stop that camera's pipeline first,** through Git, and wait until its pod is gone. Add
+      `replicas: [{name: pipeline-<camera>, count: 0}]` to `deploy/k8s/kustomization.yaml`; the
+      checks refuse a zero in the Deployment itself. The pipeline must not run: it writes the same directory. The collector goes on; watch the
       [runway](#capacity-projection).
    2. From a disposable Job with the camera's staging mounted, hash every `blocks/NNNNN.mkv` at a
       paced rate against its `.json`. Copy the pair that differs, both files unchanged, to a place

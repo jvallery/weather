@@ -81,9 +81,12 @@ database repair, not for this page.
    procedure, referenced in the maintainer's private recovery notes. If the base or required WAL
    is missing, stop and state the last proven point; do not guess a later target.
 5. Make the stop durable in Git, in this order:
-   1. In this repository, one pull request: `replicas: 0` for every writer above,
+   1. In this repository, one pull request with one line: `- ../recovery` under `components:` in
+      `deploy/k8s/kustomization.yaml`. The prepared component
+      [`deploy/recovery`](../../deploy/recovery/kustomization.yaml) holds every writer above at zero,
       `WEATHER_CLEANUP_ENABLED` and `WEATHER_CLEANUP_STALE_ENABLED` at `'false'` in all three
-      Deployments of `deploy/k8s/pipeline/deployments.yaml`, and `suspend: true` for both drills.
+      pipelines, and both drills suspended. Leave the workloads' own files as they are: the
+      required checks expect their normal values there.
    2. Disable automated sync of the Weather Application through its owning configuration, and
       record the exact former setting.
    3. Check both on the cluster and in `main`. Only then remove the annotation
@@ -232,6 +235,7 @@ file names unchanged. CA renewal is still read on every new connection.
 | `media-maintenance`: scheduled upload-intent recovery and inventories | `deploy/k8s/media-maintenance/deployment.yaml`, `database` volume |
 | `api`: API and editor listener | `deploy/k8s/application.yaml`, **both** `database` and `database-editor` volumes; both engines use the same `DATABASE_HOST` |
 | `weather-preview`: preview readers | `deploy/k8s/preview/preview.yaml`, `database` volume |
+| `scripts/import_verdify_history.sh` | No host of its own: it loads into the database that the `api` pod uses. Run it only after the cut-over is proven |
 | One-off CLI / maintenance clients | Publication, reconciliation, reprojection, pipeline and scheduler commands use the same engine; render each Job with the same host/CA pair before running it |
 
 NetworkPolicies are additive. Inventory **all** matching policies, not only the
@@ -361,12 +365,16 @@ happened after its restore point, and both rules then delete the only copy of fr
 - `WEATHER_CLEANUP_ENABLED`: a segment whose release point was recorded after the restore point
   counts as never started. Once it has a final state, its render directory goes about 13 hours
   after its end, although its raw input is gone already. A film that the catalog calls published
-  also releases its blocks and chunks when the bucket has lost it. And each deletion that was
-  pending at the restore point is carried out.
+  also releases its blocks and chunks when the bucket has lost it, and with them every other
+  directory of that segment, whatever its recipe. And each ordinary deletion that was pending at
+  the restore point is carried out.
 - `WEATHER_CLEANUP_STALE_ENABLED`: a render directory whose segment the catalog does not have at
   all is removed 37 hours after its last write.
 
-Check three places for all three cameras: `main` has both flags at `'false'`, so has the live
+Start workloads by taking their entry out of `replicas:` in `deploy/recovery/kustomization.yaml`,
+one release at a time. The patch with the cleanup flags stays there until step 7.
+
+Check three places for all three cameras: the patch is in `main`, both flags are `false` in the live
 Deployment while it is at zero, and after the start
 `weather_staging_cleanup_enabled{camera}` and `weather_staging_stale_cleanup_enabled{camera}` are
 0. If one is not, scale that pipeline back to zero. Start one camera and check it before the next.
@@ -382,7 +390,7 @@ over two cycles (two minutes each). A Ready pod does not prove a pass.
 `weather-preview` came back with the readers. Restore collectors and schedules to their recorded
 settings. Cleanup stays off until [step 7](#7-turn-cleanup-on-again).
 Re-enable automated sync through its owning Git configuration only when Weather's
-desired state matches the recovered system, both cleanup flags at `'false'` included. Verify the intended revision,
+desired state matches the recovered system, the patch that keeps cleanup off included. Verify the intended revision,
 Synced/Healthy, running bindings and public `/api/healthz`, not just green CI.
 
 **Rollback boundary:** before replacement writes, stop readers and restore the
@@ -394,10 +402,18 @@ deletion is a separate data-retention decision.
 
 **When the resume was interrupted,** by another fault or a change of operator, do not go on from
 memory. Read the live state first: the annotation of step 1, the sync mode, the replicas, each
-client's database host, and both cleanup flags in `main`, in the Deployments and in the metrics. A
-pipeline that runs with a flag on goes back to zero at once; note which deletions it made
-(`SELECT name,class,reason,bytes,decided_at,unlinked_at FROM weather.staging_deletion ORDER BY
-decided_at DESC LIMIT 50;`). Then continue at the first step whose check does not hold.
+client's database host, and both cleanup flags in `main`, in the Deployments and in the metrics. The
+incident task says for which camera step 7 was finished, and when each flag was turned on. A
+pipeline that runs with a flag on **without that record** goes back to zero at once. Then read all
+that it deleted since it started:
+
+```sql
+SELECT name,class,reason,bytes,decided_at,unlinked_at FROM weather.staging_deletion
+WHERE camera_id='<camera>' AND (decided_at >= '<start>' OR unlinked_at >= '<start>')
+ORDER BY decided_at;
+```
+
+Continue at the first step whose check does not hold.
 
 ### 7. Turn cleanup on again
 
@@ -421,12 +437,16 @@ task has the evidence.
      finalized_at,ends_at FROM weather.segment WHERE camera_id='<camera>' ORDER BY starts_at;
    ```
 
-   A directory with blocks is **not** settled when its row is missing, when `mezzanine_through` is
-   empty, or when the row is finalized but the film's three renditions did not pass item 2. Let
-   the pipeline finish such a segment, or copy the directory off the share and compare the
-   SHA-256 of every file. When in doubt, keep the original.
+   A directory with blocks is **not** settled when its row is missing, when its `<recipe>` is not
+   exactly the row's `mezzanine_recipe`, when `mezzanine_through` is empty, or when the row is
+   finalized but the film's three renditions did not pass item 2. The recipe matters: once a
+   segment is published, cleanup removes **all** its directories, also one of another recipe that
+   may hold newer frames. Let the pipeline finish a segment whose recipe matches. Copy every other
+   directory off the share and compare the SHA-256 of every file. When in doubt, keep the original.
 4. Every deletion that was pending at the restore point is known. This must return no row whose
-   file you still need; the next pass carries these out without asking again:
+   file you still need. The next pass carries out the ordinary ones (`p3`, `stale_tmp`,
+   `finalized`, `late_render`) without asking again whether the file may go; only a chunk's
+   content is compared first. The stale ones wait for their own flag and qualify anew:
 
    ```sql
    SELECT id,class,name,reason,bytes,decided_at FROM weather.staging_deletion
@@ -434,14 +454,36 @@ task has the evidence.
    ```
 
    Never clear a row or remove its file by hand. While one is in doubt, both flags stay off.
-5. `weather staging cleanup --camera <camera> --dry-run` in that camera's pipeline pod counts only
-   what items 3 and 4 explain: `eligible`, `render_eligible`, `render_abandoned`, `orphan`.
+5. There is a list of names, not only a count. `weather staging cleanup --camera <camera> --dry-run`
+   prints only totals and leaves pending deletions out, so equal numbers can hide other files. Save
+   in the incident task's private store:
+   - every file on the share, from that camera's pipeline pod:
+     `find /staging/sealed/<camera> /staging/tmp/<camera> /staging/render/<camera> -type f -printf '%p %s %T+\n'`;
+   - the chunks that no film needs any more, which is the most that the chunk rule can delete:
 
-Then, as two separate releases through Git: first `WEATHER_CLEANUP_ENABLED` to `'true'`, with
-`WEATHER_CLEANUP_STALE_ENABLED` still `'false'`. Watch the first passes: what they delete has to be
-what the dry run counted. Turn on `WEATHER_CLEANUP_STALE_ENABLED` only when the log lines
-`staging_abandoned_render` and `staging_orphan` of a whole day name nothing unexpected. The way
-back is the revert of that release; what a pass has deleted does not come back.
+     ```sql
+     SELECT c.name,c.bytes,c.manifest_sha256 FROM weather.staging_chunk c
+     WHERE c.camera_id='<camera>' AND c.state='present' AND NOT EXISTS (
+       SELECT 1 FROM weather.segment s WHERE s.current AND s.camera_id=c.camera_id
+         AND s.starts_at < c.window_end + interval '6 seconds' AND s.ends_at > c.window_start
+         AND s.finalized_at IS NULL AND s.mezzanine_durable_at IS NULL
+         AND coalesce(s.mezzanine_through < least(c.window_end,s.ends_at),true))
+     ORDER BY c.window_start;
+     ```
+
+   Each chunk of this list belongs to a film that passed item 2, or whose matching directory of
+   item 3 is there. Each file under `sealed/` and `tmp/` without a row in `staging_chunk` is known:
+   the stale sweep can remove it. Copy away what is not explained.
+
+Then turn it on in two releases, and write the time of each, per camera, in the incident task. In the
+patch of `deploy/recovery/kustomization.yaml`, take out `WEATHER_CLEANUP_ENABLED` first and leave
+`WEATHER_CLEANUP_STALE_ENABLED` at `'false'`. After the first pass, compare the names in
+`weather.staging_deletion` since that time with the lists: one that is not on them means that the
+release goes back at once. Take out `WEATHER_CLEANUP_STALE_ENABLED` only when a day of passes brought
+no surprise. What a pass has deleted does not come back with the revert.
+
+When nothing is held any more, remove `- ../recovery` from `deploy/k8s/kustomization.yaml` and put
+`deploy/recovery/kustomization.yaml` back as it was, for the next time.
 
 ### Manual-copy cleanup
 

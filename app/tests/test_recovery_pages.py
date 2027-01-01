@@ -134,6 +134,16 @@ def test_recovery_turns_off_every_cleanup_flag_before_a_pipeline_starts():
         assert f"{name}=false" in commands
     for workload in flags:
         assert f"deployment/{workload}" in commands
+    # The same stop, as Git holds it. During a recovery its entries go one by one.
+    root = yaml.safe_load((K8S / "kustomization.yaml").read_text())
+    if "../recovery" not in root["components"]:
+        component = yaml.safe_load((ROOT / "deploy/recovery/kustomization.yaml").read_text())
+        writers = database_clients("Deployment", "StatefulSet") - {"weather-preview"}
+        assert {r["name"] for r in component["replicas"] if r["count"] == 0} == writers
+        patch = yaml.safe_load(component["patches"][0]["patch"])
+        (container,) = patch["spec"]["template"]["spec"]["containers"]
+        assert {e["name"]: e["value"] for e in container["env"]} == dict.fromkeys(used, "false")
+    assert "- ../recovery" in stop
     resume = section("recovery.md", "### 6. Cut over")
     settled = section("recovery.md", "### 7. Turn cleanup on again")
     for name in used:

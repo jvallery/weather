@@ -145,7 +145,8 @@ KUBECTL = r"""#!/usr/bin/env bash
 set -euo pipefail
 namespace=$4; shift 4
 if [[ $1 == get ]]; then
-  [[ $* == *cnpg* ]] && echo pod/primary || echo pod/api
+  if [[ $* != *cnpg* ]]; then echo pod/api
+  elif [[ $* == *cnpg.io/cluster=weather-pg-new,* ]]; then echo pod/primary; fi
   exit
 fi
 while [[ $1 != -- ]]; do pod=$1; shift; [[ $pod != pod/* ]] || target=$pod; done
@@ -207,6 +208,8 @@ def source(tmp_path: Path):
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "PYTHON": sys.executable,
         "PYTHONPATH": str(ROOT / "app"),
+        # As after a recovery: the application uses a replacement of weather-pg.
+        "DATABASE_HOST": "weather-pg-new-rw",
         "PGHOST": str(url.query["host"]),
         "PGUSER": "postgres",
         "POSTGRES_USER": "postgres",
@@ -321,6 +324,13 @@ def test_a_retry_changes_nothing_and_an_unclear_rollback_is_refused(source) -> N
         assert "unclear" in result.stderr
         assert readings() == filled
     assert sql("SELECT DISTINCT state FROM weather.import_batch") == [("complete",)]
+    # Also when the batch that filled the row says that it started first.
+    sql(
+        "UPDATE weather.import_batch SET started_at=started_at - interval '1 day' "
+        f"WHERE id='{fill}'"
+    )
+    assert "unclear" in rollback(first).stderr
+    assert readings() == filled
     # An id that names no complete batch is refused as well.
     assert rollback("00000000-0000-0000-0000-000000000000").returncode != 0
 

@@ -330,6 +330,13 @@ def test_sql_catalog_keeps_a_dusk_spanning_chunk_until_both_segments_release_it(
             ((question, name),) = re.findall(
                 r"(WITH c AS \(SELECT camera_id,window_start.*?name='(<[^']+>)'.*?);", page, re.S
             )
+            # And the list that a recovery compares with leaves out no chunk the rule can delete.
+            recovery = Path(__file__).resolve().parents[2] / "docs/operations/recovery.md"
+            ((listing,),) = [
+                re.findall(r"(SELECT c\.name,c\.bytes.*?);", recovery.read_text(), re.S)
+            ]
+            listed = {r.name for r in await rows(worker, listing.replace("<camera>", CAMERA))}
+            assert {r.name for r in released} <= listed < {r.name for r in stored}
             for chunk in stored:
                 asked = await rows(worker, question.replace(name, chunk.name))
                 ends = [asked[0].starts_at, *(r.ends_at for r in asked)]

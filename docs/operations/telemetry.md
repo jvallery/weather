@@ -37,14 +37,14 @@ Station history before the live receiver (first report 2026-10-24 20:39Z) is imp
 - **Run or re-run.** `IMPORT_SOURCE_NAMESPACE=<history-source-namespace> IMPORT_SOURCE_POD=<history-source-pod> scripts/import_verdify_history.sh 2025-10 2026-10` handles one month per batch:
   1. A read-only `COPY` out of `<history-source-database>`, using the owner role in a read-only transaction. Run it with no new credentials or network policy.
   2. The transform in the weather app pod.
-  3. One transaction into weather-pg.
+  3. One transaction into the database that the app pod uses, `weather-pg` or its replacement after a recovery.
 
   It needs the app image with `weather.importer` (0016 or later). A rerun inserts nothing. On a conflict over (source, family, source_ts), a row only gains keys it lacks and no value is overwritten; the batch records the rest as duplicates. `outdoor_illuminance` (a second entity for the same Tempest illuminance) fills minutes `outdoor_lux` lacks: 1,423 rows plus 5 merged.
 - **Check.** `SELECT source_start, source_rows, inserted_rows, overlap_rows, duplicate_rows, state FROM weather.import_batch ORDER BY source_start`. Per day, `count(*)` in `weather.obs_import` equals the source's outdoor rows that carried a valid reading, less any overlap with live. `/api/v1/weather/aggregates` and the almanac return an `imported` range (the pages show the history without a label, at Jason's request, 2026-10-28).
 - **When an import breaks off.** Nothing of that month is imported, and the script ends with an error: the load needs the line with which the source confirms the end of its export. Run the month again. A batch recorded as `complete` by a script from before this check (2027-01-01) has no such proof: compare its day counts with the source as above before you rely on it.
 - **Roll back a batch.** This deletes imported readings, so it needs Jason's decision line first. Live `obs_st` is never touched.
   1. Check the copy first. The source may no longer have the month: it drops readings after 365 days. Export the batch (`COPY (SELECT * FROM weather.obs_import WHERE batch_id = '<id>') TO STDOUT WITH (FORMAT csv, HEADER true)`) to private storage and count its rows. Without that copy, stop.
-  2. Run this as the migrator. It refuses a rollback that is unclear: a later import that fills a missing value leaves the first batch's id on the row, so after a fill the rows of either batch hold values of both.
+  2. Run this as the migrator. It refuses a rollback that is unclear: a later import that fills a missing value leaves the first batch's id on the row, so after a fill the rows of either batch hold values of both. Which of two batches was first does not matter: `started_at` is no proof of the order in which they wrote.
 
      ```sql
      BEGIN;
@@ -62,10 +62,9 @@ Station history before the live receiver (first report 2026-10-24 20:39Z) is imp
        IF EXISTS (SELECT 1 FROM weather.import_batch o
                   WHERE o.source = b.source AND o.source_start < b.source_end
                     AND o.source_end > b.source_start
-                    AND (o.id = b.id OR o.started_at > b.started_at)
                     AND (o.source_rows - o.inserted_rows - o.overlap_rows - o.duplicate_rows)
                         IS DISTINCT FROM 0) THEN
-         RAISE EXCEPTION 'unclear: this batch filled rows of another one, or a later one filled its rows';
+         RAISE EXCEPTION 'unclear: a batch of the same months filled rows that another one inserted';
        END IF;
        DELETE FROM weather.obs_import WHERE batch_id = b.id;
        GET DIAGNOSTICS removed = ROW_COUNT;
