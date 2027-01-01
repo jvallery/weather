@@ -142,9 +142,9 @@ spec:
     - protocol: TCP
       port: 53
 ---
-# The media origin (#20) reads Garage S3 at https://s3.vallery.net, which resolves to the
-# traefik-apps Service (443) and its websecure target (8443). DNS comes from
-# weather-database-clients. No other HTTPS destination.
+# The media origin uses HTTPS to read objects. This rule allows TCP 443 and 8443
+# to the selected shared proxy pods. It cannot restrict the requested host name.
+# weather-database-clients allows DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

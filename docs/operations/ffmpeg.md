@@ -3,7 +3,7 @@
 This recipe pins FFmpeg **9.0.2** from <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz>.
 SHA-256: `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e`.
 The release archive was downloaded and hashed before this recipe was committed.
-`Dockerfile.app` verifies this hash before extraction. It never compiles on the Mac.
+`Dockerfile.app` verifies this hash before extraction. It never compiles on a workstation.
 
 Configure flags: `--prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --disable-debug --disable-doc --disable-ffplay`.
 No nonfree components are enabled. The compiler and x264 dependency closure comes from the fixed
@@ -27,4 +27,6 @@ already includes security updates; main alone can require an older exact-version
 
 ## Consumers
 
-The streaming renderer (`app/weather/pipeline/`, #15) is the only runtime consumer. It runs this FFmpeg for the intra-only mezzanine blocks, the native, web and mobile renditions, frame decoding for validation, and poster extraction. WebP posters come from Pillow, because this build has no WebP encoder. Record the FFmpeg version string with every render result (`RenderResult` and the sidecar `mezzanine_builds`).
+The streaming renderer (`app/weather/pipeline/`, #15) runs this FFmpeg for the intra-only mezzanine blocks, the native, web and mobile renditions, frame decoding for validation, and poster extraction. WebP posters come from Pillow, because this build has no WebP encoder. Record the FFmpeg version string with every render result (`RenderResult` and the sidecar `mezzanine_builds`).
+
+The AI worker (`app/weather/ai/media.py`) also runs FFmpeg to decode and scale selected video frames for analysis.

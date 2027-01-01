@@ -534,9 +534,9 @@
   {
     "ecosystem": "npm",
     "name": "@redocly/openapi-core",
-    "version": "1.34.22",
+    "version": "1.34.25",
     "license": "MIT",
-    "source": "https://registry.npmjs.org/%40redocly%2Fopenapi-core/1.34.22"
+    "source": "https://registry.npmjs.org/%40redocly%2Fopenapi-core/1.34.25"
   },
   {
     "ecosystem": "npm",
@@ -1853,13 +1853,6 @@
     "version": "4.0.0",
     "license": "MIT",
     "source": "https://registry.npmjs.org/js-tokens/4.0.0"
-  },
-  {
-    "ecosystem": "npm",
-    "name": "js-yaml",
-    "version": "4.3.2",
-    "license": "MIT",
-    "source": "https://registry.npmjs.org/js-yaml/4.3.2"
   },
   {
     "ecosystem": "npm",

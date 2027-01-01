@@ -1,6 +1,6 @@
 # Weather
 
-Source for **[weather.vallery.net](https://weather.vallery.net)**: a public, observational weather archive built from three fixed cameras and one Tempest weather station. It keeps every measurement the station sends, turns camera snapshots into daily timelapses and keograms, and publishes both on one site. MIT licensed.
+Source for **[weather.vallery.net](https://weather.vallery.net)**: a public, observational weather archive built from three fixed cameras and one Tempest weather station. It archives station packets the receiver admits to its spool, turns camera snapshots into daily timelapses and keograms, and publishes both on one site. MIT licensed.
 
 The service is live, runs on Kubernetes and is deployed from `main`. There are no versioned releases: what is pinned on `main` is what runs.
 

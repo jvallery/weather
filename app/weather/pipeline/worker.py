@@ -675,7 +675,7 @@ async def main_async(config: PipelineConfig, *, outputs_only: bool = False) -> N
         config = replace(config, recipe=recipe)
     engine = create_database_engine(command_timeout=DATABASE_ANSWER_SECONDS)
     store = ObjectStore.from_environment(MEDIA_BUCKET)
-    # The pipeline holds the only originals key (#38); no other identity can read the bucket.
+    # The pipeline and media-maintenance both use the originals store.
     originals = ObjectStore.from_environment(ORIGINALS_BUCKET)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

@@ -28,8 +28,8 @@ with `O_EXCL`. Each process has a fresh random incarnation. The final name is
 `sealed/<camera>/<UTC-hour>/<pod-uid>-<incarnation>-<seq>.tar`. Default chunk duration
 is 60 seconds, maximum 300; captured slots never cross a UTC hour. Neither two
 processes nor restarted processes share a target name. A collector unlinks only its
-own abandoned tmp file and never edits or deletes a sealed file. Hard-kill leftovers
-in tmp are cleaned up by #19.
+own abandoned tmp file and never edits or deletes a sealed file. The camera pipeline's cleanup pass
+removes stale tmp files left by hard kills.
 
 Nothing salvages a tmp file, so the file is fsynced only at seal: the final manifest
 and TAR termination are written, the file is fsynced and closed, then renamed
@@ -38,8 +38,8 @@ files. NFS errors before rename abandon the chunk, unlink its tmp file, record
 `persist_failed` loss accounting and back off storage writes 1/2/4/8/16/30 seconds.
 A directory-fsync error after a successful rename is **commit uncertainty**: the
 complete sealed file may exist. The collector leaves it untouched and emits
-`seal_uncertain`; the scheduler reconciles it instead of asserting either loss or
-success from the collector's return code.
+`seal_uncertain`. The camera pipeline checks sealed files during intake. The
+collector's return code alone cannot establish loss or success.
 
 ## JSONL records and time
 
@@ -70,8 +70,8 @@ late.
 
 `slot_at_utc` is the canonical grid point
 `round((wall_ns - phase) / period) * period + phase`, so every writer emits the same
-key for the same slot. The key decides the chunk's UTC hour and window and is the
-scheduler's `capture_slot.slot_ts`. Each observation re-anchors the monotonic
+key for the same slot. The key selects the chunk's UTC hour and window. Pipeline
+intake uses it to group attempts for each camera. Each observation re-anchors the monotonic
 deadline to the grid, which also restores the phase after a wall-clock step. A
 re-anchor that would repeat or skip a key (a step of half a period or more) opens a
 new clock epoch, so keys within one epoch are consecutive grid points. Polls are limited to the commissioned cadence: at most one
@@ -96,7 +96,7 @@ certainty or staleness. A finite bound alone does not qualify public eligibility
 request-time embargo and independent clock-health checks remain mandatory.
 
 Slot IDs combine a fresh clock epoch and increasing sequence; a backward clock step
-or process restart cannot reuse one. The scheduler deduplicates measured capture
+or process restart cannot reuse one. Each camera pipeline deduplicates measured capture
 slots using camera plus the grid `slot_at_utc` and selects at most one accepted
 attempt, retaining distinct attempt IDs and clock uncertainty. Timestamp coincidence
 is not a reason for the collector to erase evidence.
@@ -107,11 +107,11 @@ A hard kill can lose an in-memory attempt ledger before the final manifest exist
 On startup a collector may inventory **names only** in its camera's tmp directory;
 it never opens, modifies or removes another incarnation's file. A foreign writer
 may still seal successfully. Filename windows therefore produce
-`unsealed_uncertain` candidates, never `persist_failed` assertions. The scheduler
-must reconcile candidates against sealed chunk identities and actual accepted slots
-before assigning coverage loss. Repeated candidate IDs are idempotent observations.
-At most 128 windows are retained in memory; any overflow count explicitly requires
-further scheduler inventory. A filename never proves a successful capture.
+`unsealed_uncertain` candidates, never `persist_failed` assertions. The collector
+records up to 128 candidate windows and counts any overflow. This inventory
+helps diagnose a restart. The pipeline measures gaps from grid slots with no
+accepted frame after sealed-chunk intake. A filename alone proves neither a
+successful capture nor a missing frame.
 
 Normal in-process EIO/ESTALE/ETIMEDOUT/ENOSPC has separate tests from hard-kill
 uncertainty. Recovery never silently repairs or publishes an uncertain tmp tail.

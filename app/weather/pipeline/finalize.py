@@ -472,7 +472,7 @@ def prepare(
     if state != "unavailable" and rendered == 0:
         state, reason = "unavailable", "no_exposure"
     uppers = [int(meta["max_upper"]) for meta in metas if meta["max_upper"] is not None]
-    pnb = max(job.ends_at, *(utc(Fraction(u, 1_000_000)) for u in uppers)) + EMBARGO
+    pnb = max([job.ends_at, *(utc(Fraction(u, 1_000_000)) for u in uppers)]) + EMBARGO
     inputs = sorted({tuple(item) for meta in metas for item in meta["inputs"]})
     # Mezzanine build provenance, merged over contiguous blocks from the same build.
     builds: list[dict[str, Any]] = []

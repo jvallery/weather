@@ -657,7 +657,8 @@ def test_quarantine_retries_delete_and_preserves_existing_files(
         assert bad.raw in copies.values()
         if existing is not None:
             assert path.read_bytes() == existing
-        assert len(copies) == (2 if existing not in (None, bad.raw) else 1)
+        assert copies[path.with_suffix(".receipt-id").name] == str(bad.id).encode()
+        assert len(copies) == (3 if existing not in (None, bad.raw) else 2)
 
         batch = spool.batch()
         assert [item.receipt for item in batch] == [good]
@@ -724,7 +725,9 @@ def test_quarantine_failure_keeps_accounting_and_retries(
         assert spool.batch() == []
         assert spool.stats()["depth"] == spool.stats()["pending_bytes"] == 0
         assert spool.stats()["quarantined_rows"] == 1
-        assert [p.read_bytes() for p in (spool.root / "quarantine").iterdir()] == [bad.raw]
+        assert {p.suffix: p.read_bytes() for p in (spool.root / "quarantine").iterdir()} == {
+            ".bin": bad.raw, ".receipt-id": str(bad.id).encode(),
+        }
     finally:
         spool.close()
 

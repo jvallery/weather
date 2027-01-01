@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Staging watermarks: 70 % alert, 85 % urgent, 90 % stop, resume below 75 %.
 
-Occupancy is `statvfs` on the staging mount, which reports the share's hard quota
-(storage-infra#1106), exactly as the collectors compute it. The levels only change what runs
+Occupancy is `statvfs` on the staging mount, which reports the share's hard quota,
+exactly as the collectors compute it. The levels only change what runs
 first; they never relax a deletion condition, so pressure can never delete pinned input.
 
 Shedding order, cheapest loss first:

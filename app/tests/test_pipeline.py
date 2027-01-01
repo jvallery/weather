@@ -1057,7 +1057,7 @@ def test_pipeline_deployments_run_with_only_their_inputs() -> None:
             for volume in spec["volumes"]
             for source in volume.get("projected", {}).get("sources", [])
         }
-        # The pipelines hold the only originals key (#38).
+        # Both the pipelines and media-maintenance use the originals store.
         assert secrets == {
             "weather-pg-worker",
             "weather-pg-ca",

@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -15,6 +16,22 @@ from pathlib import Path
 from typing import Any
 
 from .parse import MAX_DATAGRAM_BYTES
+
+# Never add untrusted SQLite values. Mirror Receipt.charge for datagrams,
+# retaining the original integer reservation for a type-damaged payload.
+_CHARGE = (
+    "CASE WHEN typeof(raw)!='blob' AND typeof(charge)='integer' "
+    f"AND charge BETWEEN 1 AND {MAX_DATAGRAM_BYTES + 256} THEN charge "
+    "ELSE coalesce(length(CAST(raw AS BLOB)),0)+256 END"
+)
+
+
+def _decode_text(data: bytes) -> str | bytes:
+    # Return malformed TEXT to the same row-level checks as unexpected BLOBs.
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        return data
 
 
 class SpoolError(RuntimeError):
@@ -178,8 +195,9 @@ class Spool:
                     quarantine_reason TEXT,sha256 TEXT NOT NULL,raw BLOB NOT NULL,
                     charge INTEGER NOT NULL CHECK(charge>0))
             """)
+            db.text_factory = _decode_text
             self._depth, self._pending_bytes = db.execute(
-                "SELECT count(*),coalesce(sum(charge),0) FROM receipt"
+                f"SELECT count(*),coalesce(sum({_CHARGE}),0) FROM receipt"
             ).fetchone()
         except (sqlite3.DatabaseError, OSError) as exc:
             if self._conn is not None:
@@ -205,7 +223,7 @@ class Spool:
         self._fsync_dir(self.root)
         self.unreadable_generations += 1
 
-    def _quarantine_row(self, sequence: int, raw: Any, raw_type: str) -> None:
+    def _quarantine_row(self, sequence: int, raw: Any, raw_type: str, rid: str | bytes) -> None:
         # TEXT arrives as a BLOB cast so invalid UTF-8 and embedded NUL survive.
         # Numeric encodings round-trip without decimal floating-point rounding.
         if raw_type == "blob":
@@ -225,6 +243,24 @@ class Spool:
             suffix = "sqlite-value.json"
         destination = self.root / "quarantine"
         destination.mkdir(mode=0o700, exist_ok=True)
+        if raw_type == "blob":
+            identity = rid.encode() if isinstance(rid, str) else rid
+            self._save_copy(destination, sequence, "receipt-id", identity)
+        self._save_copy(destination, sequence, suffix, content)
+        self._fsync_dir(destination)
+        self._fsync_dir(self.root)
+        with self._transaction():
+            charge = (
+                self._conn_required()
+                .execute(f"DELETE FROM receipt WHERE sequence=? RETURNING {_CHARGE}", (sequence,))
+                .fetchone()
+            )
+        if charge:
+            self._depth -= 1
+            self._pending_bytes -= charge[0]
+            self.quarantined_rows += 1
+
+    def _save_copy(self, destination: Path, sequence: int, suffix: str, content: bytes) -> None:
         path = destination / f"row-{self.incarnation}-{sequence}.{suffix}"
         attempt = 0
         while True:
@@ -245,18 +281,6 @@ class Spool:
                 stream.flush()
                 os.fsync(stream.fileno())
             break
-        self._fsync_dir(destination)
-        self._fsync_dir(self.root)
-        with self._transaction():
-            charge = (
-                self._conn_required()
-                .execute("DELETE FROM receipt WHERE sequence=? RETURNING charge", (sequence,))
-                .fetchone()
-            )
-        if charge:
-            self._depth -= 1
-            self._pending_bytes -= charge[0]
-            self.quarantined_rows += 1
 
     @staticmethod
     def _fsync_dir(path: Path) -> None:
@@ -340,29 +364,43 @@ class Spool:
                 .execute(
                     "SELECT sequence,receipt_id,incarnation,received_ns,quarantine_reason,"
                     "sha256,CASE WHEN typeof(raw)='text' THEN CAST(raw AS BLOB) ELSE raw END,"
-                    "charge,typeof(raw) FROM receipt ORDER BY sequence LIMIT ?",
+                    f"charge,typeof(raw),{_CHARGE} FROM receipt ORDER BY sequence LIMIT ?",
                     (max_rows,),
                 )
                 .fetchall()
             )
             result: list[PendingReceipt] = []
             charged = 0
-            for seq, rid, incarnation, received, reason, sha, raw, charge, raw_type in rows:
+            for seq, rid, incarnation, received, reason, sha, raw, stored, raw_type, charge in rows:
                 if result and charged + charge > max_bytes:
                     break
                 try:
                     if raw_type != "blob" or hashlib.sha256(raw).hexdigest() != sha:
                         raise ValueError("Stored checksum differs")
                     if (
-                        not isinstance(incarnation, str)
+                        not isinstance(rid, str)
+                        or not isinstance(incarnation, str)
+                        or "\0" in incarnation
                         or type(received) is not int
-                        or not (reason is None or isinstance(reason, str))
+                        or not (reason is None or isinstance(reason, str) and "\0" not in reason)
                     ):
                         raise TypeError("Stored metadata differs")
                     value = Receipt(uuid.UUID(rid), incarnation, received, raw, sha, reason)
                 except ValueError, TypeError, AttributeError:
-                    self._quarantine_row(seq, raw, raw_type)
+                    self._quarantine_row(seq, raw, raw_type, rid)
                     continue
+                if rid != str(value.id) or type(stored) is not int or stored != charge:
+                    # Restore canonical spelling before handing off to the drain. Keep
+                    # the same UUID and the exact acknowledgement predicate on replay.
+                    with self._transaction():
+                        updated = self._conn_required().execute(
+                            "UPDATE receipt SET receipt_id=?,charge=? "
+                            "WHERE sequence=? AND receipt_id=? AND sha256=?",
+                            (str(value.id), charge, seq, rid, sha),
+                        )
+                        if updated.rowcount != 1:
+                            raise SpoolError("Receipt changed during metadata repair")
+                    logging.getLogger(__name__).warning("spool_metadata_repaired")
                 result.append(PendingReceipt(seq, value))
                 charged += charge
             return result
@@ -377,7 +415,7 @@ class Spool:
                         self._conn_required()
                         .execute(
                             "DELETE FROM receipt WHERE sequence=? AND receipt_id=? AND sha256=? "
-                            "RETURNING charge",
+                            f"RETURNING {_CHARGE}",
                             (row.sequence, str(row.receipt.id), row.receipt.sha256),
                         )
                         .fetchone()
@@ -385,13 +423,20 @@ class Spool:
                     if stored:
                         removed += 1
                         charged += stored[0]
+                    elif self._conn_required().execute(
+                        "SELECT 1 FROM receipt WHERE sequence=?", (row.sequence,)
+                    ).fetchone():
+                        # Already gone is an idempotent retry; still present is no progress.
+                        raise SpoolError("Receipt changed before acknowledgement")
             self._depth -= removed
             self._pending_bytes -= charged
             self._checkpoint()
 
     def oldest_received_ns(self) -> int | None:
         with self._mutex:
-            value = self._conn_required().execute("SELECT min(received_ns) FROM receipt").fetchone()
+            value = self._conn_required().execute(
+                "SELECT min(received_ns) FROM receipt WHERE typeof(received_ns)='integer'"
+            ).fetchone()
             return value[0] if value else None
 
     def stats(self) -> dict[str, Any]:

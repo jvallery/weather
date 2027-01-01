@@ -39,11 +39,15 @@ metadata:
 spec:
   limits:
   - type: Container
+    # Match the scheduler's 100m CPU share for containers that omit a request,
+    # so the quota reserves capacity for them even during a render.
     defaultRequest:
       cpu: 100m
       memory: 128Mi
     # Memory only (weather#434). A `default` or a `max` for CPU here would become the CPU limit of
     # every container that sets none, the pipelines included.
+    # Match the scheduler's 512Mi ceiling to bound small helpers' share of the
+    # memory quota. Larger workloads such as pipelines set their own limits.
     default:
       memory: 512Mi
     max:

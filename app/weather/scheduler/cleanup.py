@@ -341,12 +341,10 @@ def chunk_identity(staging: Path, name: str, camera: str) -> ChunkRow:
     if not isinstance(settings, dict):
         raise ValueError("Invalid chunk settings")
     geometry = settings.get("geometry")
-    values = (settings.get("cadence_ms"), settings.get("phase_ms"), *(geometry or (None, None)))
-    if (
-        not isinstance(geometry, list)
-        or len(values) != 4
-        or any(type(v) is not int for v in values)
-    ):
+    if not isinstance(geometry, list) or len(geometry) != 2:
+        raise ValueError("Invalid chunk settings")
+    values = (settings.get("cadence_ms"), settings.get("phase_ms"), *geometry)
+    if any(type(v) is not int for v in values):
         raise ValueError("Invalid chunk settings")
     start = _instant(header.get("slot_window_start_utc"))
     end = _instant(header.get("slot_window_end_utc"))

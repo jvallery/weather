@@ -171,6 +171,19 @@ or delete leaves the row pending and increments the existing drain-error counter
 the next batch retries without requiring a restart. Preserve all quarantine
 files for recovery, including partial copies.
 
+For a BLOB datagram, the receiver counts the payload length plus 256 bytes
+even if the stored count is damaged. Before draining a valid receipt it repairs
+the count and normalizes any parseable UUID to its canonical spelling. Each
+repaired row logs `spool_metadata_repaired`. The UUID and payload stay the same
+on replay. Check that committed receipts advance and pending bytes return to
+zero once the backlog drains.
+
+Undecodable metadata sends only the affected row to quarantine. For a BLOB,
+keep the original receipt ID bytes in `row-*.receipt-id` alongside the raw
+`row-*.bin`. Group copies by receiver incarnation and sequence. The two files
+can have different retry suffixes after a partial write. Inspect all copies
+before recovery, since the ID itself may be damaged.
+
 ### Recovering a type-corrupted spool payload
 
 BLOB payloads still use `row-*.bin`, byte for byte, with no header. Other SQLite

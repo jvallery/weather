@@ -12,6 +12,8 @@
   "includePaths": [
     "pyproject.toml",
     "web/package.json",
+    "web/contract-tools/package.json",
+    "web/contract-tools/pnpm-lock.yaml",
     "web/pnpm-lock.yaml"
   ],
   "postUpgradeTasks": {

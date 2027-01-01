@@ -1,6 +1,6 @@
-# cortex.vallery.net resolves to the ingress load balancer. kube-proxy translates that address
-# to a traefik pod before the policy is evaluated, so the pod is the only peer to admit.
-# Nothing else leaves the namespace from the api.
+# Search calls the embedding service over HTTPS. This rule allows DNS and TCP 8443
+# to shared proxy pods after address translation. It cannot restrict the requested
+# host name. Other API egress policies also apply.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
