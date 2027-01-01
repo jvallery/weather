@@ -3,7 +3,7 @@
 `weather-pg` is live in `weather` (commissioned 2026-10-24, #6). Argo
 Application `weather` renders `deploy/k8s/database/`. The Cluster and
 ObjectStore carry `Prune=false,Delete=false`. **Never delete the Cluster, its
-PVCs or the namespace to redeploy.**
+persistent volume claims (PVCs) or the namespace to redeploy.**
 
 Names in angle brackets stand for values kept outside this repository; see [private names](../runbooks/README.md#private-names).
 
@@ -189,17 +189,29 @@ Read archiving state with
 
 ## Switchover
 
-Do not expect the `kubectl cnpg` plugin on the operator's workstation. Pick a healthy streaming
-standby, then:
+A planned switchover makes a standby the primary. Writes stop for some seconds: 14.7 s in the
+measurement of 2026-10-24, with no acknowledged row lost. The `kubectl cnpg` plugin may not be
+installed, so this uses the cluster's status.
+
+**Before.** Stop here if one of these does not hold:
+
+1. The cluster is healthy with three ready instances, and no base backup or restore drill runs:
+   `kubectl --context <context> -n weather get clusters.postgresql.cnpg.io,backups.postgresql.cnpg.io,jobs`.
+2. On the primary, `SELECT application_name,state,sync_state,replay_lag FROM pg_stat_replication;`
+   shows both standbys `streaming` with little lag. Pick one of them.
+3. `ContinuousArchiving` is true ([WAL archive freshness](#wal-archive-freshness)).
+
+**Switch:**
 
 ```sh
-kubectl --context vallery -n weather patch clusters.postgresql.cnpg.io weather-pg \
+kubectl --context <context> -n weather patch clusters.postgresql.cnpg.io weather-pg \
   --type merge --subresource status -p '{"status":{"targetPrimary":"<standby>"}}'
 ```
 
-Measured on 2026-10-24 (`weather-pg-1` → `weather-pg-2`, writer inserting every
-0.5 s): **14.7 s** without a successful write. Every prior row was present on
-the new primary, and quorum sync re-formed with the old primary as a replica.
+**After.** The cluster is healthy and names the new primary, the query of step 2 on it shows the old
+primary as a streaming standby, a new WAL segment is archived, `/api/healthz` answers, and new
+telemetry rows arrive. If the old primary does not come back as a standby, do not switch again:
+with one standby left, the next loss stops all writes.
 
 ## Data checksums
 
@@ -211,49 +223,34 @@ nothing on a running cluster. Check with `show data_checksums` (`on`) on each
 instance; a mismatch shows as `checksum_failures` in `pg_stat_database` and as
 `invalid page` errors in the log.
 
-Checksums can only be turned on offline, and on every member of a replication
-set together (a later `pg_rewind` between a member with and one without
-checksums corrupts pages). The procedure that turned them on, for a re-run or a
-copy of this database without them:
+**Production is converted (weather#354), and a restore keeps the setting. There is nothing to run
+on `weather-pg`.** The rest of this section is for a copy of this database that was made without
+checksums. They can only be turned on offline, and on every member of a replication set together:
+a later `pg_rewind` between a member with and one without them corrupts pages.
 
-1. Check that no base backup and no restore drill is running. Check the cluster is healthy with three ready
-   instances and archiving, and take an on-demand `Backup` (`method: plugin`,
-   plugin `barman-cloud.cloudnative-pg.io`); wait for `completed`. Prove it
-   restorable with `scripts/restore-drill.sh run <id>` once the off-site copy
-   holds it (see "Restore drill"; the read keys stay in namespace `weather`).
-2. Hibernate: `kubectl -n weather annotate clusters.postgresql.cnpg.io weather-pg --overwrite cnpg.io/hibernation=on`.
-   The operator deletes the primary pod, then the replicas, keeping every PVC;
-   each instance shuts down cleanly. Wait for the `cnpg.io/hibernation`
-   condition with reason `Hibernated` and no `cnpg.io/cluster=weather-pg` pods.
-   Then take a Longhorn snapshot of each data volume and keep it for 7 days.
-3. For each data PVC (`kubectl -n weather get pvc -l cnpg.io/cluster=weather-pg,cnpg.io/pvcRole=PG_DATA`),
-   delete any earlier Job of the same name (the name is fixed per PVC, so an old
-   one blocks a re-run), then render and apply the Job in
-   `deploy/maintenance/pg-checksums-job.yaml`:
+1. Check that no base backup and no restore drill is running and that all instances are ready and
+   archiving. Take an on-demand `Backup` and wait for `completed`. Prove it restorable
+   ([restore drill](#restore-drill)): this is the recovery copy of last resort.
+2. Hibernate the cluster with the annotation `cnpg.io/hibernation=on`. Each instance shuts down
+   cleanly and keeps its PVC. Wait for the condition `Hibernated` and
+   until no pod of the cluster is left. Then take one storage snapshot of **every** data volume,
+   and check that all are ready. Together they are the consistent state to go back to.
+3. Render `deploy/maintenance/pg-checksums-job.yaml` for each data PVC and apply it. Before you
+   replace a Job of the same name, it must be finished (`Complete` or `Failed`): deleting one that
+   runs cuts `pg_checksums` off in the middle of a volume. Convert one volume first and read its
+   log (`after: ... checksum_version=[1]`), then the others.
+4. **Wake only a set that is all alike.** Wait until every Job is finished, and read the last
+   `checksum_version` of every volume:
 
-   ```sh
-   img=$(kubectl -n weather get clusters.postgresql.cnpg.io weather-pg -o jsonpath='{.spec.imageName}')
-   kubectl -n weather delete job pg-checksums-<pvc> --ignore-not-found --wait
-   sed -e "s|__INSTANCE__|<pvc>|g" -e "s|__IMAGE__|$img|g" deploy/maintenance/pg-checksums-job.yaml | kubectl apply -f -
-   ```
+   | State | What to do |
+   |---|---|
+   | All `1` | Delete the Jobs, so that no pod holds a volume, and wake the cluster (remove the annotation). |
+   | All `0` (the first Job refused, for an unclean shutdown) | Wake the cluster so that it recovers, then begin again at step 1. |
+   | Mixed, or one is unknown | **Do not wake it.** An interrupted Job can run again. If a volume refuses, put **all** volumes back to the snapshots of step 2, check that all say `0`, and only then wake the cluster. |
 
-   Convert one volume first and read its log (`after: ... checksum_version=[1]`),
-   then run the other two side by side. Each Job refuses unless
-   `pg_controldata` shows a clean shutdown and skips a volume that already has
-   checksums. When all have completed, delete the Jobs so that no pod holds a
-   volume.
-4. Wake: `kubectl -n weather annotate clusters.postgresql.cnpg.io weather-pg cnpg.io/hibernation-`.
-   Wait for `Cluster in healthy state` with three ready instances, then check
-   `show data_checksums` on each instance, streaming synchronous replication,
-   archiving and `https://weather.vallery.net/api/healthz`, and take an
-   on-demand `Backup`.
-
-If a Job refuses (an unclean shutdown), wake the cluster so that it recovers,
-then hibernate again. `pg_checksums` writes the control file last, so an
-interrupted run leaves the instance without checksums but intact; run its Job
-again before waking. The outage is the whole hibernation: about ten minutes at
-3 GiB per instance, most of it the primary's smart shutdown (up to 180 s) and
-volume attach and detach.
+5. After the wake, `show data_checksums` is `on` on each instance, all are ready with synchronous
+   replication and archiving, and a new on-demand `Backup` completes. Keep the snapshots for seven
+   days.
 
 ## Restore drill
 
@@ -337,24 +334,17 @@ inspect its state before retrying. For a different operator-side budget, set
 `RESTORE_DRILL_REQUEST_TIMEOUT_SECONDS` to positive integer seconds; these do
 not change the Job's own deadline.
 
-These are historical measurements, not the latest drill status. Read the CronJob's
-`lastSuccessfulTime` and the receipt for the run being evaluated:
+For the latest result, read the CronJob's `lastSuccessfulTime` and the receipt of that run:
 
 ```sh
-kubectl -n weather get cronjob weather-pg-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
+kubectl --context <context> -n weather get cronjob weather-pg-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
 ```
 
-| Run | Source tier | RTO | RPO | Rows |
-|---|---|---|---|---|
-| 2026-11-20, storage owner's custody drill 2 (manual) | B2 | 1135 s to healthy, 548 WAL segments replayed | last restored transaction 5 min 46 s before healthy | equal to the standby |
-| 2026-11-28, `weather-pg-restore-drill-proof-1` (first scheduled-template run, a Job from the CronJob) | B2 | 122 s to healthy | 8965 s (last restored transaction 07:36:41 UTC, the end of the base backup copied to B2; the custody copy's WAL then ran daily) | equal: station 1, `obs_st` 1439, `rapid_wind` 28754 in the day before the restored point |
-
-Before weather#33 the drill was a sentinel PITR drill run from a workstation. Measured
-on 2026-10-24 (`pitr20261024a`, the then-current B2 store): **RTO 74 s** (restore start to
-verified readback), **RPO 1 s** against the target (60 s sentinel resolution); a NAS-archive
-run of it proved `weather-pg-archive` under weather#334. Production RPO for an unplanned loss
-is bounded by `archive_timeout` (300 s) plus the archive lag; from the off-site copy alone,
-by the custody copy's lag as well.
+The first runs, for scale: a copy was healthy after 122 s from a fresh base backup
+(2026-11-28), and after 1,135 s when 548 WAL segments had to be replayed (2026-11-20). So most of
+the time goes into WAL, and it grows with the age of the base. After an unplanned loss in
+production, the last 300 s (`archive_timeout`) and the archive's lag can be missing; from the
+off-site copy alone, the lag of that copy as well.
 
 After a real production recovery, give the recovered cluster a new Barman
 `serverName`. Never point a recovered writer at the source archive prefix.
@@ -578,8 +568,9 @@ For each schema change:
 5. Remove obsolete columns/views only in a later compatible revision, after
    every running image has stopped depending on them.
 
-Production downgrade is explicitly disabled. Restore a compatible image with
-an expanded schema, or use #6's PITR procedure when a data recovery is required.
+Production downgrade is explicitly disabled. An older image alone fails at the migration hook:
+[roll back across a migration](deploy.md#roll-back-across-a-migration) keeps the expanded schema.
+Or use #6's PITR procedure when a data recovery is required.
 Never drop the namespace, database, Cluster, PVCs, buckets or retained tables
 to redeploy. Keep source revisions, image digests and recovery coordinates.
 

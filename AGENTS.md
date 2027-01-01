@@ -30,7 +30,7 @@ This repository is public. Everything in it, and in its issues and pull requests
 2. A code change needs a new image. After the merge, `.github/workflows/build.yml` rebuilds the images in `ci/images.tsv` whose paths changed, pushes them by digest, and opens a pull request as `vallery-pin-bot` that sets the `images:` digests in `deploy/k8s/kustomization.yaml`. Merging that pull request is the release. Never edit those two digests by hand. Image bases are digest-preserving mirrors listed in `mirrors.txt`.
 3. Database migrations run as the Job `weather-migrate`, an Argo CD sync hook at wave 1, before the workloads that use the database (wave 2 and later).
 
-**Checking a release.** `curl -fsS https://weather.vallery.net/api/healthz` must answer, and the behaviour you changed must show on the public site. The full probe list, the rollout checks and the capacity envelope are in [docs/operations/deploy.md](docs/operations/deploy.md). To roll back an image, revert the pin commit; Argo CD applies the revert.
+**Checking a release.** `curl -fsS https://weather.vallery.net/api/healthz` must answer, and the behaviour you changed must show on the public site. The full probe list, the rollout checks and the capacity envelope are in [docs/operations/deploy.md](docs/operations/deploy.md). To roll back an image, revert the pin commit; Argo CD applies the revert. When a migration lies between the two versions, the revert alone stops at the migration hook: follow [Roll back across a migration](docs/operations/deploy.md#roll-back-across-a-migration).
 
 **Finishing a change.** Anything that can be operated gets a section in its runbook under `docs/operations/`. A new failure mode gets a metric here, so that an alert can be written against it.
 

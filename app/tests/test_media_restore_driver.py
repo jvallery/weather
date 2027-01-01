@@ -94,8 +94,32 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(receipt["rpo_ok"])
         self.assertIsNone(receipt["rpo_within_target"])
 
-    async def run_drill(self, *, failure=None, ages=None, rto=60, unreadable=None, passes=None):
-        """One run of main(). ages: seconds since custody lacks an object of that bucket."""
+    async def test_the_receipt_calls_the_rpo_a_sample_read_after_the_start(self):
+        # Custody lacks an object of 26 hours ago in the middle of an hour: no candidate, not seen.
+        # And it gets one of 25 hours ago after the drill started, before it is asked for it.
+        for arrives, passes in ((False, False), (True, True)):
+            with self.subTest(arrives=arrives):
+                receipt = await self.run_drill(
+                    ages={"weather-media": DAY + 3600}, arrives=arrives, passes=passes
+                )
+                self.assertIs(receipt["rpo_within_target"], passes)
+                self.assertEqual(
+                    receipt["rpo"]["measured"],
+                    {
+                        "scope": "sample",
+                        "candidates_checked": 3,
+                        "custody_read_start_epoch": NOW + 600,
+                        "custody_read_end_epoch": NOW + 660,
+                    },
+                )
+                self.assertEqual(receipt["start_epoch"], NOW)
+                self.assertNotIn("between-candidates", self.asked)
+
+    async def run_drill(
+        self, *, failure=None, ages=None, rto=60, unreadable=None, arrives=False, passes=None
+    ):
+        """One run of main(). ages: seconds since custody lacks an object of that bucket.
+        arrives: custody gets that object between the drill's start and the read."""
         ages = ages or {}
         passes = failure is None if passes is None else passes
         digest = hashlib.sha256(b"ok").hexdigest()
@@ -138,9 +162,15 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
                 )
             (root / "rpo-candidates.json").write_text(json.dumps(candidates))
 
+            clock = MagicMock(return_value=NOW)
+            self.asked = []
+
             async def head(key):
                 name = key.rsplit("/", 1)[1]
-                if name in ("not-copied", unreadable):
+                self.asked.append(name)
+                # The first HEAD is the positive control, the last thing before the read.
+                clock.return_value = NOW + (600 if len(self.asked) == 1 else 660)
+                if name == unreadable or (name == "not-copied" and not arrives):
                     raise FakeStoreError(403)
                 return True
 
@@ -213,7 +243,7 @@ class MediaRestoreDriverTests(unittest.IsolatedAsyncioTestCase):
                     return_value=SimpleNamespace(stdout="{}", returncode=0),
                 ),
                 patch.object(driver, "probe", return_value=(GOOD_PROBES, NOW + rto)),
-                patch.object(driver.time, "time", return_value=NOW),
+                patch.object(driver.time, "time", clock),
                 patch.object(driver, "log", log),
             ):
                 code = await driver.main()

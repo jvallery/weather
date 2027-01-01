@@ -134,13 +134,68 @@ Run one restore drill at a time and keep production and shared volumes throughou
 For a manifest-only release, revert its change commit and repeat the rollout checks after
 Argo CD applies it. A rollback of receiver probe settings also restarts that receiver.
 
-Note the previous pin commit and both digests before a release. To roll back, revert only the pin
-commit, let Argo CD apply it, then repeat the revision, image-ID and public probes. Do not delete the
+Note the previous pin commit and both digests before a release. Then look whether a migration lies
+between the two versions: compare `app/migrations/versions/` at the two source commits that the
+pin commits name.
+
+- **The same newest revision in both:** revert only the pin commit, let Argo CD apply it, then
+  repeat the revision, image-ID and public probes.
+- **The newer version has a revision that the older one lacks:** a revert of the pin alone stops
+  halfway. Follow [Roll back across a migration](#roll-back-across-a-migration).
+
+Do not delete the
 namespace, database, PVCs, PVs or buckets to redeploy. Then check the three collectors: a
 StatefulSet does not always replace a pod that never became ready, also after its template is
 reverted, and pictures that were not taken cannot be taken later. Follow
 [collectors after a reverted release](capture.md#collectors-after-a-reverted-release). Database changes use expand and contract
 migrations; restoring data is in [database.md](database.md) and [recovery.md](recovery.md).
+
+### Roll back across a migration
+
+**Why the revert alone fails.** The hook `weather-migrate` runs at wave 1 with the same image as the
+application. An older image does not know the newer revision, so its hook ends with
+`Can't locate revision identified by '<revision>'`, and Argo CD never reaches the workloads at wave
+2. Nothing is damaged: the database keeps its revision, and the newer version keeps running.
+
+**The way back:** the application goes to the older image and the hook stays on the newer one. That
+hook finds the database at its own head and has nothing to do. `test_rollback_integration.py` runs
+both cases, the refusal and this way back, with the older application reading and writing beside a
+newer schema.
+
+1. Check that the older application can live with the newer schema and data. Read every migration
+   between the two versions. If one removes, renames or narrows something that the older version
+   uses, or rewrites stored data, do **not** go back: repair forward with a new release. Read the
+   component's own rollback limits as well: [keograms](pipeline.md#retained-keogram-recovery),
+   [stale cleanup](media.md#staging-cleanup-and-pressure), [object deletion](media.md#unresolved-object-deletion).
+2. Did the migration itself fail? Then the database is still at the older revision, because all
+   revisions run in one transaction. Revert the pin alone. To tell, read
+   `SELECT version_num FROM public.alembic_version;`.
+3. In **one** pull request:
+   - in `deploy/k8s/kustomization.yaml`, revert the pin commit, so that `weather-app` has the older
+     digest again (here the revert changes the digests; nobody types them);
+   - in `deploy/k8s/migrate/migrate.yaml`, give the hook the newer digest in full and name the older
+     one beside it:
+
+     ```yaml
+     metadata:
+       annotations:
+         weather.vallery.net/rolled-back-to: sha256:<older digest>
+     # and in the container:
+         image: registry.vallery.net/jvallery/weather-app@sha256:<newer digest>
+     ```
+
+   The newer image has to be one that can still be pulled. If it is the one that cannot, any later
+   image that knows the revision will do; without one, repair forward.
+4. Merge. A plain revert that is already merged and stuck does no harm: add the change of
+   `migrate.yaml` in a second pull request. If the sync of the broken release still waits for a
+   workload, see [placement](pipeline.md#placement) for what holds it.
+5. Check that the Job `weather-migrate` completed with the newer digest, that every other container
+   has the older one, and then everything under [After a rollout](#after-a-rollout).
+
+**End it with the next release.** While the annotation is there, the required checks refuse a pin to
+any other digest, because that release would run without its own migration. In the pin pull request
+of the repaired version, set the hook's image back to `weather-app` and remove the annotation. Never
+downgrade the database, skip the hook or edit `alembic_version`.
 
 If the Application is Degraded on a missing prerequisite, leave the new workload disabled and say
 which prerequisite is missing in its task or pull request. Investigate crash loops with sanitized logs;

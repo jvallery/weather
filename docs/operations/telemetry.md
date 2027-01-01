@@ -41,8 +41,40 @@ Station history before the live receiver (first report 2026-10-24 20:39Z) is imp
 
   It needs the app image with `weather.importer` (0016 or later). A rerun inserts nothing. On a conflict over (source, family, source_ts), a row only gains keys it lacks and no value is overwritten; the batch records the rest as duplicates. `outdoor_illuminance` (a second entity for the same Tempest illuminance) fills minutes `outdoor_lux` lacks: 1,423 rows plus 5 merged.
 - **Check.** `SELECT source_start, source_rows, inserted_rows, overlap_rows, duplicate_rows, state FROM weather.import_batch ORDER BY source_start`. Per day, `count(*)` in `weather.obs_import` equals the source's outdoor rows that carried a valid reading, less any overlap with live. `/api/v1/weather/aggregates` and the almanac return an `imported` range (the pages show the history without a label, at Jason's request, 2026-10-28).
-- **Roll back a batch.** As the migrator, in one transaction:
-  1. `DELETE FROM weather.obs_import WHERE batch_id = '<id>'`
-  2. `UPDATE weather.import_batch SET state = 'rolled_back' WHERE id = '<id>'`
+- **When an import breaks off.** Nothing of that month is imported, and the script ends with an error: the load needs the line with which the source confirms the end of its export. Run the month again. A batch recorded as `complete` by a script from before this check (2027-01-01) has no such proof: compare its day counts with the source as above before you rely on it.
+- **Roll back a batch.** This deletes imported readings, so it needs Jason's decision line first. Live `obs_st` is never touched.
+  1. Check the copy first. The source may no longer have the month: it drops readings after 365 days. Export the batch (`COPY (SELECT * FROM weather.obs_import WHERE batch_id = '<id>') TO STDOUT WITH (FORMAT csv, HEADER true)`) to private storage and count its rows. Without that copy, stop.
+  2. Run this as the migrator. It refuses a rollback that is unclear: a later import that fills a missing value leaves the first batch's id on the row, so after a fill the rows of either batch hold values of both.
 
-  This deletes imported rows only. Live `obs_st` is never touched. It is data deletion, so it needs Jason's decision line first.
+     ```sql
+     BEGIN;
+     LOCK TABLE weather.import_batch IN SHARE ROW EXCLUSIVE MODE;
+     DO $$
+     DECLARE
+       b weather.import_batch;
+       removed integer;
+     BEGIN
+       SELECT * INTO b FROM weather.import_batch WHERE id = '<id>' AND state = 'complete';
+       IF NOT FOUND THEN
+         RAISE EXCEPTION 'no complete batch has this id';
+       END IF;
+       -- Rows that were neither inserted, nor live already, nor duplicates filled an existing row.
+       IF EXISTS (SELECT 1 FROM weather.import_batch o
+                  WHERE o.source = b.source AND o.source_start < b.source_end
+                    AND o.source_end > b.source_start
+                    AND (o.id = b.id OR o.started_at > b.started_at)
+                    AND (o.source_rows - o.inserted_rows - o.overlap_rows - o.duplicate_rows)
+                        IS DISTINCT FROM 0) THEN
+         RAISE EXCEPTION 'unclear: this batch filled rows of another one, or a later one filled its rows';
+       END IF;
+       DELETE FROM weather.obs_import WHERE batch_id = b.id;
+       GET DIAGNOSTICS removed = ROW_COUNT;
+       IF removed <> b.inserted_rows THEN
+         RAISE EXCEPTION 'unclear: the batch inserted % rows and % carry its id', b.inserted_rows, removed;
+       END IF;
+       UPDATE weather.import_batch SET state = 'rolled_back' WHERE id = b.id;
+     END $$;
+     COMMIT;
+     ```
+
+  3. After a refusal nothing has changed. Keep the rows and correct single values against the exported copy, or leave them. Do not delete by batch id. The five rows that `outdoor_illuminance` filled make their months unclear for good.

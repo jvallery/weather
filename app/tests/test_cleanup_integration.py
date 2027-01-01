@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, suppress
@@ -324,6 +325,21 @@ def test_sql_catalog_keeps_a_dusk_spanning_chunk_until_both_segments_release_it(
             await schedule.mark_through(worker, segments["daytime"], dusk)
             await schedule.mark_durable(worker, segments["daytime"])
             released = [r for r in stored if r.window_end + LAG <= dusk]
+            # The runbook's question before a chunk is deleted by hand names both segments.
+            page = (Path(__file__).resolve().parents[2] / "docs/operations/media.md").read_text()
+            ((question, name),) = re.findall(
+                r"(WITH c AS \(SELECT camera_id,window_start.*?name='(<[^']+>)'.*?);", page, re.S
+            )
+            for chunk in stored:
+                asked = await rows(worker, question.replace(name, chunk.name))
+                ends = [asked[0].starts_at, *(r.ends_at for r in asked)]
+                whole = [r.starts_at for r in asked] == ends[:-1]
+                may_go = whole and asked[0].covers_start and asked[-1].covers_end
+                assert (may_go and all(r.released for r in asked)) == (chunk in released)
+                if chunk.window_start < dusk < chunk.window_end:
+                    assert [(r.kind, r.released) for r in asked] == [
+                        ("daytime", True), ("overnight", False),
+                    ]
             # No hour slot has a selection yet: the hourly condition keeps every released one.
             # The keogram condition holds with the release point (bins commit before a block
             # is durable), so it pins nothing the mezzanine released (#37).

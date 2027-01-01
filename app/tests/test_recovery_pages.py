@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The recovery pages name every database client and the limits that the drills enforce."""
+"""The recovery pages agree with the manifests: database clients, cleanup flags, drill limits and
+the image of the migration hook."""
 
 import re
 from pathlib import Path
@@ -47,7 +48,7 @@ def test_recovery_names_every_workload_with_a_database_login():
     assert {"api", "media-maintenance", "pipeline-skycam-east", "tempest-receiver"} <= services
     assert {"weather-migrate", "weather-pg-restore-drill"} <= jobs
     for heading, clients in (
-        ("### 1. Preserve", services),
+        ("### 1. Stop", services),
         ("#### Binding inventory", services | jobs),
         ("### 6. Cut over", services),
     ):
@@ -106,3 +107,92 @@ def test_collector_step_after_a_reverted_release():
 def test_the_role_login_job_is_collected():
     job = yaml.safe_load((ROOT / "deploy/acceptance/restore/role-logins.yaml").read_text())
     assert 0 < job["spec"]["ttlSecondsAfterFinished"] <= 86400
+
+
+def cleanup_flags() -> dict[str, set[str]]:
+    """The switches that let a process delete staged files or stored objects, by workload."""
+    switch = re.compile(r"WEATHER_\w*(CLEANUP|GC|RETENTION|DELETION)\w*_ENABLED")
+    flags: dict[str, set[str]] = {}
+    for _, item in objects():
+        if item["kind"] != "Deployment":
+            continue
+        for container in item["spec"]["template"]["spec"]["containers"]:
+            for entry in container.get("env", []):
+                if switch.fullmatch(entry["name"]) and entry.get("value") == "true":
+                    flags.setdefault(item["metadata"]["name"], set()).add(entry["name"])
+    return flags
+
+
+def test_recovery_turns_off_every_cleanup_flag_before_a_pipeline_starts():
+    flags = cleanup_flags()
+    assert set(flags) == {"pipeline-skycam-east", "pipeline-skycam-west", "pipeline-frontyard-1"}
+    used = set().union(*flags.values())
+    assert {"WEATHER_CLEANUP_ENABLED", "WEATHER_CLEANUP_STALE_ENABLED"} <= used
+    stop = section("recovery.md", "### 1. Stop")
+    commands = re.search(r"```sh\n(.*?)```", stop, re.S)[1]
+    for name in used:
+        assert f"{name}=false" in commands
+    for workload in flags:
+        assert f"deployment/{workload}" in commands
+    resume = section("recovery.md", "### 6. Cut over")
+    settled = section("recovery.md", "### 7. Turn cleanup on again")
+    for name in used:
+        assert name in resume[: resume.index("Resume `tempest-receiver`")]
+        assert name in settled
+
+
+def test_recovery_stops_the_writers_before_it_needs_git_or_the_database():
+    stop = section("recovery.md", "### 1. Stop")
+    writers = database_clients("Deployment", "StatefulSet") - {"weather-preview"}
+    first = stop.index("```sh")
+    commands = stop[first : stop.index("```", first + 5)]
+    hold, scale = commands.index("skip-reconcile=true"), commands.index("--replicas=0")
+    # Self-heal would start them again, so it is held first.
+    assert hold < scale
+    assert not [w for w in sorted(writers) if f"deployment/{w}" not in commands]
+    cronjobs = {i["metadata"]["name"] for _, i in objects() if i["kind"] == "CronJob"}
+    assert not [c for c in sorted(cronjobs) if c not in commands]
+    assert "git " not in commands and "psql" not in commands
+
+
+PIN = re.compile(r"- name: weather-app\n  newName: (\S+)\n  digest: (sha256:[0-9a-f]{64})\n")
+HELD = re.compile(r"(\S+)@(sha256:[0-9a-f]{64})")
+ROLLED_BACK = "weather.vallery.net/rolled-back-to"
+
+
+def hook_fault(kustomization: str, migrate: str) -> str | None:
+    """deploy.md, "Roll back across a migration": the hook runs the release's own image, except
+    while the application is held at the older image that the hook's annotation names."""
+    name, digest = PIN.search(kustomization).groups()
+    job = next(i for i in yaml.safe_load_all(migrate) if i["kind"] == "Job")
+    image = job["spec"]["template"]["spec"]["containers"][0]["image"]
+    older = job["metadata"]["annotations"].get(ROLLED_BACK)
+    if image == "weather-app":
+        return None if older is None else "the annotation is left over"
+    held = HELD.fullmatch(image)
+    if not held or held[1] != name or held[2] == digest:
+        return "the hook's image is no newer release of weather-app"
+    return None if older == digest else "the release moved on: give the hook its own image back"
+
+
+def test_the_migration_hook_follows_the_release_unless_it_is_rolled_back():
+    kustomization = (K8S / "kustomization.yaml").read_text()
+    migrate = (K8S / "migrate/migrate.yaml").read_text()
+    assert hook_fault(kustomization, migrate) is None
+
+    name, digest = PIN.search(kustomization).groups()
+    older, next_one = ("sha256:" + c * 64 for c in "ab")
+    normal = re.sub(rf"\n    {ROLLED_BACK}: .*", "", migrate)
+    normal = re.sub(r"image: \S+", "image: weather-app", normal)
+    held = normal.replace("image: weather-app", f"image: {name}@{digest}").replace(
+        "  annotations:\n", f"  annotations:\n    {ROLLED_BACK}: {older}\n", 1
+    )
+    at = {d: kustomization.replace(digest, d) for d in (older, next_one)}
+    assert hook_fault(at[older], held) is None
+    # The next release would run without its migration.
+    assert "moved on" in hook_fault(at[next_one], held)
+    assert "moved on" in hook_fault(at[older], held.replace(older, next_one))
+    assert "left over" in hook_fault(kustomization, held.replace(f"{name}@{digest}", "weather-app"))
+    assert "no newer" in hook_fault(kustomization, held)
+    page = section("deploy.md", "### Roll back across a migration")
+    assert ROLLED_BACK in page and "migrate/migrate.yaml" in page

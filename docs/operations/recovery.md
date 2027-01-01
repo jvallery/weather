@@ -23,37 +23,80 @@ cut-over, replacement archiving or reconciliation of later writes. Steps 4 and 6
 still require those incident-specific checks. Do not substitute the CI-only
 database URL. See [Rehearsal status](#rehearsal-status) for the scope of the proof.
 
-### 1. Preserve the recovery point and stop further damage
+### 1. Stop the writers, then preserve the recovery point
 
-1. Record the last known-good UTC time, first bad transaction or missing object,
-   source revision, running image digests, source archive identity and available
-   base/WAL range in the private incident task. Do not publish logs or row data.
-   A failed replica with healthy peers calls for normal database repair, not
-   point-in-time recovery (PITR).
-2. For corruption, select a time **before** the damage. For total loss, select the
-   latest point proven recoverable from a complete base plus continuous WAL.
-   A successful backup Job is not proof that its offsite copy is complete. Check
-   the actual source through the storage owner's restore procedure, referenced
-   in the maintainer's private recovery notes. If the base or required WAL is
-   missing, stop and state the last proven point; do not guess a later target.
-3. Before stopping writers, make the incident state durable in Git: disable
-   automated sync of the Weather Application through its owning configuration,
-   verify that no sync is running, and record the exact former setting. Then
-   stage Weather's recovery configuration with writers at zero and relevant
-   CronJobs suspended. Apply only named recovery objects. Do not sync a root or
-   use prune. A live scale alone is not durable: automated self-heal can undo it.
-   The migration hook is also a writer; do not let a full application sync run it
-   against the old database or an unverified copy.
-4. Fence every writer: `tempest-receiver`, `scheduler`, `pipeline-skycam-east`,
-   `pipeline-skycam-west`, `pipeline-frontyard-1`, `intel`, `media-maintenance`,
-   editor writes through `api`, migrations and any active maintenance Jobs.
-   `media-maintenance` is easy to miss: every two minutes it resolves pending
-   uploads against the catalog and both buckets, with the writer keys.
-   `weather-preview` only reads the database. Stop collectors if staging cannot safely
-   hold the outage. Preserve the receiver spool and staging claims; never clear
-   them to restart. Record the last acknowledged receipt and the stopped-writer
-   time. Verify processes and database sessions, not just desired replicas.
-   Keep public traffic off the recovery target until its privacy state is checked.
+**Stop first.** Each minute of damage costs more than a record made a minute later, and the stop
+needs neither Git nor the database. A failed replica with healthy peers calls for normal
+database repair, not for this page.
+
+1. Hold Argo CD, then stop everything that writes. Self-heal starts a scaled workload again
+   within minutes, so the annotation comes first. The cleanup flags are set while the pipelines
+   are at zero, so that one that starts by mistake deletes nothing:
+
+   ```sh
+   kubectl --context <context> -n argocd annotate applications.argoproj.io weather \
+     argocd.argoproj.io/skip-reconcile=true --overwrite
+   kubectl --context <context> -n weather scale --replicas=0 deployment/pipeline-skycam-east \
+     deployment/pipeline-skycam-west deployment/pipeline-frontyard-1 deployment/scheduler \
+     deployment/media-maintenance deployment/intel deployment/api deployment/tempest-receiver
+   kubectl --context <context> -n weather set env deployment/pipeline-skycam-east \
+     deployment/pipeline-skycam-west deployment/pipeline-frontyard-1 \
+     WEATHER_CLEANUP_ENABLED=false WEATHER_CLEANUP_STALE_ENABLED=false
+   for job in weather-pg-restore-drill weather-media-restore-drill; do
+     kubectl --context <context> -n weather patch cronjob "$job" -p '{"spec":{"suspend":true}}'
+   done
+   kubectl --context <context> -n weather get jobs,pods -o wide
+   ```
+
+   These are `tempest-receiver`, `scheduler`, `pipeline-skycam-east`, `pipeline-skycam-west`,
+   `pipeline-frontyard-1`, `intel`, `media-maintenance` and the editor, which writes through
+   `api`; the public site shows no data meanwhile. `media-maintenance` is easy to miss: every two
+   minutes it resolves pending uploads against the catalog and both buckets, with the writer
+   keys. `weather-preview` only reads the database. While `tempest-receiver` is stopped,
+   broadcasts are lost for good, so do not leave it stopped longer than the damage needs.
+2. Suspend a maintenance or migration Job that still runs
+   (`kubectl --context <context> -n weather patch job <job> -p '{"spec":{"suspend":true}}'`).
+3. Prove the stop on processes, not on desired replicas. No pod of a writer is left, also none in
+   `Terminating`. A pod on a node that does not answer has **not** stopped: have the node's owner
+   confirm that the node is off. Look again after five minutes, because a sync that was already
+   running can start a workload once more: then repeat step 1. When the database answers, no
+   session of a writer may be left:
+   `SELECT usename,application_name,state FROM pg_stat_activity WHERE usename LIKE 'weather\_%';`
+
+**When a part of this is not there:**
+
+| Missing | What to do |
+|---|---|
+| Git, its mirror or CI | Nothing above needs them. The annotation stays until step 5 is merged and applied. |
+| The database, or its quorum | The same stop. Without a standby that answers, a new cleanup decision fails before its file is touched, but do not rely on it: another instance can become primary at any time. Skip the session check, and make it when the database is back, before anything starts. |
+| The Kubernetes API | Running pods go on, and nothing here can stop them. Ask the storage owner to make the staging share read-only and to refuse the writer keys at the object store, and the node's owner to stop the nodes of the writers. This is not rehearsed. Repeat step 1 as soon as the API answers. |
+
+4. Now make the record in the private incident task: the last known-good UTC time, the first bad
+   transaction or missing object, source revision, running image digests, source archive
+   identity, available base/WAL range, the last acknowledged receipt and the stopped-writer time.
+   Do not publish logs or row data. For corruption, select a time **before** the damage for the
+   point-in-time recovery (PITR). For total loss, select the latest point proven recoverable from a
+   complete base plus continuous write-ahead log (WAL). A successful backup Job is not proof that
+   its offsite copy is complete. Check the actual source through the storage owner's restore
+   procedure, referenced in the maintainer's private recovery notes. If the base or required WAL
+   is missing, stop and state the last proven point; do not guess a later target.
+5. Make the stop durable in Git, in this order:
+   1. In this repository, one pull request: `replicas: 0` for every writer above,
+      `WEATHER_CLEANUP_ENABLED` and `WEATHER_CLEANUP_STALE_ENABLED` at `'false'` in all three
+      Deployments of `deploy/k8s/pipeline/deployments.yaml`, and `suspend: true` for both drills.
+   2. Disable automated sync of the Weather Application through its owning configuration, and
+      record the exact former setting.
+   3. Check both on the cluster and in `main`. Only then remove the annotation
+      (`argocd.argoproj.io/skip-reconcile-`). Removed earlier, it lets Argo CD start every writer
+      with cleanup on.
+
+   From here apply only named recovery objects. Do not sync a root or use prune. The migration
+   hook is also a writer; do not let a full application sync run it against the old database or
+   an unverified copy.
+6. Stop collectors if staging cannot safely hold the outage
+   ([runway](media.md#capacity-projection)). Preserve the receiver spool and staging claims; never
+   clear them to restart. Keep public traffic off the recovery target until its privacy state is
+   checked.
 
 `Prune=false,Delete=false` protects the annotated objects from Argo pruning and
 application deletion. It does **not** suspend sync, stop writes, stop CNPG's own
@@ -136,8 +179,9 @@ before serving an older catalog, or leave the affected publications unavailable.
 Do not blindly requeue restored jobs or reset publication fences.
 
 Preserve objects newer than the restored catalog. They can be the only copy of
-post-point work. Leave cleanup, expiry, orphan deletion and bucket lifecycle
-deletion stopped until their disposition is known. Record irrecoverable gaps in
+post-point work. Leave expiry, orphan deletion and bucket lifecycle deletion stopped
+until their disposition is known, and staging cleanup until
+[step 7](#7-turn-cleanup-on-again). Record irrecoverable gaps in
 the incident task; discarding unique surviving data requires the maintainer's
 decision, not a successful restore test.
 
@@ -311,6 +355,22 @@ asset must fail closed, originals must return 404, and the request-time
 600-second privacy guard must still hold. Do not expose the older catalog until
 post-point privacy changes have been reconciled.
 
+**Before the first pipeline starts, cleanup is off.** An older catalog does not know what
+happened after its restore point, and both rules then delete the only copy of frames:
+
+- `WEATHER_CLEANUP_ENABLED`: a segment whose release point was recorded after the restore point
+  counts as never started. Once it has a final state, its render directory goes about 13 hours
+  after its end, although its raw input is gone already. A film that the catalog calls published
+  also releases its blocks and chunks when the bucket has lost it. And each deletion that was
+  pending at the restore point is carried out.
+- `WEATHER_CLEANUP_STALE_ENABLED`: a render directory whose segment the catalog does not have at
+  all is removed 37 hours after its last write.
+
+Check three places for all three cameras: `main` has both flags at `'false'`, so has the live
+Deployment while it is at zero, and after the start
+`weather_staging_cleanup_enabled{camera}` and `weather_staging_stale_cleanup_enabled{camera}` are
+0. If one is not, scale that pipeline back to zero. Start one camera and check it before the next.
+
 Resume `tempest-receiver`, `scheduler`, one pipeline per camera
 (`pipeline-skycam-east`, `pipeline-skycam-west`, `pipeline-frontyard-1`) and
 `intel` deliberately, one replica each; verify fresh telemetry, receipt drain, new
@@ -320,9 +380,9 @@ orphaned: first check its database and media endpoint bindings, then that
 `weather_media_maintenance_last_success_timestamp_seconds{stage="cycle"}` advances
 over two cycles (two minutes each). A Ready pod does not prove a pass.
 `weather-preview` came back with the readers. Restore collectors and schedules to their recorded
-settings, leaving destructive cleanup stopped until step 3's inventory is settled.
+settings. Cleanup stays off until [step 7](#7-turn-cleanup-on-again).
 Re-enable automated sync through its owning Git configuration only when Weather's
-desired state matches the recovered system. Verify the intended revision,
+desired state matches the recovered system, both cleanup flags at `'false'` included. Verify the intended revision,
 Synced/Healthy, running bindings and public `/api/healthz`, not just green CI.
 
 **Rollback boundary:** before replacement writes, stop readers and restore the
@@ -331,6 +391,57 @@ replacement has accepted writes, neither reverting Git nor flipping a Service
 merges two histories. Fence writers, preserve both pairs, reconcile the divergence
 and recover forward. Keep the damaged objects and source archives; their eventual
 deletion is a separate data-retention decision.
+
+**When the resume was interrupted,** by another fault or a change of operator, do not go on from
+memory. Read the live state first: the annotation of step 1, the sync mode, the replicas, each
+client's database host, and both cleanup flags in `main`, in the Deployments and in the metrics. A
+pipeline that runs with a flag on goes back to zero at once; note which deletions it made
+(`SELECT name,class,reason,bytes,decided_at,unlinked_at FROM weather.staging_deletion ORDER BY
+decided_at DESC LIMIT 50;`). Then continue at the first step whose check does not hold.
+
+### 7. Turn cleanup on again
+
+Cleanup off means that staging only grows, and at 90% the collectors stop writing pictures. Work
+out the [runway](media.md#capacity-projection) when the pipelines start. If it is too short, ask
+the storage owner for more room, or copy finished directories elsewhere. Never turn cleanup on to
+make room.
+
+What ends the stop is a settled inventory: for **each** camera all of these hold, and the incident
+task has the evidence.
+
+1. Step 3 is finished: each item in the loss interval is recovered, or recorded as lost.
+2. Both buckets passed step 5, with every byte of the restored objects hashed, and
+   `weather reconcile-objects` then found nothing missing in either. `available` in the catalog
+   alone is no proof.
+3. Every directory under `/staging/render/<camera>/` has its segment. Compare the names
+   (`<cycle_date>_<kind>_r<revision>-<recipe>`) with:
+
+   ```sql
+   SELECT cycle_date,kind,revision,current,state,mezzanine_recipe,mezzanine_through,
+     finalized_at,ends_at FROM weather.segment WHERE camera_id='<camera>' ORDER BY starts_at;
+   ```
+
+   A directory with blocks is **not** settled when its row is missing, when `mezzanine_through` is
+   empty, or when the row is finalized but the film's three renditions did not pass item 2. Let
+   the pipeline finish such a segment, or copy the directory off the share and compare the
+   SHA-256 of every file. When in doubt, keep the original.
+4. Every deletion that was pending at the restore point is known. This must return no row whose
+   file you still need; the next pass carries these out without asking again:
+
+   ```sql
+   SELECT id,class,name,reason,bytes,decided_at FROM weather.staging_deletion
+   WHERE camera_id='<camera>' AND unlinked_at IS NULL ORDER BY decided_at;
+   ```
+
+   Never clear a row or remove its file by hand. While one is in doubt, both flags stay off.
+5. `weather staging cleanup --camera <camera> --dry-run` in that camera's pipeline pod counts only
+   what items 3 and 4 explain: `eligible`, `render_eligible`, `render_abandoned`, `orphan`.
+
+Then, as two separate releases through Git: first `WEATHER_CLEANUP_ENABLED` to `'true'`, with
+`WEATHER_CLEANUP_STALE_ENABLED` still `'false'`. Watch the first passes: what they delete has to be
+what the dry run counted. Turn on `WEATHER_CLEANUP_STALE_ENABLED` only when the log lines
+`staging_abandoned_render` and `staging_orphan` of a whole day name nothing unexpected. The way
+back is the revert of that release; what a pass has deleted does not come back.
 
 ### Manual-copy cleanup
 
@@ -396,53 +507,22 @@ scope. They do not prove a complete bucket restore or a production cut-over.
   the identical upload made no PUT and full verification passed. This proves the
   application behavior, not an offsite copy or a storage metadata-replacement call.
 
-#### 2026-12-27 isolated application binding proof
+#### What the rehearsals taught
 
-A separately named manual copy restored from the offsite archive, with disposable
-storage and no archiver. A read-only Job called the application's own connection
-code through the copy's generated primary Service and projected CA. It selected
-the restored public station view and confirmed a read-only transaction.
+The full records are in the history of this file before 2027-01-02.
 
-| Check | Result |
-|---|---|
-| Application read with the copy host and CA | Passed; one restored station |
-| Wrong hostname, resolving to the same copy Service | Refused with TLS hostname-verification code 62 |
-| Correct copy hostname with the original Cluster's CA | Refused with TLS chain-verification code 19 |
-| Positive read after both negatives | Passed |
-| Unmodified release image | Repeated the full read/negative/read sequence with `weather-app@sha256:4e3f3801722d…`, without a source overlay; passed at 08:18:49Z. The image's connection-module hash matched the reviewed source. |
-| Independent isolation check | A private canary admitted every source on TCP 5432. A separate positive-control Job reached it before and after the checks; the reader and restored instance could not. Canary identity was unchanged. The reader had copy-only database egress and no production database-role label or API token. |
-| Cleanup | Matched the live copy UID, operation and disposable labels, absent writer/backup, claim ownership and Delete reclaim policy; removed only the disposable copy. Its Cluster, pod, claim, PV and storage volume were confirmed absent, as were the proof Jobs, canary and temporary policies. Production retained three healthy instances and active archiving. |
-
-The initial proof used the previous image's dependencies with the new connection
-module projected from the reviewed source; the release-image repeat above used
-the packaged module unchanged. Neither a superuser read nor
-`ssl=require` counted as the application proof. The production binding and original
-Cluster, Services and CA were unchanged. This is a connection rehearsal, **not a
-production cut-over** or a rehearsal of all writer roles.
-
-#### 2026-12-26 manual database walkthrough
-
-The unmodified manual-copy template restored from B2 with no archiver or
-application writes. A storage interruption delayed startup; the original copy
-resumed when its volume returned. It was not replaced or promoted into service.
-
-| Check | Result |
-|---|---|
-| Copy created / bootstrap started / Ready | 20:24:51Z / 20:48:03Z / 20:59:32Z |
-| Elapsed time | 2,081 s creation to Ready, including the interruption; 689 s bootstrap start to Ready. This is not a normal uninterrupted RTO. |
-| Selected base | `20261225T125228`, read from the restored `backup_label.old` |
-| Read-only SQL from step 2 | Passed at 20:59:40Z: out of recovery, checksums on, installed/default vector both `1.0.0`, schema `0023_analysis_primary` |
-| Restored telemetry | Station 1; observations 89,943; rapid wind 1,722,802 |
-| Restored catalog | 32,038 available media rows; 4,479 available original rows |
-| Bounded comparison with production standby | `(2026-12-25 20:35:05.182155Z, 2026-12-26 20:35:05.182155Z]`: station 1, observations 1,439, rapid wind 28,753 on both sides. Source read used the API role, verified TLS and a read-only transaction. |
-| Freshness evidence | Newest restored rapid-wind `inserted_at`: 20:45:05.182155Z, 867 s before Ready. This is a newest-row proxy, not a measured last transaction: CNPG replaced the bootstrap pod before its final recovery log was collected, and `pg_last_xact_replay_timestamp()` was null after promotion. |
-| Cleanup | File-backed deletion after the exact live UID, disposable label, no writer/backup, claim ownership and reclaim-policy checks; all copy objects, its claim, PV and storage volume confirmed absent at 21:03:16Z. Production remained healthy with three instances, archiving, and public healthz OK. |
-
-No media destination was created, no object metadata was changed in storage, and
-no application host/CA switch was attempted. Those limits and the synthetic
-metadata check above are part of the result. Record the final replay point before
-the bootstrap pod disappears in a future rehearsal; do not report this newest-row
-proxy as an exact transaction-level RPO.
+- **Application binding (2026-12-27).** The release image read a restored copy through the copy's
+  own Service and CA. It refused a wrong hostname (TLS code 62) and the original Cluster's CA
+  (code 19), and read again afterwards. Repeat both refusals: a superuser read or `ssl=require`
+  proves nothing about the application. A network isolation check needs a target that a second Job
+  *can* reach, else a refusal proves nothing either.
+- **Manual database copy (2026-12-26).** A copy from B2 was ready 689 s after its bootstrap
+  started, but 2,081 s after it was created, because the worker that held its single-replica
+  volume failed. The copy went on by itself when the volume returned: wait for it before you
+  start another.
+- **Record the last replayed transaction before the bootstrap pod goes.** CNPG replaces that pod,
+  and `pg_last_xact_replay_timestamp()` is empty after the promotion. The newest row is only an
+  approximation of the recovery point.
 
 ## What can be restored, and from where
 
@@ -474,7 +554,7 @@ Every drill resource (catalog copy, Garage, keys) lives in the pod's own volumes
 goes with it. The standing NetworkPolicy `weather-media-restore-drill` selects only
 drill pods: no ingress, egress DNS plus 443 to non-RFC1918 addresses only. The pod has
 no Service account token, no Service and no route. It writes nothing to production
-databases, PVCs or buckets. Its first init container, `policy-ready` (weather#351), holds
+databases, persistent volume claims (PVCs) or buckets. Its first init container, `policy-ready` (weather#351), holds
 the pod until that policy is in force. It probes the API host and HTTPS port
 injected by Kubernetes, which this drill's egress denies. Unlike the database
 runner, the media drill cannot reach the API; unlike CoreDNS metrics, the API
@@ -520,11 +600,11 @@ node ephemeral storage. Check actual free space before running it (see
 [capacity envelope](deploy.md#capacity-envelope)). Historical runs below took
 about 15 minutes; recovery and copy time depend on the selected data and source.
 
-**RTO** (`rto_seconds`) runs from the driver's start (catalog copy ready) to the
+The recovery time objective (**RTO**, `rto_seconds`) runs from the driver's start (catalog copy ready) to the
 first rendered day page; `rto_with_catalog_seconds` counts from the start of the
-catalog restore. **RPO** is the age, at the drill start, of the oldest catalog object
-that custody lacks: the first catalog row after the newest one custody holds, which is
-at most an hour early. When custody lacks nothing, the RPO is the age of the restored
+catalog restore. The recovery point objective (**RPO**) is the age, at the drill start, of the
+oldest object that custody lacks **among the sampled candidates**: the first catalog row after the
+newest candidate that custody holds. When custody lacks nothing, the RPO is the age of the restored
 catalog's own recovery point, so a day on which nothing was recorded is not a late
 copy. The two buckets are judged separately, because
 custody copies them one after the other; the drill reports the larger RPO.
@@ -537,8 +617,14 @@ apart: `rpo_ok: false` with `rpo_failures` means that custody could not be read 
 enough to judge, `rpo_within_target: false` that the copy is too old (`null`: not
 known). These limits are not the thresholds of the alerts on the age of the copies.
 
-The candidates are the newest 40 rows of the restored catalog plus each bucket's newest
-of every hour for 21 days. A positive control (HEAD on a key just copied) must succeed.
+**What the RPO does not prove.** The candidates are a sample: the newest 40 rows of the restored
+catalog, plus each bucket's newest of every hour for 21 days. An object that is missing in the
+middle of an hour, outside those 40 and outside the restored day, is not looked for, and the drill
+can pass without it. Custody is also read after the drill's start, so an object that arrives
+meanwhile counts as present. The receipt says so in `rpo.measured`: `scope` is `sample`, with the
+number of candidates and the start and end of the read. Only the restored day is compared object by
+object. A complete inventory at one point in time is the storage owner's custody verification, not
+this drill. A positive control (HEAD on a key just copied) must succeed.
 
 ## Recorded drills
 
@@ -550,48 +636,16 @@ and the receipt of the run being evaluated:
 kubectl --context <context> -n weather get cronjob weather-media-restore-drill -o custom-columns=NAME:.metadata.name,LAST_SUCCESS:.status.lastSuccessfulTime
 ```
 
-### 2026-11-28 (run `weather-media-restore-drill-proof-1`), PASS
+The full receipts of these two are in the history of this file before 2027-01-02.
 
-The first run of the scheduled drill: a Job created from the CronJob.
+| Run | Source | Objects of the day | RTO | RPO | Result |
+|---|---|---|---|---|---|
+| 2026-11-28, `weather-media-restore-drill-proof-1`, the first scheduled template | B2 | 588 of 588 (4.40 GB), no SHA-256 mismatch | 426 s, or 494 s with the catalog restore | 30,161 s (8.4 h) | Pass. Reconcile marked exactly the one deleted still; the day page and the restored still were served, the deleted still and an original answered 404 |
+| 2026-11-17, operation `20261117k`, by hand | B2 | 587 of 588 (3.47 GB), one withheld on purpose | 590 s | 53,142 s (14.8 h), from the newest object in custody | Pass, with the same checks |
 
-| Field | Value |
-|---|---|
-| Date | 2026-11-28, catalog restore started 15:23:49Z, copy started 15:24:57Z, page rendered 15:32:03Z, Job complete 15:32:38Z |
-| Revision | `1bc4cf6837ff4cb5bc7df9bcda28ebf83d5c45c7` (`main`, #342) |
-| Digests | api and driver `weather-app@sha256:78c17c15…`; web `weather-web@sha256:9b0a7820…`; catalog `postgresql:16.16-system-trixie@sha256:d7289505…`; Garage `garage-runtime-deadline@sha256:f54c84df…` |
-| Source tier | B2 (`<custody-bucket>` for objects; the custody copy of `<nas-backup-bucket>`, base `20261128T073424`, replayed to 2026-11-28T07:36:41Z, for the catalog) |
-| Day | 2026-11-21 (seven days back, picked by the run): 588 available catalog rows (19259 rows on other days scoped out) |
-| Positive pass | `weather-media` 516 of 516 copied (4.28 GB); `weather-originals` 72 of 72 copied (116 MB). Missing from custody: 0. SHA-256 mismatches: 0 |
-| Negative test | One still deleted from the drill Garage. Reconcile: `weather-media` 516 checked, 515 present, 1 missing marked `unavailable` (exactly the deleted still); `weather-originals` 72 present. Rows marked `unavailable` in the day: 1, expected 1 |
-| Probes | day page 200 (198739 bytes, with media links and the unavailable state); restored still 200; deleted still 404; original ID 404 |
-| RTO (measured) | 426 s from the driver's start to the rendered day page (copy 385 s for 4.40 GB); 494 s counted from the start of the catalog restore |
-| RPO (achieved) | 30161 s (8.4 h). The newest catalog object, from 2026-11-28T07:02:16Z, is in custody, with no newer catalog object missing; 532 older candidates checked, 0 403s on expected-present keys. The catalog itself recovers to 07:36:41Z, the end of the base backup in custody |
-| Cleanup | Nothing outside the pod: `kubectl --context <context> -n weather get pods,pvc,secret,configmap -l weather.vallery.net/restore-drill` shows only the finished pod, which the Job's one-hour TTL removes |
+Both were before the limits above, which apply since 2026-12-30. In the second, the catalog came
+from a base 17 days older than the media: check the age of the catalog's own recovery point, not
+only that of the objects.
 
-### 2026-11-17 (operation `20261117k`), PASS
-
-| Field | Value |
-|---|---|
-| Date | 2026-11-17, copy started 06:49:36Z, page rendered 06:59:25Z |
-| Revision | `f1bdd2aab0ff8a567d342aebbcafd1c682188047` (branch `w5c/wx77-media-drill`) |
-| Digests | api and driver `weather-app@sha256:44c3c174…`; web `weather-web@sha256:084d8a36…`; catalog `postgresql:16.16-system-trixie@sha256:d7289505…`; Garage `garage-runtime-deadline@sha256:f54c84df…` |
-| Source tier | B2 (`<custody-bucket>` for objects; `<retired-direct-backup-bucket>` base `20261031T091501` for the catalog, replayed to 2026-10-31T11:19:41Z) |
-| Day | 2026-10-29: 588 available catalog rows (2898 rows on other days scoped out) |
-| Objects | `weather-media` 516 rows: 515 copied, 1 withheld (3.36 GB). `weather-originals` 72 copied (114 MB). Missing from custody: 0. SHA-256 mismatches: 0 |
-| Reconcile | `weather-media`: 516 checked, 515 present, 1 missing marked `unavailable` (exactly the withheld still). `weather-originals`: 72 present |
-| Probes | day page 200 (199533 bytes, with media links and the unavailable state); restored still 200; withheld still 404; original ID 404 |
-| RTO (measured) | 590 s (copy 520 s for 3.47 GB) |
-| RPO (achieved) | 53142 s (14.8 h). The newest custody object is from 2026-11-16T16:03:53Z, and 52 newer production keys are not yet in custody. 488 older keys were checked, with 0 403s on expected-present keys |
-| Cleanup | `kubectl --context <context> -n weather get all,pvc,pv,secret,networkpolicy,configmap -l weather.vallery.net/restore-drill=20261117k` returns nothing. The drill Garage was pod-local and is gone |
-
-When these drills ran, no RTO or RPO target was set for weather media, and RPO was
-the age of the newest object in custody. The limits above apply since 2026-12-30.
-At the time
-of this drill, the catalog base from the historical B2 store was older
-than the copied media. The recorded catalog recovery point was 2026-10-31,
-and the measured media RPO was 14.8 hours. The separate offsite-only database proof
-against the current recovery contract is now the weekly restore drill.
-
-Earlier attempts that day (operations `a` to `j`) failed closed and were torn
-down by UID. Each found a drill-harness defect, fixed in the commits on this
-branch. None found a restore defect.
+Ten attempts before the second one failed closed. Each found a fault of the drill, none a fault of
+the restore.

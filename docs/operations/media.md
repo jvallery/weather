@@ -523,8 +523,8 @@ preview is still eligible; retain pointer, file-failure and scrape-availability 
 When this evidence ages while the old age gauge stays fixed, check the affected pipeline's
 producer failures, catalog access and staging-share health. Prove the failure synthetically;
 do not stop live previews to exercise an alert. Release through the generated application
-image pin, then check a bounded scrape for every configured camera. Roll back by reverting
-that pin commit; the previous age gauge remains available, but timestamp-based rules must
+image pin, then check a bounded scrape for every configured camera. Roll back
+[as for any image](deploy.md#rollback-and-recovery); the previous age gauge remains available, but timestamp-based rules must
 account for the new metric becoming absent on rollback.
 
 ### A stalled database connection
@@ -535,7 +535,10 @@ waits for it (rendering, previews or staging cleanup, each on its own) stops whi
 `/metrics` still answers. One healthy signal therefore says nothing about the other two.
 
 The pipelines, the API and its editor, the `scheduler` and `intel` limit this themselves (`command_timeout`
-in `app/weather/db/connection.py`; the receiver and one-off commands keep the defaults):
+in `app/weather/db/connection.py`). The receiver and one-off commands keep the defaults, and so do two
+more, which have outer deadlines of their own instead: each stage and each cycle of
+[`media-maintenance`](#maintenance-results-and-deadlines) has a time budget, and `weather-preview`
+gives each catalog read 2.5 seconds. For the services with this limit:
 
 - TCP keepalive ends a wait on a server that is gone after about a minute. The server does the same for a
   client that is gone, so its session does not keep the cleanup lock.
@@ -937,14 +940,26 @@ for a current segment, its unreleased input stay on staging. Resolve it:
 2. Publish failing (`stage="publish"`/`"catalog"`): fix the cause (Garage, the writer key, a
    revision conflict); the pipeline retries every 30 min at most and publishes it.
 3. `stage="prepare"` with `error=BlocksChanged`: one block no longer matches its recorded
-   `mkv_sha256`. Its input is already released, so keep the frames: from the camera's pipeline pod,
-   hash every `blocks/NNNNN.mkv` at a paced rate against its `.json`, copy the pair that differs, and
-   decode that block (`weather.pipeline.ffmpeg.damaged_frame`), then look at its frames. If they are
-   all sound, the record is what is wrong: write the block's hash into the `.json` with
-   `render.durable_write`. If a frame is damaged, rebuild that block with only that frame marked as
-   a slate, which the gap fill interpolates. Then touch the `.mkv` or restart the pipeline, because a
-   changed `.json` alone is not noticed. Never delete a block: every later block would be rendered
-   again from input that is gone.
+   `mkv_sha256`. Its input is already released, so the changed block is the best that is left.
+   1. **Stop that camera's pipeline first,** through Git (`replicas: 0`), and wait until its pod
+      is gone: it writes the same directory. The collector goes on; watch the
+      [runway](#capacity-projection).
+   2. From a disposable Job with the camera's staging mounted, hash every `blocks/NNNNN.mkv` at a
+      paced rate against its `.json`. Copy the pair that differs, both files unchanged, to a place
+      outside `sealed/`, `tmp/` and `render/`, which cleanup never visits, and compare the copies' hashes. **Keep this
+      original for good.**
+   3. Look for a copy of the block with the recorded SHA-256, in a snapshot or backup of the share.
+      Only that proves the original. Put it back with `render.durable_write`, and go to step 5.
+   4. Without one, decode the block (`weather.pipeline.ffmpeg.damaged_frame`) and look at its
+      frames. This shows whether the block can be used, **not** that it is the original: a changed
+      picture can decode without an error. Where a frame is damaged, rebuild the block with only
+      that frame marked as a slate, which the gap fill interpolates. Then write the hash of the
+      block that you use into the `.json` with `render.durable_write`, and record in the task that
+      this block of the film is **not proven**, with both hashes. When in doubt, leave the segment
+      stuck and ask the maintainer.
+   5. Touch the `.mkv`, because a changed `.json` alone is not noticed, and start the pipeline
+      again. Never delete a block: every later block would be rendered again from input that is
+      gone.
 4. Cannot complete (a release incident or a superseded revision), and only on Jason's
    instruction, since its unpublished frames are given up: from the camera's pipeline pod,
    `weather pipeline abandon <segment_id> --actor jason`. It is recorded
@@ -1056,12 +1071,11 @@ location first. Never move a claim over a successor or clear an audit row to for
 
 **Rollback after 0022.** Turn off `WEATHER_CLEANUP_STALE_ENABLED` and verify the stale
 cleanup gauge is zero on every pipeline. Keep the guarded image while preparing a forward fix.
-The wave 1 `weather-migrate` hook uses the same application image as the pipelines and runs
-`alembic upgrade head`. A digest whose migrations end at 0021 cannot resolve
-`0022_staging_proof` and stops deployment before the workloads roll. Retain 0022, both
-columns and the replay guard in the replacement build. Promote its digest and verify the
-migration hook completes, the database revision is at the expected head and the pipelines
-are ready. Never downgrade the database or bypass the hook.
+An image from before 0022 is no way back, also not with
+[the hook held at the newer image](deploy.md#roll-back-across-a-migration): its cleanup has no
+replay guard. Retain 0022, both columns and the guard in the replacement build. Promote its
+digest and verify the migration hook completes, the database revision is at the expected head
+and the pipelines are ready. Never downgrade the database or bypass the hook.
 
 Check for pending decisions with this read-only query.
 
@@ -1179,7 +1193,7 @@ fires after 30 minutes. A new decision that is not acknowledged counts under `pa
 pending deletions by itself. Until then staging grows; collection stops at 90 %. Never
 clear a pending row, remove its file by hand or relax replication to get cleanup going.
 
-*Rollback.* Revert the image pin. There is no migration, and pending rows keep their meaning. The
+*Rollback.* Go back to the older image ([how](deploy.md#rollback-and-recovery)). This check has no migration of its own, and pending rows keep their meaning. The
 older image retries pending rows without this check, so first see that a standby is streaming.
 
 ## Object lifecycle
@@ -1334,8 +1348,8 @@ publish, but byte-identical content using the unresolved key is refused until re
 
 During rollout or rollback, keep destructive GC disabled and run no purge. Every publisher,
 repair process and one-off CLI must use the fenced version before deletion can be enabled;
-older images ignore this new table. Rollback reverts the image pin while deletion is disabled;
-the expand-only migration remains. If any unresolved attempts exist, do not roll publishers
+older images ignore this new table. Roll back only while deletion is disabled, and
+[across the migration](deploy.md#roll-back-across-a-migration); the expand-only migration remains. If any unresolved attempts exist, do not roll publishers
 back to an unfenced version. After restoring an earlier database, also establish that no
 pre-restore destructive requests remain in flight before starting publishers.
 
@@ -1401,8 +1415,8 @@ Rows are never deleted. If the proof is missing, leave the attempt: it only keep
 
 Uploads sent by images older than this migration have no attempt. Before deletion is first
 enabled, and again after a rollback to such an image or a database restore to an earlier point,
-meet both conditions above for every sender of that period. Rollback reverts the image pin while
-deletion is disabled; the table stays. Older images ignore it, so run no purge from one.
+meet both conditions above for every sender of that period. Roll back only while deletion is
+disabled, and [across the migration](deploy.md#roll-back-across-a-migration); the table stays. Older images ignore it, so run no purge from one.
 
 ### Hard purge
 
@@ -1430,9 +1444,27 @@ Third-party privacy can override grace, **only on Jason's explicit instruction**
    A recent original may still be inside a sealed staging chunk (`archival_still.chunk`,
    `member`) until cleanup releases it. To remove it now, from the camera's pipeline pod:
    `weather staging cleanup --camera <id> --dry-run` to see whether the chunk is already
-   eligible; if not, delete `/staging/sealed/<camera>/<chunk>` by hand only after that
-   segment's mezzanine is past it (`segment.mezzanine_through` ≥ the chunk's slot-window end),
-   and record it in the task. The next pass marks the row `missing`.
+   eligible: then the next pass deletes it. If not, ask for **every** segment that can still read
+   it. A chunk at dusk or dawn belongs to two:
+
+   ```sql
+   WITH c AS (SELECT camera_id,window_start,window_end,
+       window_end + interval '6 seconds' AS read_end
+     FROM weather.staging_chunk WHERE name='<sealed/camera/hour/file.tar>' AND state='present')
+   SELECT s.cycle_date,s.kind,s.revision,s.starts_at,s.ends_at,
+     s.starts_at <= c.window_start AS covers_start,s.ends_at >= c.read_end AS covers_end,
+     (s.finalized_at IS NOT NULL OR s.mezzanine_durable_at IS NOT NULL
+       OR coalesce(s.mezzanine_through >= least(c.window_end,s.ends_at),false)) AS released
+   FROM c JOIN weather.segment s ON s.current AND s.camera_id=c.camera_id
+     AND s.starts_at < c.read_end AND s.ends_at > c.window_start
+   ORDER BY s.starts_at;
+   ```
+
+   Delete `/staging/<name>` by hand only when every row says `released`, the first row has
+   `covers_start`, the last has `covers_end` and each row starts where the one before it ends. No
+   row, a gap or one `false` means that a film still needs the chunk: keep it, and ask again after
+   that film is finished. The six seconds are the pipeline's `max_lag` at a cadence of 2 seconds.
+   Record the result and the deletion in the task. The next pass marks the row `missing`.
 3. Ask the storage owner to purge the same object key from the B2 custody mirror, including its
    hidden versions; Weather keys cannot. If a strict retention lock applies, ask for the object
    to be hidden immediately: the hidden versions cannot be removed before their locks expire,

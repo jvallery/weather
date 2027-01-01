@@ -8,7 +8,7 @@ find the right one.
 | [deploy.md](../operations/deploy.md) | Checking a rollout, the capacity envelope, rolling back an image |
 | [development.md](../operations/development.md) | Setting up toolchains, changing locks, the license inventory |
 | [database.md](../operations/database.md) | Anything about `weather-pg`: roles, backups, restores, restore drills |
-| [recovery.md](../operations/recovery.md) | Restoring media from its off-site copy, the media restore drill |
+| [recovery.md](../operations/recovery.md) | Damage that goes on, a lost database or media bucket, the media restore drill |
 | [api.md](../operations/api.md) | The public API Deployment and its endpoints |
 | [web.md](../operations/web.md) | The public web application |
 | [capture.md](../operations/capture.md) | The snapshot collectors |
