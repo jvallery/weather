@@ -4,13 +4,13 @@ import type { Units } from "../lib/contracts";
 import type { Aggregates, MetricDefinition } from "../lib/weather-api";
 import { plotTime, metricLabel, metricValue } from "../lib/format";
 
-export type HistoryRow = { start: string; unit: string; coverage: number; values: Record<string, number | null>; notes: Record<string, string | null> };
+export type HistoryRow = { start: string; unit: string; coverage: number; supportSeconds: number; expectedSeconds: number; values: Record<string, number | null>; notes: Record<string, string | null> };
 /** One row per interval; a statistic without support stays null (a gap), never zero. */
 export function historyRows(aggregates: Aggregates, metric: string, statistics: string[]): HistoryRow[] {
   const rows = new Map<string, HistoryRow>();
   for (const item of aggregates.items) {
     if (item.metric !== metric || !statistics.includes(item.statistic)) continue;
-    const row = rows.get(item.start) || { start: item.start, unit: item.unit, coverage: item.coverage.fraction, values: {}, notes: {} };
+    const row = rows.get(item.start) || { start: item.start, unit: item.unit, coverage: item.coverage.fraction, supportSeconds: item.coverage.support_seconds, expectedSeconds: item.coverage.expected_seconds, values: {}, notes: {} };
     row.values[item.statistic] = item.value;
     row.notes[item.statistic] = item.value === null ? item.reason : null;
     rows.set(item.start, row);

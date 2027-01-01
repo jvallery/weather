@@ -121,19 +121,27 @@ function plainProblem(value: string, name: string, max: number): string | null {
 }
 const tagKey = (tags: readonly Tag[]) => JSON.stringify([...tags].map((item) => [item.visibility, item.tag]).sort());
 
-/** Replay local edits against a newer revision, keeping untouched fields current. */
 /** Whether the draft holds anything that opening another subject would lose. */
 export function draftChanged(subject: Subject, draft: Draft): boolean {
   return JSON.stringify(draft) !== JSON.stringify(draftFrom(subject));
 }
+/** Replay local edits against a newer revision, keeping untouched fields current. */
 export function reloadDraft(original: Subject, draft: Draft, latest: Subject): Draft {
-  const base = draftFrom(original);
+  return { ...replay(draftFrom(original), draft, latest), reason: draft.reason };
+}
+/** After a save: what was sent is stored, so only what changed on screen since then stays a draft. */
+export function draftAfterSave(sent: Draft, draft: Draft, saved: Subject): Draft {
+  return replay(sent, draft, saved);
+}
+/** The edits that lead from `base` to `draft`, applied to the latest subject. */
+function replay(base: Draft, draft: Draft, latest: Subject): Draft {
   const next = draftFrom(latest);
-  next.reason = draft.reason;
-  if (draft.description !== base.description && !draft.clearDescription) next.description = draft.description;
-  next.clearDescription = draft.clearDescription && latest.description?.human != null;
-  if (draft.note !== base.note && !draft.clearNote) next.note = draft.note;
-  next.clearNote = draft.clearNote && latest.note !== null;
+  if (draft.reason !== base.reason) next.reason = draft.reason;
+  // Taking back a clear that was sent is an edit too: the text on screen is wanted again.
+  if ((draft.description !== base.description || base.clearDescription) && !draft.clearDescription) next.description = draft.description;
+  next.clearDescription = draft.clearDescription && !base.clearDescription && latest.description?.human != null;
+  if ((draft.note !== base.note || base.clearNote) && !draft.clearNote) next.note = draft.note;
+  next.clearNote = draft.clearNote && !base.clearNote && latest.note !== null;
   if (draft.favorite !== base.favorite) next.favorite = draft.favorite;
   if (draft.posterFrame !== base.posterFrame) next.posterFrame = draft.posterFrame;
   if (draft.label !== base.label) next.label = draft.label;
