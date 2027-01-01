@@ -160,7 +160,7 @@ async def run() -> None:
     key = load_key()
     store_ = media_store()
     if key is None or store_ is None:
-        # Ships disabled until weather-cortex and weather-media-s3-reader exist (#23, #50).
+        # Ships disabled until weather-cortex and weather-media-s3-reader-v2 exist (#23, #50).
         raise RuntimeError("Cortex key or media reader key missing")
     engine = intel_engine()
     cortex = Cortex(key, base_url=base)

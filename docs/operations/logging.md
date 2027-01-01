@@ -36,14 +36,17 @@ Plain lines (`msg` only) remain for errors that predate this format, for example
 ## Durable job failure metrics
 
 The scheduler and intel metrics endpoints both expose
-`weather_jobs_terminal_failures_total{kind,reason="handler"}`. Each process initializes
-zero series for every job kind in its own source-owned handler registry before claiming
-work. `kind` is limited to those registered kinds and `reason` to `handler`; neither label
-contains a job ID, payload, path or exception message.
+`weather_jobs_terminal_failures_total{kind,reason}`. Each process initializes both
+reasons to zero for every job kind in its handler registry before claiming work.
+Neither label contains a job ID, payload, path or exception message.
 
-The counter increments only after an ownership-fenced update actually changes a running
-job to `failed` with `retry=false` and its transaction commits. A stale lease, repeated
-completion, rollback or failed commit adds nothing. Successful jobs and retryable attempts
+The counter increments only after the transition to `failed` commits.
+
+- `handler` counts a running job whose lease owner records a failure with `retry=false`.
+- `attempts_exhausted` counts a due queued job or a running job with an expired lease
+  that the claim pass finds at the attempt limit.
+
+A stale worker's completion, repeated completion, rollback or failed commit adds nothing. Successful jobs and retryable attempts
 add nothing either. The existing `weather_jobs_failed_total{reason="handler"}` still
 counts failed attempts before the database update. Likewise, the `job_failed` log records
 the intended retry decision before commit; it is not proof of a durable final failure.

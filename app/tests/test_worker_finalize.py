@@ -263,6 +263,35 @@ def test_another_failure_keeps_the_cached_renderer(tmp_path: Path) -> None:
     assert worker.renderers[row.id] is cached
 
 
+@pytest.mark.parametrize("offset", [None, -1, 1])
+def test_film_without_capture_times_is_unavailable(tmp_path: Path, offset: int | None) -> None:
+    job = SegmentJob(CAMERA, NOW.date(), "daytime", 1, NOW - timedelta(minutes=4), NOW, 120)
+    row = schedule.SegmentRow(id=uuid.uuid4(), state="processing", job=job)
+    renderer = _worker(tmp_path).renderer(row)
+    # All slates. A capture bound, if present, still extends the embargo past segment end.
+    upper = None if offset is None else render.micros(renderer.geometry.end + offset)
+    for first in (0, 60):
+        renderer.metas.append({
+            "first": first,
+            "last": first + 60,
+            "frames": [{"slate": True, "coverage": 0}] * 60,
+            "slots": {},
+            "inputs": [],
+            "max_upper": upper if first else None,
+            "duplicates": 0,
+            "reported_losses": 0,
+        })
+    prepared = finalize.prepare(renderer, weather=None, expected_revision=0)
+    result = prepared.result
+    assert result.slots.expected > 0 and result.slots.accepted == result.exposure.rendered == 0
+    assert (result.state, result.reason) == ("unavailable", "insufficient_coverage")
+    assert prepared.files == ()
+    assert result.public_not_before == NOW + timedelta(seconds=630 + max(0, offset or 0))
+    assert prepared.sidecar["public_not_before"] == result.public_not_before.isoformat()
+    restarted = _worker(tmp_path).renderer(row)
+    assert finalize.prepare(restarted, weather=None, expected_revision=0) == prepared
+
+
 def test_finalize_hands_the_camera_ceiling_to_the_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

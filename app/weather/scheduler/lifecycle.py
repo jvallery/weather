@@ -13,7 +13,7 @@
 - **GC** deletes bytes only for objects no restorable catalog state references: keys of
   orphaned upload intents (#18) and expired assets, each past `WEATHER_GC_GRACE_DAYS` (90). A
   key any asset row, pending or committed intent, or orphan still inside grace names is kept.
-  It refuses to run unless the PITR window (#6) and the B2 version retention (storage-infra)
+  It refuses to run unless the PITR window (#6) and the B2 version retention
   are configured and grace >= max(both) + 7 days. Originals need the hourly-archive flag.
   `WEATHER_GC_ENABLED` defaults to false (a dry run that lists candidates).
   A key with an unanswered PUT (`object_put`) is never deleted: the store may still finish it.

@@ -518,6 +518,23 @@ def test_chunk_identity_reads_the_manifest_and_binds_the_window(tmp_path: Path) 
         chunk_identity(tmp_path, name, "skycam_west")
 
 
+def test_numeric_geometry_keeps_the_chunk_and_later_work(tmp_path: Path) -> None:
+    first, *later = corpus(tmp_path)
+    # Keep the TAR member length unchanged while damaging just the settings.
+    geometry = f'"geometry":[{W},{H}]'.encode()
+    damaged = first.read_bytes().replace(geometry, b'"geometry":1'.ljust(len(geometry)), 1)
+    assert damaged != first.read_bytes()
+    first.write_bytes(damaged)
+    catalog = FakeCatalog(at(24 * 60))
+    catalog.segments = [SegmentSpan(at(-60), at(600), None, True)]
+    for expected in (len(later), 0):
+        report = run(make(tmp_path, catalog).run())
+        assert report["unindexed"] == 1
+        assert report.get("deleted_chunk", 0) == expected
+        assert sealed(tmp_path) == {first.name}
+        assert first.read_bytes() == damaged
+
+
 def test_dry_run_inventories_and_evaluates_but_deletes_nothing(tmp_path: Path) -> None:
     paths = corpus(tmp_path)
     catalog = FakeCatalog(at(24 * 60))
