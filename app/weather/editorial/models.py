@@ -118,7 +118,14 @@ class Changes(OperatorModel):
         return self
 
 
+class Evidence(OperatorModel):
+    media_sha256: str | None
+    evidence_hash: str | None
+
+
 class SubjectPatch(OperatorModel):
+    # The displayed video binding or immutable event revision, checked on binding writes.
+    expected_evidence: Evidence | int | None = None
     expected_revision: int = Field(ge=0, le=2**31 - 1)
     reason: Reason
     changes: Changes
@@ -146,11 +153,6 @@ class ManualEvent(OperatorModel):
         if len(set(self.evidence_ids)) != len(self.evidence_ids):
             raise ValueError("Duplicate evidence")
         return self
-
-
-class Evidence(OperatorModel):
-    media_sha256: str | None
-    evidence_hash: str | None
 
 
 class DescriptionState(OperatorModel):

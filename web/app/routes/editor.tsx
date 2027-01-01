@@ -45,7 +45,6 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
   const [errors, setErrors] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
-  const [rebaseRequired, setRebaseRequired] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -73,7 +72,7 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
 
   const loadVersion = useRef(0);
   async function load(id: string, keepDraft = false) {
-    setMessage(null); setErrors([]); setConflict(false); setRebaseRequired(false);
+    setMessage(null); setErrors([]);
     if (!UUID_PATTERN.test(id)) { setMessage({ kind: "fault", text: "Enter a video or event ID (a lowercase UUID)." }); return; }
     const version = ++loadVersion.current;
     const result = await api.subject(id);
@@ -83,6 +82,7 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
       setMessage({ kind: "notice", text: "Your unsaved draft is still open." });
       return;
     }
+    setConflict(false);
     setSubject(result.data);
     setDraft((current) => keepDraft && current && subject ? reloadDraft(subject, current, result.data) : draftFrom(result.data));
   }
@@ -90,18 +90,17 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
   function settle(result: Result<Subject>, saved: string) {
     if (result.ok) {
       loadVersion.current++;
-      setSubject(result.data); setDraft(draftFrom(result.data)); setConflict(false); setRebaseRequired(false);
+      setSubject(result.data); setDraft(draftFrom(result.data)); setConflict(false);
       setMessage({ kind: "notice", text: `${saved} Editorial revision ${result.data.revision}.` });
       return;
     }
     // The draft is kept on every failure; nothing is resent automatically.
-    if (result.status === 409 && result.problem.code === "revision_conflict") setConflict(true);
-    if (result.status === 409 && result.problem.code === "rebase_required") setRebaseRequired(true);
+    if (result.status === 409 && ["revision_conflict", "rebase_required"].includes(result.problem.code)) setConflict(true);
     setMessage({ kind: "fault", text: problemText(result.problem, result.status) });
   }
 
   async function save(rebase: boolean) {
-    if (!subject || !draft || saving) return;
+    if (!subject || !draft || saving || conflict) return;
     const { body, errors: found } = buildPatch(subject, draft, rebase);
     setErrors(found);
     if (!body) return;
@@ -136,8 +135,8 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
       </div>
     </section>
     {message && <p className={message.kind === "fault" ? "fault" : "notice"} role={message.kind === "fault" ? "alert" : "status"}>{message.text}</p>}
-    {conflict && subject && <p className="notice">Someone saved this subject first. <button type="button" onClick={() => void load(subject.subject_id, true)}>Reload the subject and keep my draft</button></p>}
-    {subject && draft && <SubjectForm subject={subject} draft={draft} setDraft={setDraft} errors={errors} saving={saving} rebaseRequired={rebaseRequired} onSave={save} />}
+    {conflict && subject && <p className="notice">Review the latest subject before saving. <button type="button" onClick={() => void load(subject.subject_id, true)}>Reload the subject and keep my draft</button></p>}
+    {subject && draft && <SubjectForm subject={subject} draft={draft} setDraft={setDraft} errors={errors} saving={saving || conflict} onSave={save} />}
     <ManualEventForm saving={saving} onCreate={create} />
   </div>;
 }
@@ -176,8 +175,8 @@ function Hash({ value }: { value: string | null | undefined }) {
   return <span className="monospace text-break">{value ? value.slice(0, 16) : "none"}</span>;
 }
 
-function SubjectForm({ subject, draft, setDraft, errors, saving, rebaseRequired, onSave }: {
-  subject: Subject; draft: Draft; setDraft: (draft: Draft) => void; errors: string[]; saving: boolean; rebaseRequired: boolean; onSave: (rebase: boolean) => Promise<void>;
+function SubjectForm({ subject, draft, setDraft, errors, saving, onSave }: {
+  subject: Subject; draft: Draft; setDraft: (draft: Draft) => void; errors: string[]; saving: boolean; onSave: (rebase: boolean) => Promise<void>;
 }) {
   const set = (changes: Partial<Draft>) => setDraft({ ...draft, ...changes });
   const stale = Boolean(subject.description?.stale || subject.event?.stale);
@@ -187,7 +186,9 @@ function SubjectForm({ subject, draft, setDraft, errors, saving, rebaseRequired,
   return <section aria-labelledby="subject-heading" className="card editor-subject">
     <h2 id="subject-heading">{heading}</h2>
     <p className="small">Editorial revision {subject.revision}{subject.updated_at ? ` · updated ${subject.updated_at}` : ""} · <span className="monospace">{subject.subject_id}</span></p>
-    {(stale || rebaseRequired) && <EvidenceCompare subject={subject} />}
+    {!stale && subject.description && <p>Rendition <Hash value={subject.description.current.media_sha256} /> · Evidence <Hash value={subject.description.current.evidence_hash} /></p>}
+    {!stale && subject.event && <p>Event revision {subject.event.current.revision} · Evidence <Hash value={subject.event.current.evidence_hash} /> · {subject.event.current.withdrawal_reason || subject.event.current.visibility}</p>}
+    {stale && <EvidenceCompare subject={subject} />}
     <form className="editor-form" onSubmit={(e) => { e.preventDefault(); void onSave(false); }}>
       {subject.description && <fieldset><legend>Description</legend>
         <p className="small">Public now: {subject.description.active ? "the human description" : subject.description.effective ? "the validated AI description" : "no description"}.</p>
@@ -215,7 +216,7 @@ function SubjectForm({ subject, draft, setDraft, errors, saving, rebaseRequired,
       <label>Reason for this change (required, audited)<textarea name="reason" rows={2} value={draft.reason} onChange={(e) => set({ reason: e.target.value })} /></label>
       {errors.length > 0 && <ul className="fault" role="alert">{errors.map((error) => <li key={error}>{error}</li>)}</ul>}
       <div className="actions"><button type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</button>
-        {(stale || rebaseRequired) && <button type="button" disabled={saving} onClick={() => void onSave(true)}>Rebase onto the current evidence and save</button>}</div>
+        {stale && <button type="button" disabled={saving} onClick={() => void onSave(true)}>Rebase onto the current evidence and save</button>}</div>
     </form>
     <h3>Audit</h3>
     {subject.audit.length === 0 ? <p className="small">No edits yet.</p> : <div className="table-wrap"><table><thead><tr><th>Revision</th><th>Action</th><th>By</th><th>When</th><th>Reason</th></tr></thead><tbody>{subject.audit.map((entry) => <tr key={entry.new_revision}><td>{entry.old_revision} → {entry.new_revision}</td><td>{entry.action}</td><td>{entry.actor}</td><td><time dateTime={entry.recorded_at}>{entry.recorded_at}</time></td><td>{entry.reason}</td></tr>)}</tbody></table></div>}

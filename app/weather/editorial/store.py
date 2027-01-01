@@ -379,6 +379,10 @@ async def patch(
         if "rebase" in fields and not stale:
             raise Invalid("Nothing to rebase")
         if "description" in fields or "rebase" in fields:
+            if (writes or "rebase" in fields) and body.expected_evidence != Evidence(
+                media_sha256=row["media_sha256"], evidence_hash=row["evidence_hash"]
+            ):
+                raise RebaseRequired("Video evidence changed since the comparison")
             written = changes.description if "description" in fields else human
             if written is None:
                 content.update(description=None, media_sha256=None, evidence_hash=None)
@@ -406,6 +410,11 @@ async def patch(
             raise Invalid("Posters apply to videos only")
         current = await _one(connection, EVENT_SQL, id=subject_id)
         assert current is not None
+        if "event" in fields or "rebase" in fields:
+            if body.expected_evidence != current["revision"]:
+                raise RebaseRequired("Event changed since the comparison")
+            if current["withdrawal_reason"] == events.OVERRIDE_MISSING:
+                raise Invalid("Event evidence is missing")
         stale = current["withdrawal_reason"] == events.OVERRIDE_STALE
         if stale and "event" in fields and "rebase" not in fields:
             raise RebaseRequired("Evidence changed since the operator revision")
@@ -420,15 +429,21 @@ async def patch(
             change = changes.event
             label = change.label if change and change.label else base["label"]
             visibility = change.visibility if change and change.visibility else base["visibility"]
-            content["event_revision"] = await events.override(
-                connection,
-                subject_id,
-                author=actor,
-                reason=body.reason,
-                visibility=visibility,
-                label=label,
-                now=now,
-            )
+            if current["withdrawal_reason"] == "evidence_invalid" and visibility == "public":
+                raise Invalid("Event evidence is missing")
+            try:
+                content["event_revision"] = await events.override(
+                    connection,
+                    subject_id,
+                    expected_revision=int(current["revision"]),
+                    author=actor,
+                    reason=body.reason,
+                    visibility=visibility,
+                    label=label,
+                    now=now,
+                )
+            except events.EvidenceChanged as error:
+                raise RebaseRequired("Event changed during the save") from error
         else:
             content["event_revision"] = int(current["revision"])
         evidence = (None, current["evidence_hash"], list(current["evidence_ids"] or []))

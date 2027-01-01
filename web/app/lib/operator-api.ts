@@ -18,7 +18,7 @@ export type ManualEvent = Schemas["ManualEvent"];
 export type EventChange = { label?: string; visibility?: "public" | "private" | "withdrawn" };
 /** The PATCH changes object: an omitted field is unchanged; null clears description or note. */
 export type Changes = { description?: string | null; tags?: Tag[]; favorite?: boolean; note?: string | null; rebase?: true; event?: EventChange; poster?: { frame: number } };
-export type SubjectPatch = { expected_revision: number; reason: string; changes: Changes };
+export type SubjectPatch = { expected_evidence?: Schemas["SubjectPatch"]["expected_evidence"]; expected_revision: number; reason: string; changes: Changes };
 
 export const MAX_DESCRIPTION = 8000;
 export const MAX_NOTE = 4000;
@@ -105,9 +105,10 @@ export type Draft = {
   posterFrame: number | null;
 };
 export function draftFrom(subject: Subject): Draft {
+  const event = subject.event?.stale ? subject.event.human : subject.event?.current;
   return {
     reason: "", description: subject.description?.human ?? "", clearDescription: false, tags: [...subject.tags], favorite: subject.favorite,
-    note: subject.note ?? "", clearNote: false, label: subject.event?.current.label ?? "", visibility: subject.event?.current.visibility ?? "public",
+    note: subject.note ?? "", clearNote: false, label: event?.label ?? "", visibility: event?.visibility ?? "public",
     posterFrame: subject.video?.poster.frame ?? null,
   };
 }
@@ -170,12 +171,13 @@ export function buildPatch(subject: Subject, draft: Draft, rebase = false): { bo
       else changes.poster = { frame: draft.posterFrame };
     }
   } else if (subject.event) {
+    const base = draftFrom(subject);
     const event: EventChange = {};
-    if (draft.label !== (subject.event.current.label ?? "")) {
+    if (draft.label !== base.label) {
       const issue = plainProblem(draft.label, "Label", MAX_LABEL) || (/[\n\t]/.test(draft.label) ? "Label must be one line." : null);
       if (issue) errors.push(issue); else event.label = draft.label;
     }
-    if (draft.visibility !== subject.event.current.visibility) event.visibility = draft.visibility;
+    if (draft.visibility !== base.visibility) event.visibility = draft.visibility;
     if (Object.keys(event).length) changes.event = event;
   }
   if (tagKey(draft.tags) !== tagKey(subject.tags)) {
@@ -193,7 +195,9 @@ export function buildPatch(subject: Subject, draft: Draft, rebase = false): { bo
   }
   if (rebase) changes.rebase = true;
   if (!errors.length && !Object.keys(changes).length) errors.push("Nothing changed.");
-  return errors.length ? { body: null, errors } : { body: { expected_revision: subject.revision, reason: draft.reason, changes }, errors };
+  const expected_evidence = rebase || changes.description || changes.event
+    ? subject.description?.current ?? subject.event?.current.revision : undefined;
+  return errors.length ? { body: null, errors } : { body: { expected_evidence, expected_revision: subject.revision, reason: draft.reason, changes }, errors };
 }
 
 /** #78: `count` evenly spaced frames (each at the middle of its share) plus the current choice. */

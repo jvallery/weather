@@ -78,7 +78,7 @@ test("a 409 is shown once, never retried, and the draft is kept", async () => {
   expect(patches(fetcher)).toHaveLength(1);
   await act(async () => { fireEvent.click(screen.getByText("Save")); });
   expect(JSON.parse(String(patches(fetcher)[1][1]?.body))).toEqual({
-    expected_revision: 4, reason: "Correct the AI", changes: { description: "Fog lifting by noon." },
+    expected_revision: 4, expected_evidence: subject.description!.current, reason: "Correct the AI", changes: { description: "Fog lifting by noon." },
   });
 });
 
@@ -119,7 +119,7 @@ test("an event correction sends only the event fields", () => {
     event: { kind: "manual", origin: "manual", basis: "visual", camera: null, start: "2026-10-24T18:00:00Z", end: "2026-10-24T19:00:00Z", current: { revision: 2, label: "Hail", visibility: "public", withdrawal_reason: null, author_kind: "operator", evidence_hash: "e".repeat(64) }, human: null, stale: false },
   };
   const draft = { ...draftFrom(event), reason: "Duplicate", visibility: "withdrawn" as const };
-  expect(buildPatch(event, draft).body).toEqual({ expected_revision: 3, reason: "Duplicate", changes: { event: { visibility: "withdrawn" } } });
+  expect(buildPatch(event, draft).body).toEqual({ expected_revision: 3, expected_evidence: 2, reason: "Duplicate", changes: { event: { visibility: "withdrawn" } } });
 });
 
 test("401 and 403 are explained without retrying", async () => {
@@ -243,4 +243,25 @@ test("a created manual event leaves another subject's unsaved draft open", async
   expect(screen.getByText(/Manual event created\. Your unsaved draft is still open/)).toBeTruthy();
   expect((screen.getByLabelText(/Human description/) as HTMLTextAreaElement).value).toBe("Fog lifting.");
   expect((screen.getByLabelText("Video or event ID") as HTMLInputElement).value).toBe(OTHER);
+});
+
+test("an evidence conflict keeps the draft and requires a fresh comparison before rebase", async () => {
+  const current = { media_sha256: "c".repeat(64), evidence_hash: "d".repeat(64) };
+  let reads = 0;
+  const fetcher = server((url, init) => {
+    if (init?.method === "PATCH") return json(409, { code: "rebase_required", message: "Review the evidence." });
+    if (url.endsWith(VIDEO) && ++reads > 1) return json(200, { ...subject, description: { ...subject.description, active: false, stale: true, current } });
+  });
+  await open(fetcher);
+  fireEvent.change(screen.getByLabelText(/Human description/), { target: { value: "Thin fog" } });
+  fireEvent.change(screen.getByLabelText(/Reason for this change/), { target: { value: "Reviewed" } });
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  expect(screen.queryByText(/Rebase onto/)).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText("Reload the subject and keep my draft")); });
+  expect(screen.getByText("d".repeat(16))).toBeTruthy();
+  expect(patches(fetcher)).toHaveLength(1);
+  await act(async () => { fireEvent.click(screen.getByText(/Rebase onto/)); });
+  expect(JSON.parse(String(patches(fetcher)[1][1]?.body))).toMatchObject({
+    expected_evidence: current, changes: { description: "Thin fog", rebase: true },
+  });
 });

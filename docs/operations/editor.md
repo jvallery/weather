@@ -41,8 +41,16 @@ The live routes and middleware are maintained outside this repository. The publi
 ## Writes
 
 `PATCH /api/v1/operator/subjects/{video or event id}` with
-`{"expected_revision": n, "reason": "...", "changes": {...}}`. One transaction, as
-`weather_editor`:
+`{"expected_revision": n, "reason": "...", "changes": {...}}`. For description writes, event corrections and
+rebases, include `expected_evidence` alongside `expected_revision`. Copy the displayed
+`description.current` object (both hashes, including nulls) or `event.current.revision`
+(number). The event revision is checked again under the event lock. A missing or changed
+binding returns 409 `rebase_required`. Reload the subject, compare the refreshed evidence
+with the draft, then save or explicitly rebase if the human revision is stale. The editor
+keeps the draft and never retries a write automatically. Clearing a description and editing
+private notes need no binding.
+
+One transaction, as `weather_editor`:
 
 1. CAS on `weather.editorial_subject` (the head). A second PATCH with the same
    `expected_revision` waits on the row, then gets 409 `revision_conflict` before writing
@@ -81,7 +89,9 @@ one definition the API, search and AI share):
 
 Events follow #41: a rule rerun withdraws a stale operator override with `override_stale`;
 `rebase` re-applies the last operator decision (or the requested change) to the current
-evidence.
+evidence. While an override lacks evidence, the last decision stays in history and the
+editor refuses corrections and rebases. A rule-only withdrawal for invalid evidence can still
+be made private or withdrawn explicitly. Once it returns, review the latest revision before rebasing.
 
 ### Poster selection (#78)
 
@@ -190,5 +200,5 @@ FROM weather.editorial_audit ORDER BY recorded_at DESC LIMIT 10;
 |---|---|
 | `weather_operator_denied_total{reason}` rising | `identity`: a request reached the listener without Authentik headers (have the externally maintained edge authentication chain checked); `allowlist`: a signed-in non-operator; `origin`/`content_type`/`body`: a refused cross-origin or malformed write |
 | `weather_operator_requests_total{status="503"}` | Editor database role or credentials unavailable; check `weather-pg-editor` (metadata only) and `weather-pg` |
-| 409 `rebase_required` in the editor | Media or evidence changed since the human revision; review old vs new and rebase |
+| 409 `rebase_required` in the editor | Missing or outdated comparison, or stale human revision. Reload with the draft, compare, then save or rebase |
 | `weather_outbox_quarantined_total` with `editorial.changed` | A scheduler without the route ran; deploy the current scheduler |
