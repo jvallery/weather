@@ -309,7 +309,7 @@ test("a save that ends after another subject was opened leaves that subject and 
   await pick(OTHER);
   type(/Private note/, "For the other one");
   await answer();
-  expect(screen.getByText(/^Saved\. Editorial revision 4\.$/)).toBeTruthy();
+  expect(screen.getByText(`${VIDEO}: Saved. Editorial revision 4.`)).toBeTruthy();
   expect(screen.getByText(OTHER)).toBeTruthy();
   expect(field(/Private note/).value).toBe("For the other one");
 });
@@ -333,4 +333,24 @@ test("text typed into the manual event form during a slow save stays", async () 
   fireEvent.click(screen.getByText("Clear the form"));
   expect(field(/^Reason \(required/).value).toBe("");
   expect(screen.queryByText(/It is not part of the stored event/)).toBeNull();
+});
+
+test("a save refused after another subject was opened does not block that subject", async () => {
+  vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+  const { fetcher, answer } = slow("PATCH", () => json(409, { code: "revision_conflict", message: "The subject changed; reload it." }), other);
+  await open(fetcher);
+  type(/Private note/, "Sent"); type(/Reason for this change/, "Why");
+  await act(async () => { fireEvent.click(screen.getByText("Save")); });
+  await pick(OTHER);
+  await answer();
+  expect(screen.getByText(`${VIDEO}: The subject changed; reload it.`)).toBeTruthy();
+  expect(screen.queryByText(/Review the latest subject/)).toBeNull();
+  expect((screen.getByText("Save") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("text typed during a save stays under a clear that is ticked and unticked", () => {
+  const sent = { ...draftFrom(subject), description: "X", note: "N", reason: "Why" };
+  const saved: Subject = { ...subject, revision: 4, note: "N", description: { ...subject.description!, human: "X" } };
+  const next = draftAfterSave(sent, { ...sent, description: "X and more", note: "N and more", clearDescription: true, clearNote: true }, saved);
+  expect(next).toMatchObject({ description: "X and more", note: "N and more", clearDescription: true, clearNote: true });
 });

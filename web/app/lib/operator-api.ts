@@ -138,10 +138,11 @@ function replay(base: Draft, draft: Draft, latest: Subject): Draft {
   const next = draftFrom(latest);
   if (draft.reason !== base.reason) next.reason = draft.reason;
   // Taking back a clear that was sent is an edit too: the text on screen is wanted again.
-  if ((draft.description !== base.description || base.clearDescription) && !draft.clearDescription) next.description = draft.description;
+  // Text under a ticked clear is kept too: unticking shows it again.
   next.clearDescription = draft.clearDescription && !base.clearDescription && latest.description?.human != null;
-  if ((draft.note !== base.note || base.clearNote) && !draft.clearNote) next.note = draft.note;
+  if ((draft.description !== base.description || base.clearDescription) && draft.clearDescription === next.clearDescription) next.description = draft.description;
   next.clearNote = draft.clearNote && !base.clearNote && latest.note !== null;
+  if ((draft.note !== base.note || base.clearNote) && draft.clearNote === next.clearNote) next.note = draft.note;
   if (draft.favorite !== base.favorite) next.favorite = draft.favorite;
   if (draft.posterFrame !== base.posterFrame) next.posterFrame = draft.posterFrame;
   if (draft.label !== base.label) next.label = draft.label;

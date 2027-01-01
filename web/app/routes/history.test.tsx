@@ -121,3 +121,8 @@ test("dates in the wrong order are explained beside the form, which keeps them",
     expect(markup).not.toMatch(/unavailable|Data table|<time/);
   }
 });
+test("366 local days with the extra autumn hour are a valid range", async () => {
+  const data = await (await run("from=2027-11-07&to=2028-11-06")).result;
+  expect([data.from, data.to, data.end]).toEqual(["2027-11-07", "2028-11-06", "2028-11-07T07:00:00.000Z"]);
+  await expect((await run("from=2027-11-07&to=2028-11-07")).result).rejects.toBeInstanceOf(Response);
+});

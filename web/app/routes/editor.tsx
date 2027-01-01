@@ -92,11 +92,13 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
   }
 
   function settle(result: Result<Subject>, saved: string, sent?: { subject: Subject; draft: Draft }) {
+    const open = shown.current;
+    // The answer names its subject when another one was opened during the save.
+    const left = sent && open.subject && open.subject.subject_id !== sent.subject.subject_id ? `${sent.subject.subject_id}: ` : "";
     if (result.ok) {
-      const text = `${saved} Editorial revision ${result.data.revision}.`;
-      const open = shown.current;
+      const text = `${left}${saved} Editorial revision ${result.data.revision}.`;
       // Another subject, or a newer read of this one, was opened during the save: it stays as it is.
-      if (sent && open.subject && open.subject !== sent.subject && (open.subject.subject_id !== result.data.subject_id || open.subject.revision >= result.data.revision)) {
+      if (sent && open.subject && open.subject !== sent.subject && (left || open.subject.revision >= result.data.revision)) {
         setMessage({ kind: "notice", text });
         return;
       }
@@ -109,8 +111,8 @@ export function Editor({ fetcher }: { fetcher: Fetcher }) {
       return;
     }
     // The draft is kept on every failure; nothing is resent automatically.
-    if (result.status === 409 && ["revision_conflict", "rebase_required"].includes(result.problem.code)) setConflict(true);
-    setMessage({ kind: "fault", text: problemText(result.problem, result.status) });
+    if (!left && result.status === 409 && ["revision_conflict", "rebase_required"].includes(result.problem.code)) setConflict(true);
+    setMessage({ kind: "fault", text: `${left}${problemText(result.problem, result.status)}` });
   }
 
   async function save(rebase: boolean) {

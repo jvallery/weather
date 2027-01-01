@@ -55,7 +55,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   let span = Date.parse(end) - Date.parse(start);
   // What this page's links repeat: the relative range (none for the default 24 h), the dates or the bounds.
   const selection: Record<string, string> = from && to ? { from, to } : !relative ? { start, end } : chosen === "24h" ? {} : { range: chosen };
-  if (span > 366 * DAY && !reversed) throw new Response("Select a history interval of a year (366 days) or less; older data remains available in successive intervals", { status: 400 });
+  // 366 local days can hold the extra hour of the autumn clock change.
+  if (span > 366 * DAY + 60 * MINUTE && !reversed) throw new Response("Select a history interval of a year (366 days) or less; older data remains available in successive intervals", { status: 400 });
   const registry = await metricRegistryRead(request);
   const definition = registry?.metrics.find((item) => item.metric === metric);
   if (registry && !definition) throw new Response("Unknown public metric", { status: 400 });
