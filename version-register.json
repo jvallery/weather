@@ -109,15 +109,15 @@
       "kind": "runtime",
       "installed": {
         "version": "16.16-202612210809-standard-trixie",
-        "digest": "sha256:710cad96fcad1be7e3906d4a151a253b6ffe11ec987171067ec8699351b8fb75",
+        "digest": "sha256:dd9d2295fb0687cd98b3bf16cdea2db2bbb31b79c3044a214bdd2b71e2d57e7f",
         "image": "registry.vallery.net/jvallery/mirror-ghcr-io-cloudnative-pg-postgresql",
         "source": "deploy/k8s/database/cluster.yaml (CNPG Cluster imageName)",
-        "read_at": "2026-12-22"
+        "read_at": "2027-01-02"
       },
       "upstream": {
         "project": "https://www.postgresql.org/support/versioning/",
-        "latest": "16.16 on 16; 18.7 newest",
-        "checked": "2026-11-18"
+        "latest": "16.16-202612280809-standard-trixie on this line; 19.0-202612280809-standard-trixie newest",
+        "checked": "2027-01-02"
       },
       "support": {
         "until": "2028-11-09",
